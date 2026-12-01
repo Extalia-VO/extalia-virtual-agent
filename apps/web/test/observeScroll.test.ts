@@ -164,4 +164,22 @@ describe('Observe viewport intent', () => {
     panel.wheel(-1); panel.scroll(0);
     expect(changed).not.toHaveBeenCalled();
   });
+
+  it('does not snap back to the bottom when re-rendering or shrinking viewport right after wheel-up', () => {
+    const { panel, controller, changed } = mounted();
+    expect(panel.scrollTop).toBe(1600);
+    panel.wheel(-1);
+    expect(changed).toHaveBeenCalledWith(false);
+    // React re-render for the "Latest messages" button shrinks the viewport before scroll lands.
+    controller.update({ sessionKey: 'session', contentReady: true });
+    panel.clientHeight = 360;
+    resizes[0]!.callback();
+    panel.scroll(1200);
+    expect(panel.scrollTop).toBe(1200);
+    controller.update({ sessionKey: 'session', contentReady: true });
+    expect(panel.scrollTop).toBe(1200);
+    controller.jumpToLatest();
+    expect(panel.scrollTop).toBe(1640);
+    controller.dispose();
+  });
 });

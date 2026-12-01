@@ -13,6 +13,9 @@ export type ApprovalStatus = 'pending' | 'granted' | 'rejected' | 'expired';
 export interface FileChange { path: string; change: FileChangeKind }
 export interface CommandRun {
   command: string;
+  cwd?: string;
+  startedAt?: string;
+  completedAt?: string;
   /** Consecutive chunks of the same stream are merged. */
   output: { stream: 'stdout' | 'stderr'; text: string }[];
   exitCode?: number;
@@ -285,7 +288,12 @@ export function projectTranscript(events: readonly ExtaliaEvent[], historicalRoo
         case 'command.started': {
           const tool = (body.commandId ? toolsByCall.get(body.commandId) : undefined) ?? runningTool()
             ?? startTool({ kind: 'tool', id: event.id, tool: 'command', activity: 'command', label: body.command, status: 'running', files: [], ...(body.commandId ? { callId: body.commandId } : {}) });
-          tool.command = { command: body.command, output: [] };
+          tool.command = {
+            command: body.command,
+            ...(body.cwd ? { cwd: body.cwd } : {}),
+            startedAt: event.at,
+            output: [],
+          };
           break;
         }
         case 'command.output': {
@@ -300,6 +308,7 @@ export function projectTranscript(events: readonly ExtaliaEvent[], historicalRoo
           const tool = toolFor(body.commandId);
           if (!tool?.command) break;
           tool.command.exitCode = body.exitCode;
+          tool.command.completedAt = event.at;
           if (body.durationMs !== undefined) tool.command.durationMs = body.durationMs;
           // A command that arrived without a surrounding tool call has nothing else to complete it.
           if (tool.tool === 'command' && tool.status === 'running') tool.status = body.exitCode === 0 ? 'ok' : 'failed';

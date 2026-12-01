@@ -1,4 +1,4 @@
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
@@ -13,7 +13,12 @@ import {
   type CommandSandboxExecutor,
 } from '../src/tools/commandSandbox.js';
 import { IntegrationQueue, WorktreeManager } from '../src/worktrees/index.js';
-import { runTool, useTempDirs } from './helpers.js';
+import { runTool, toolContext, useTempDirs } from './helpers.js';
+
+const verified: CommandSandboxExecutor = {
+  status: { supported: true, kind: 'linux-bwrap', platform: 'linux', networkAccess: 'denied', verifiedAt: '2026-01-01T00:00:00.000Z' },
+  async spawn() { throw new Error('not used'); },
+};
 
 const tempDir = useTempDirs();
 const hasGit = (() => {
@@ -54,6 +59,25 @@ describe('commandSandbox profile and argument builders', () => {
     expect(profile).toContain('(subpath "/Users/<name>/.git-credentials")');
     expect(profile).toContain('(deny network-outbound)');
     expect(profile).toContain('(deny network-inbound)');
+  });
+
+  it('opens only outbound network for an approved command and keeps every other rule', () => {
+    const base = { workspaceRoot: '/workspace/app', tempDirectory: '/tmp/extalia-cmd', dataDirectory: '/Users/<name>/.extalia-vo', homeDirectory: '/Users/<name>' };
+    const closed = buildSeatbeltProfile(base);
+    const open = buildSeatbeltProfile({ ...base, network: true });
+    expect(closed).toContain('(deny network-outbound)');
+    expect(open).not.toContain('(deny network-outbound)');
+    expect(open).toContain('(deny network-inbound)');
+    expect(open).toContain('(deny file-write*)');
+    expect(open).toContain('(subpath "/Users/<name>/.ssh")');
+    expect(open.replace('(deny network-outbound)\n', '')).toBe(open);
+    expect(closed.replace('(deny network-outbound)\n', '')).toBe(open);
+
+    const closedArgs = buildBwrapArgs({ workspaceRoot: '/workspace/app', tempDirectory: '/tmp/extalia-cmd', command: 'echo hi' });
+    const openArgs = buildBwrapArgs({ workspaceRoot: '/workspace/app', tempDirectory: '/tmp/extalia-cmd', command: 'echo hi', network: true });
+    expect(closedArgs).toContain('--unshare-net');
+    expect(openArgs).not.toContain('--unshare-net');
+    expect(openArgs.filter(arg => arg !== '--unshare-net')).toEqual(closedArgs.filter(arg => arg !== '--unshare-net'));
   });
 
   it('builds Linux bubblewrap arguments with namespace isolation and workspace-only write binds', () => {
@@ -127,6 +151,39 @@ describe('probeCommandSandbox fail-closed behavior', () => {
     expect(sandbox.status.supported).toBe(false);
     expect(sandbox.status.kind).toBe('none');
     expect(sandbox.status.reason).toContain('containment');
+  });
+});
+
+describe('per-command network', () => {
+  it('refuses network before any approval when the executor cannot provide it', async () => {
+    const root = await tempDir('extalia-net-refusal-');
+    const tool = createCommandTool(root, { filesystemBoundary: 'required', sandbox: verified });
+    const describe = tool.describe({ command: 'pnpm install', network: true });
+    expect(describe.risk).toBe('high');
+    expect(tool.requiresApproval!({ command: 'pnpm install', network: true })).toBe(true);
+    expect(tool.requiresApproval!({ command: 'pnpm test' })).toBe(false);
+    // The turn loop runs the precheck before any approval is asked; without support it refuses outright.
+    expect(tool.precheck!({ command: 'pnpm install', network: true })).toContain('Network access is not available');
+    expect(tool.precheck!({ command: 'pnpm test' })).toBeUndefined();
+  });
+
+  it('runs an approved network command through the sandbox with the network profile', async () => {
+    const root = await tempDir('extalia-net-open-');
+    const spawnedNetworks: boolean[] = [];
+    const sandbox: CommandSandboxExecutor = {
+      status: { supported: true, kind: 'linux-bwrap', platform: 'linux', networkAccess: 'denied', networkOnRequest: true, verifiedAt: '2026-01-01T00:00:00.000Z' },
+      async spawn(_command, options) {
+        spawnedNetworks.push(options.network === true);
+        const child = spawn(process.execPath, ['-e', 'process.stdout.write("ok\\n")'], { stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcess;
+        return { child, async cleanup() { /* nothing owned */ } };
+      },
+    };
+    const tool = createCommandTool(root, { filesystemBoundary: 'required', sandbox, networkOnRequest: true });
+    const plain = await tool.run({ command: 'pnpm test' }, toolContext().context);
+    expect(plain.ok).toBe(true);
+    const net = await tool.run({ command: 'pnpm install', network: true }, toolContext().context);
+    expect(net.ok).toBe(true);
+    expect(spawnedNetworks).toEqual([false, true]);
   });
 });
 

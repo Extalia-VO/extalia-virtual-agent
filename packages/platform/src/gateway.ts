@@ -8,6 +8,9 @@ import type { GatewayConformanceReport, HostWatchdogStatus } from './gatewayAdap
 
 export type GatewayProvider = 'discord' | 'telegram' | 'whatsapp' | (string & {});
 
+/** Synthetic gateway route workspace ID representing an unassigned Extalia session before moving to a project workspace. */
+export const GATEWAY_UNASSIGNED_WORKSPACE_ID = '__unassigned__';
+
 export type DetailLevel = 'detailed' | 'milestone' | 'report';
 
 export type GatewayPermissionBand =
@@ -792,6 +795,28 @@ export function sanitizeGatewayText(
   return { text, redactedCount, mentionsStripped, truncated };
 }
 
+export interface GatewayLiveChannelSummary {
+  id: string;
+  name: string;
+}
+
+export interface GatewayLiveGuildSummary {
+  id: string;
+  name?: string;
+  channels?: GatewayLiveChannelSummary[];
+}
+
+export interface GatewayConnectorLiveState {
+  state: 'idle' | 'connecting' | 'connected' | 'degraded' | 'error';
+  botUserId?: string;
+  botTag?: string;
+  applicationId?: string;
+  intentsMode?: 'full' | 'minimal';
+  guilds?: GatewayLiveGuildSummary[];
+  lastError?: string;
+  updatedAt?: string;
+}
+
 export interface GatewayConnectorView {
   id: string;
   provider: GatewayProvider;
@@ -802,9 +827,14 @@ export interface GatewayConnectorView {
   policyVersion: number;
   capabilityRevision: number;
   capabilities?: GatewayCapabilities;
+  autoConnectChannels?: boolean;
+  /** Workspace that auto-connected channels route to. Absent means unassigned sessions without a project folder. */
+  autoConnectWorkspaceId?: string;
   createdAt: string;
   updatedAt: string;
   health?: ConnectorHealth;
+  credentialStored?: boolean;
+  liveState?: GatewayConnectorLiveState;
 }
 
 export interface GatewayConnectorSaveInput {
@@ -813,6 +843,9 @@ export interface GatewayConnectorSaveInput {
   providerAccountId: string;
   secretRef: string;
   status?: GatewayConnectorState;
+  autoConnectChannels?: boolean;
+  /** Registered workspace for auto-connected channels; `null` clears it back to unassigned sessions. */
+  autoConnectWorkspaceId?: string | null;
 }
 
 export interface GatewayLinkChallengeView {
@@ -936,11 +969,77 @@ export interface GatewayDiagnosticsView {
   whatsappPosture: GatewayWhatsAppPosture;
 }
 
+export type GatewayServiceMode = 'bridge' | 'gateway-only';
+
+export interface GatewayConnectorTestResult {
+  connectorId: string;
+  provider: GatewayProvider;
+  ok: boolean;
+  state: GatewayConnectorLiveState['state'];
+  checkedAt: string;
+  latencyMs: number;
+  identity?: string;
+  detail: string;
+  overview: GatewayOverview;
+}
+
+export interface GatewayServiceRuntimeView {
+  hostKind: 'desktop' | 'bridge';
+  supported: boolean;
+  canManageFromUi?: boolean;
+  platform: string;
+  manager: 'launchd' | 'systemd-user' | 'windows-task-scheduler' | 'unsupported';
+  serviceId: string;
+  installed: boolean;
+  serviceMode?: GatewayServiceMode;
+  osServiceState: 'running' | 'stopped' | 'not-installed' | 'unknown' | 'unsupported';
+  osServiceDetail?: string;
+  autoStartGatewaysOnLaunch: boolean;
+  connectedCount: number;
+  enabledCount: number;
+  dataDirectory: string;
+  installBridgeCommand: string;
+  installGatewayOnlyCommand: string;
+  standaloneGatewayCommand: string;
+  uninstallCommand: string;
+  warnings: string[];
+}
+
+export interface GatewayServiceActionPreview {
+  action: 'install' | 'uninstall';
+  supported: boolean;
+  mode?: GatewayServiceMode;
+  platform: string;
+  manager: 'launchd' | 'systemd-user' | 'windows-task-scheduler' | 'unsupported';
+  serviceId: string;
+  targetPath: string;
+  backupPath?: string;
+  diff: string;
+  changes: boolean;
+  refusedUnmanaged: boolean;
+  commands: string[];
+  undoCommand?: string;
+  preservedDataNote?: string;
+  warnings: string[];
+}
+
+export interface GatewayServiceActionConfirm {
+  approved: true;
+  expectedTargetPath: string;
+}
+
 export const GATEWAY_HOST_METHODS = [
   'gatewayOverview',
   'gatewayDiagnostics',
+  'gatewayServiceStatus',
+  'previewGatewayServiceInstall',
+  'applyGatewayServiceInstall',
+  'previewGatewayServiceUninstall',
+  'applyGatewayServiceUninstall',
   'saveGatewayConnector',
   'setGatewayConnectorStatus',
+  'testGatewayConnector',
+  'reconnectGatewayConnector',
   'issueGatewayLinkChallenge',
   'confirmGatewayPrincipalLink',
   'revokeGatewayPrincipalLink',

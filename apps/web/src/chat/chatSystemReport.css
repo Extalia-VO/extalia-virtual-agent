@@ -1,7 +1,55 @@
+/* Autonomous reports live in the Chat inspector, folded by default, so they never push messages around. */
 .chat-system-reports {
   display: grid;
-  gap: 10px;
-  margin-top: 12px;
+  gap: 8px;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.chat-system-reports > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .76rem;
+  cursor: pointer;
+}
+
+.chat-system-reports > p {
+  margin: 8px 0 0;
+}
+
+.chat-system-reports-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(360px, 45dvh);
+  margin-top: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.chat-system-report-card.is-rail {
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: .76rem;
+}
+
+.chat-system-report-card.is-rail .chat-system-report-facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.chat-system-report-card.is-rail .chat-system-report-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-system-report-card.is-rail .chat-system-report-facts dd {
+  text-align: end;
 }
 
 .chat-system-report-card {

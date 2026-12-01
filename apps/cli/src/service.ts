@@ -9,6 +9,7 @@ import {
   ServiceManagerError,
   startManagedService,
   stopManagedService,
+  type ServiceLaunchMode,
   type ServiceManagerBaseOptions,
 } from '@extalia/host';
 import { resolveDataDirectory } from '@extalia/platform';
@@ -17,14 +18,14 @@ import type { CliHost } from './cli';
 const SERVICE_USAGE = `Usage: extalia service <subcommand> [options]
 
 Subcommands:
-  install [--dry-run] [--yes|-y] [--port <number>]
+  install [--dry-run] [--yes|-y] [--port <number>] [--gateway-only|--mode <bridge|gateway-only>]
   uninstall [--dry-run] [--yes|-y]
   status [--json]
   start
   stop`;
 
 export type ParsedServiceArgs =
-  | { action: 'install'; dryRun: boolean; yes: boolean; port?: number }
+  | { action: 'install'; dryRun: boolean; yes: boolean; port?: number; mode?: ServiceLaunchMode }
   | { action: 'uninstall'; dryRun: boolean; yes: boolean }
   | { action: 'status'; json: boolean }
   | { action: 'start' }
@@ -36,6 +37,7 @@ export function parseServiceArgs(args: readonly string[]): ParsedServiceArgs | s
     let dryRun = false;
     let yes = false;
     let port: number | undefined;
+    let mode: ServiceLaunchMode | undefined;
     for (let index = 0; index < rest.length; index++) {
       const arg = rest[index] as string;
       const equals = arg.indexOf('=');
@@ -43,7 +45,14 @@ export function parseServiceArgs(args: readonly string[]): ParsedServiceArgs | s
       const value = () => (equals > 0 ? arg.slice(equals + 1) : rest[++index]);
       if (flag === '--dry-run' && equals < 0) dryRun = true;
       else if ((flag === '--yes' || flag === '-y') && equals < 0) yes = true;
-      else if (flag === '--port') {
+      else if (flag === '--gateway-only' && equals < 0) mode = 'gateway-only';
+      else if (flag === '--mode') {
+        const raw = (value() ?? '').trim();
+        if (raw !== 'bridge' && raw !== 'gateway-only') {
+          return `--mode must be "bridge" or "gateway-only" (got "${raw}").`;
+        }
+        mode = raw;
+      } else if (flag === '--port') {
         const raw = value() ?? '';
         if (!/^\d{1,5}$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) {
           return `--port needs a number from 1 to 65535 (got "${raw}").`;
@@ -53,7 +62,13 @@ export function parseServiceArgs(args: readonly string[]): ParsedServiceArgs | s
         return `Unknown option for service install: ${arg}`;
       }
     }
-    return { action: 'install', dryRun, yes, ...(port !== undefined ? { port } : {}) };
+    return {
+      action: 'install',
+      dryRun,
+      yes,
+      ...(port !== undefined ? { port } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+    };
   }
   if (subcommand === 'uninstall') {
     let dryRun = false;
@@ -121,6 +136,7 @@ export async function runService(host: CliHost, args: readonly string[]): Promis
         executablePath: host.serviceExecutablePath ?? process.execPath,
         ...(host.binPath ? { entryPath: host.binPath } : {}),
         port: parsed.port ?? DEFAULT_SERVICE_PORT,
+        mode: parsed.mode ?? ('bridge' as const),
       };
       const plan = await planServiceInstall(installOptions);
       if (!plan.supported) {
@@ -128,9 +144,12 @@ export async function runService(host: CliHost, args: readonly string[]): Promis
         return 1;
       }
       host.out(`Service: ${plan.serviceId} (${plan.manager})`);
+      host.out(`Mode: ${plan.mode === 'gateway-only' ? 'gateway-only (standalone gateways, no web UI)' : `bridge (http://${plan.host}:${plan.port})`}`);
       host.out(`Target: ${plan.targetPath}`);
       host.out(`EXTALIA_HOME: ${plan.dataDirectory}`);
-      host.out(`Address: http://${plan.host}:${plan.port}`);
+      if (plan.mode === 'bridge') {
+        host.out(`Address: http://${plan.host}:${plan.port}`);
+      }
       host.out(`Backup: ${plan.backupPath}`);
       host.out(`Undo: ${plan.undoCommand}`);
       for (const cmd of plan.activationCommands) host.out(`Activate: ${cmd.display}`);
@@ -206,7 +225,7 @@ export async function runService(host: CliHost, args: readonly string[]): Promis
         return 0;
       }
       host.out(`Service           ${status.serviceId || 'unsupported'} (${status.manager})`);
-      host.out(`Installed         ${status.installed ? 'yes' : 'no'}`);
+      host.out(`Installed         ${status.installed ? `yes (${status.mode})` : 'no'}`);
       host.out(`OS service        ${status.osService.state}${status.osService.detail ? ` (${status.osService.detail})` : ''}`);
       const lockLabel = status.lock.state === 'live'
         ? `live (${status.lock.ownerKind === 'desktop' ? 'Desktop' : 'Bridge'}, pid ${status.lock.ownerPid})`

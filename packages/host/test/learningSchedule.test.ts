@@ -310,9 +310,10 @@ describe('learning admission schedule', () => {
   it('serializes work, bounds pending admissions, and deduplicates terminal sources', async () => {
     const finish = deferred<void>();
     const queue = new LearningSchedule();
-    const first = entry('run-0', { execute: vi.fn(() => finish.promise) });
+    // Distinct profiles: jobs of the same profile and workspace replace each other (see the coalescing test below).
+    const first = entry('run-0', { profileId: 'profile-0', execute: vi.fn(() => finish.promise) });
     queue.schedule(first);
-    const later = Array.from({ length: 15 }, (_, index) => entry(`run-${index + 1}`));
+    const later = Array.from({ length: 15 }, (_, index) => entry(`run-${index + 1}`, { profileId: `profile-${index + 1}` }));
     for (const task of later) expect(queue.schedule(task)).toBe(true);
     expect(queue.schedule(entry('overflow'))).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -323,6 +324,59 @@ describe('learning admission schedule', () => {
     expect(later.at(-1)!.execute).toHaveBeenCalledTimes(1);
     expect(queue.snapshot().jobs).toHaveLength(8);
     expect(queue.schedule(first)).toBe(false);
+    await queue.close();
+  });
+
+  it('keeps one waiting learning job per profile and workspace, and skills and Knowledge reset independently', async () => {
+    const queue = new LearningSchedule();
+    const first = entry('learning-1', { execute: vi.fn(async () => undefined), cancelPending: vi.fn(async () => undefined) });
+    const second = entry('learning-2');
+    const meeting = entry('knowledge-1', { kind: 'knowledge-meeting', delaySeconds: 600 });
+    const otherSession = entry('learning-3', { sessionId: 'session-b' });
+    expect(queue.schedule(first)).toBe(true);
+    expect(queue.schedule(meeting)).toBe(true);
+    // Later work of the same source replaces the waiting job and retires its retained record.
+    expect(queue.schedule(second)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.cancelPending).toHaveBeenCalledTimes(1);
+    expect(queue.snapshot().jobs.map(job => job.id).sort()).toEqual(['knowledge-1', 'learning-2']);
+    // The same workspace and profile in another session still resets the one timer.
+    expect(queue.schedule(otherSession)).toBe(true);
+    expect(queue.snapshot().jobs.map(job => job.id).sort()).toEqual(['knowledge-1', 'learning-3']);
+    // A different profile keeps its own job.
+    expect(queue.schedule(entry('learning-4', { profileId: 'profile-b' }))).toBe(true);
+    expect(queue.snapshot().jobs).toHaveLength(3);
+    // The replaced source stays deduplicated, so it cannot be admitted again.
+    expect(queue.schedule(first)).toBe(false);
+    await queue.close();
+  });
+
+  it('keepWaiting restarts the waiting job timer, retires the new checkpoint and reports success', async () => {
+    const queue = new LearningSchedule();
+    const first = entry('learning-1');
+    const talk = entry('learning-2', { cancelPending: vi.fn(async () => undefined) });
+    expect(queue.schedule(first)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    // Handled, not "queue full": the waiting job stays and its quiet interval restarts from now.
+    expect(queue.schedule(talk, { keepWaiting: true })).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(talk.cancelPending).toHaveBeenCalledTimes(1);
+    expect(queue.snapshot().jobs.map(job => job.id)).toEqual(['learning-1']);
+    // The original deadline (60 s after scheduling) passes without running; the restarted one runs.
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(first.execute).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.execute).toHaveBeenCalledTimes(1);
+    expect(queue.schedule(talk)).toBe(false);
+    await queue.close();
+  });
+
+  it('keepWaiting with nothing waiting schedules the job normally', async () => {
+    const queue = new LearningSchedule();
+    const task = entry('learning-solo', { cancelPending: vi.fn(async () => undefined) });
+    expect(queue.schedule(task, { keepWaiting: true })).toBe(true);
+    expect(queue.snapshot().jobs.map(job => job.id)).toEqual(['learning-solo']);
+    expect(task.cancelPending).not.toHaveBeenCalled();
     await queue.close();
   });
 
@@ -403,7 +457,7 @@ describe('learning admission schedule', () => {
     const queue = new LearningSchedule();
     const old = entry('meeting-old', { kind: 'knowledge-meeting', ready: () => ready });
     queue.schedule(old); await queue.act({ id: old.id, revision: queue.snapshot().revision, action: 'snooze' });
-    for (let index = 0; index < 15; index++) queue.schedule(entry(`learning-${index}`, { ready: () => ready }));
+    for (let index = 0; index < 15; index++) queue.schedule(entry(`learning-${index}`, { profileId: `profile-${index}`, ready: () => ready }));
     ready = false; await queue.yieldForForeground();
     const latest = entry('meeting-latest', { kind: 'knowledge-meeting', workspaceName: 'Latest project', sessionId: 'session-latest', sessionName: 'Latest work', ready: () => ready });
     expect(queue.schedule(latest)).toBe(true);
@@ -661,7 +715,7 @@ describe('learning admission schedule', () => {
   it('cancels changed destinations before any effect and never automatically retries failures', async () => {
     const queue = new LearningSchedule();
     const changed = entry('changed', { validate: async () => false });
-    const failed = entry('failed', { execute: vi.fn(async () => { throw new Error('Unknown acknowledgement'); }) });
+    const failed = entry('failed', { profileId: 'profile-b', execute: vi.fn(async () => { throw new Error('Unknown acknowledgement'); }) });
     queue.schedule(changed); queue.schedule(failed);
     await vi.advanceTimersByTimeAsync(60_010);
     expect(changed.execute).not.toHaveBeenCalled();
@@ -695,7 +749,7 @@ describe('learning admission schedule', () => {
     let signal: AbortSignal | undefined;
     const queue = new LearningSchedule();
     queue.schedule(entry('active', { execute: async value => { signal = value; await finish.promise; } }));
-    queue.schedule(entry('pending'));
+    queue.schedule(entry('pending', { profileId: 'profile-b' }));
     await vi.advanceTimersByTimeAsync(60_000);
     queue.invalidatePending();
     expect(queue.snapshot().jobs[1]!.reason).toBe('changed');

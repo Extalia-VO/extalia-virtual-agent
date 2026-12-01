@@ -530,9 +530,11 @@ describe.skipIf(process.platform === 'win32')('saved profile automatic learning 
       await runNow(f); await settledLearning(f);
       expect(f.requests.filter(curator)).toHaveLength(1);
       const jobs = (await f.host.learningSchedule!()).jobs;
-      expect(jobs).toHaveLength(2);
-      expect(jobs.find(job => job.id === original.id)?.state).toBe('completed');
-      expect(jobs.find(job => job.id !== original.id)?.state).toBe('scheduled');
+      // Both conversation-only turns (the hold and the one after release) went through keepWaiting: the
+      // original job kept its richer tool evidence and stayed the only learning job, then ran and completed.
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({ id: original.id, state: 'completed' });
+      expect(jobs[0]!.result?.knowledge).toMatchObject({ status: 'saved' });
       expect(f.requests.find(curator)?.messages.find(message => message.role === 'user')?.content).not.toContain('Hold while I review the parser.');
       expect(await noteFiles(f.profile.root, f.workspace.id)).toHaveLength(1);
       expect(f.events.filter(event => event.agentId === 'primary' && event.body.type === 'turn.completed')).toHaveLength(2);

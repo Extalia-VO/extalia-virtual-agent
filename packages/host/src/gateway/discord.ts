@@ -6,6 +6,7 @@
  * never activates skills, and never fabricates agent identity or utterances.
  */
 import {
+  GATEWAY_UNASSIGNED_WORKSPACE_ID,
   sanitizeGatewayText,
   validateAgentPortraitIdentity,
   validateGatewayInboundEvent,
@@ -76,17 +77,110 @@ export const DISCORD_SLASH_SUBCOMMANDS = [
   'bind',
   'unbind',
   'new',
+  'ask',
   'session',
   'status',
   'team',
   'tasks',
   'schedule',
   'reports',
+  'approve',
+  'deny',
   'pause',
   'cancel',
 ] as const;
 
 export type DiscordSlashSubcommand = (typeof DISCORD_SLASH_SUBCOMMANDS)[number];
+
+/** Builds the Discord v10 Application Command definition for `/extalia`. */
+export function buildDiscordSlashCommandDefinition(): Record<string, unknown> {
+  return {
+    name: 'extalia',
+    description: 'Connect and talk with Extalia agents in this channel',
+    options: [
+      { type: 1, name: 'help', description: 'Show available Extalia commands and your Discord IDs' },
+      { type: 1, name: 'connect', description: 'Inspect connector connection and health status' },
+      {
+        type: 1,
+        name: 'bind',
+        description: 'Bind this channel or thread to an Extalia workspace',
+        options: [
+          { type: 3, name: 'workspace', description: 'Registered Extalia workspace ID', required: true },
+          {
+            type: 3,
+            name: 'mode',
+            description: 'Session routing mode',
+            required: false,
+            choices: [
+              { name: 'reuse-pinned', value: 'reuse-pinned' },
+              { name: 'thread-new-session', value: 'thread-new-session' },
+              { name: 'explicit-only', value: 'explicit-only' },
+            ],
+          },
+          {
+            type: 3,
+            name: 'audience',
+            description: 'Audience visibility scope',
+            required: false,
+            choices: [
+              { name: 'private', value: 'private' },
+              { name: 'team', value: 'team' },
+              { name: 'public', value: 'public' },
+            ],
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: 'unbind',
+        description: 'Disable this channel route',
+        options: [{ type: 4, name: 'revision', description: 'Expected route policy revision', required: false }],
+      },
+      {
+        type: 1,
+        name: 'new',
+        description: 'Create and bind a new Extalia session in this channel',
+        options: [{ type: 3, name: 'workspace', description: 'Optional workspace check', required: false }],
+      },
+      {
+        type: 1,
+        name: 'ask',
+        description: 'Send a prompt to the Extalia agent bound to this channel',
+        options: [{ type: 3, name: 'prompt', description: 'Prompt for the Extalia agent', required: true }],
+      },
+      {
+        type: 1,
+        name: 'session',
+        description: 'Show or switch the session bound to this channel',
+        options: [{ type: 3, name: 'id', description: 'Existing Extalia session ID', required: false }],
+      },
+      {
+        type: 1,
+        name: 'status',
+        description: 'Check current Extalia session status',
+        options: [{ type: 3, name: 'run', description: 'Optional run ID', required: false }],
+      },
+      { type: 1, name: 'team', description: 'List agents in the bound session team' },
+      { type: 1, name: 'tasks', description: 'List tasks in the bound session' },
+      { type: 1, name: 'schedule', description: 'Preview workspace schedules' },
+      { type: 1, name: 'reports', description: 'View autonomous workspace reports' },
+      {
+        type: 1,
+        name: 'approve',
+        description: 'Approve the active pending action (once)',
+        options: [{ type: 3, name: 'id', description: 'Optional approval ID', required: false }],
+      },
+      {
+        type: 1,
+        name: 'deny',
+        description: 'Deny the active pending action',
+        options: [{ type: 3, name: 'id', description: 'Optional approval ID', required: false }],
+      },
+      { type: 1, name: 'pause', description: 'Pause inbound messages on this channel binding' },
+      { type: 1, name: 'cancel', description: 'Request cancellation of the active session turn' },
+    ],
+  };
+}
 
 export type DiscordFetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -213,6 +307,7 @@ export interface DiscordHostDelegate {
     principalId: string;
     channelId: string;
     threadId?: string;
+    channelName?: string;
   }): Promise<{ ok: true; sessionId: string; leadName?: string } | { ok: false; reason: string }>;
   listWorkspaceSessions?(input: {
     workspaceId: string;
@@ -243,6 +338,13 @@ export interface DiscordHostDelegate {
     status: 'request_sent' | 'cancelled' | 'not_supported' | 'already_finished' | 'unknown';
     detail?: string;
   }>;
+  resolveApproval?(input: {
+    workspaceId: string;
+    sessionId: string;
+    approvalId?: string;
+    decision: 'allow' | 'deny';
+    principalId: string;
+  }): Promise<{ ok: boolean; approvalId?: string; detail: string }>;
   submitLeadTurn?(input: {
     workspaceId: string;
     sessionId: string;
@@ -1461,7 +1563,7 @@ export class DiscordGatewayAdapter implements GatewayAdapter {
       && route
       && route.state === 'active'
       && route.outboundEnabled
-      && this.options.host.getRegisteredWorkspaceIds().has(binding.workspaceId),
+      && (binding.workspaceId === GATEWAY_UNASSIGNED_WORKSPACE_ID || this.options.host.getRegisteredWorkspaceIds().has(binding.workspaceId)),
     );
 
     const reval = this.options.outbox.revalidateBeforeSend({
@@ -1723,7 +1825,8 @@ export class DiscordGatewayAdapter implements GatewayAdapter {
         ephemeral: true,
         content: [
           `**${DISCORD_SYSTEM_BOT_NAME} · Commands**`,
-          'Available: `/extalia help|connect|bind|unbind|new|session|status|team|tasks|schedule|reports|pause|cancel`',
+          'Available: `/extalia help|connect|bind|unbind|new|ask|session|status|team|tasks|schedule|reports|approve|deny|pause|cancel`',
+          `Your Discord User ID: \`${externalActorId}\` | Server ID: \`${guildId}\` | Channel ID: \`${channelId}\``,
           `Capabilities: ${portraitMode}; minimal intents (no Message Content Intent required).`,
           'Note: Privileged actions require a linked Extalia account and explicit workspace route.',
         ].join('\n'),
@@ -1744,7 +1847,7 @@ export class DiscordGatewayAdapter implements GatewayAdapter {
         subcommand: DISCORD_SLASH_SUBCOMMANDS.includes(subName) ? subName : 'unknown',
         ephemeral: true,
         code: 'UNLINKED_PRINCIPAL',
-        content: 'Unauthorized: link your Discord account in Extalia Settings before running commands.',
+        content: `Unauthorized: link your Discord account in Extalia Settings before running commands. (Discord User ID: \`${externalActorId}\`, Server ID: \`${guildId}\`)`,
       };
     }
 
@@ -1967,6 +2070,109 @@ export class DiscordGatewayAdapter implements GatewayAdapter {
         };
       }
 
+      case 'ask': {
+        const denied = requireBand('submit_prompt');
+        if (denied) return denied;
+        const promptText = extractOptionString(subOpts, 'prompt')?.trim();
+        if (!promptText) {
+          return {
+            ok: false,
+            subcommand: 'ask',
+            ephemeral: true,
+            code: 'EMPTY_PROMPT',
+            content: 'Provide a non-empty prompt: `/extalia ask prompt:<message>`.',
+          };
+        }
+        const resolved = this.options.routing.resolveRoute({
+          connectorId: this.options.connectorId,
+          providerAccountId: guildId,
+          channelId,
+          threadId,
+          linkedPrincipalId: principal.extaliaPrincipalId,
+          registeredWorkspaceIds: workspaces,
+        });
+        if (!resolved.ok) {
+          return { ok: false, subcommand: 'ask', ephemeral: true, code: resolved.code, content: `Refused: ${resolved.reason}` };
+        }
+        if (!resolved.route.inboundEnabled) {
+          return {
+            ok: false,
+            subcommand: 'ask',
+            ephemeral: true,
+            code: 'INBOUND_DISABLED',
+            content: 'Refused: inbound prompts are disabled on this channel route.',
+          };
+        }
+        if (resolved.binding?.state === 'paused') {
+          return {
+            ok: false,
+            subcommand: 'ask',
+            ephemeral: true,
+            code: 'BINDING_PAUSED',
+            content: 'Refused: this channel binding is paused.',
+          };
+        }
+        let binding = resolved.binding;
+        if (!binding || !binding.sessionId) {
+          if (resolved.route.mode === 'explicit-only' || !this.options.host.createManagedSession) {
+            return {
+              ok: false,
+              subcommand: 'ask',
+              ephemeral: true,
+              code: 'SESSION_REQUIRED',
+              content: 'No bound session in this channel/thread. Run `/extalia new` or `/extalia session <id>` first.',
+            };
+          }
+          const created = await this.options.host.createManagedSession({
+            workspaceId: resolved.route.workspaceId,
+            principalId: principal.extaliaPrincipalId,
+            channelId,
+            threadId,
+          });
+          if (!created.ok) {
+            return { ok: false, subcommand: 'ask', ephemeral: true, code: 'SESSION_CREATE_FAILED', content: `Refused: ${created.reason}` };
+          }
+          binding = this.options.routing.createBinding({
+            routeId: resolved.route.id,
+            routeRevision: resolved.route.policyRevision,
+            channelId,
+            threadId,
+            sessionId: created.sessionId,
+            registeredWorkspaceIds: workspaces,
+            now,
+          });
+        }
+        if (!this.options.host.submitLeadTurn) {
+          return {
+            ok: false,
+            subcommand: 'ask',
+            ephemeral: true,
+            code: 'CAPABILITY_UNAVAILABLE',
+            content: 'Prompt submission capability is unavailable on this Host.',
+          };
+        }
+        const targetSessionId = binding.sessionId!;
+        const submitted = await this.options.host.submitLeadTurn({
+          workspaceId: resolved.route.workspaceId,
+          sessionId: targetSessionId,
+          principalId: principal.extaliaPrincipalId,
+          actionId: `ix_${interaction.id}`,
+          text: sanitizeDiscordContent(promptText, DISCORD_MAX_MESSAGE_LENGTH),
+        });
+        if (!submitted.ok) {
+          return { ok: false, subcommand: 'ask', ephemeral: true, code: 'HOST_DISPATCH_REFUSED', content: `Refused: ${submitted.reason}` };
+        }
+        return {
+          ok: true,
+          subcommand: 'ask',
+          ephemeral: true,
+          route: resolved.route,
+          binding,
+          sessionId: targetSessionId,
+          content: `Submitted prompt to session \`${targetSessionId}\` in workspace \`${resolved.route.workspaceId}\`. Reply will appear in this channel when finished.`,
+        };
+      }
+
       case 'session': {
         const denied = requireBand('manage_own_session');
         if (denied) return denied;
@@ -2163,6 +2369,45 @@ export class DiscordGatewayAdapter implements GatewayAdapter {
           subcommand: 'reports',
           ephemeral: false,
           content: sanitizeDiscordContent(`**[${DISCORD_SYSTEM_BOT_NAME} · Workspace Reports]**\n${lines.join('\n')}`),
+        };
+      }
+
+      case 'approve':
+      case 'deny': {
+        const denied = requireBand('approve_sensitive_action');
+        if (denied) return denied;
+        const resolved = this.resolveRouteAndBindingOrFail(guildId, channelId, threadId, principal, workspaces);
+        if (!resolved.ok) return { ...resolved.error, subcommand: subName };
+        if (!this.options.host.resolveApproval) {
+          return {
+            ok: false,
+            subcommand: subName,
+            ephemeral: true,
+            code: 'NOT_SUPPORTED',
+            content: 'Remote approval resolution is unavailable on this Host.',
+          };
+        }
+        const optionalId = extractOptionString(subOpts, 'id')?.trim() || undefined;
+        const res = await this.options.host.resolveApproval({
+          workspaceId: resolved.route.workspaceId,
+          sessionId: resolved.binding.sessionId!,
+          ...(optionalId ? { approvalId: optionalId } : {}),
+          decision: subName === 'approve' ? 'allow' : 'deny',
+          principalId: principal.extaliaPrincipalId,
+        });
+        this.options.store.recordAudit({
+          actor: principal.extaliaPrincipalId,
+          action: 'discord.approval.resolved',
+          resource: `session:${resolved.binding.sessionId}`,
+          outcome: res.ok ? 'allowed' : 'denied',
+          reason: res.detail,
+          at: now,
+        });
+        return {
+          ok: res.ok,
+          subcommand: subName,
+          ephemeral: true,
+          content: sanitizeDiscordContent(res.detail),
         };
       }
 

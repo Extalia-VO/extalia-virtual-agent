@@ -102,6 +102,17 @@ describe('learning countdown notification', () => {
     expect(html).not.toContain('disabled');
   });
 
+  it('folds the notice into a one-line chip by default and opens it for an error', () => {
+    const value = snapshot();
+    const folded = render(value, 'en');
+    expect(folded).toContain('<details class="learning-countdown-fold">');
+    expect(folded).toContain('<summary class="learning-countdown-heading">');
+    expect(folded).toContain(MESSAGES.en.learningCountdown.title);
+    expect(folded).not.toContain('<details class="learning-countdown-fold" open');
+    const failed = render(value, 'en', { error: 'Could not reach the host' });
+    expect(failed).toContain('<details class="learning-countdown-fold" open=""');
+  });
+
   it('shows busy deferral and disables conflicting actions while a command is pending', () => {
     const value = snapshot(); value.jobs[0]!.reason = 'busy';
     const html = render(value, 'en', { busyId: 'job' });

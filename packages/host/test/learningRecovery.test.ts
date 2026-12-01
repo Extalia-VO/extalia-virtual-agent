@@ -82,7 +82,7 @@ describe('authorized learning recovery admission', () => {
 
   it('leaves queued records discoverable if the local queue is full or authority changes during restore', async () => {
     const f = fixture([checkpoint({ state: 'queued', queue: { revision: 'd'.repeat(64), delaySeconds: 60 } })]);
-    for (let i = 0; i < 16; i++) f.queue.schedule({ id: `existing-${i}`, workspaceId: 'workspace', profileId: 'profile', sessionId: 'session',
+    for (let i = 0; i < 16; i++) f.queue.schedule({ id: `existing-${i}`, workspaceId: 'workspace', profileId: `profile-${i}`, sessionId: 'session',
       profileName: 'Fixture', ready: () => false, validate: async () => true, execute: f.execute });
     await f.recovery.restoreQueued();
     expect(f.queue.snapshot().jobs).toHaveLength(16);

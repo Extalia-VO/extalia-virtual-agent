@@ -104,6 +104,44 @@ describe('run_command', () => {
     const cancelled = await runTool(tools, 'run_command', { command: 'sleep 30' }, controller.signal);
     expect(cancelled.events.find(event => event.type === 'command.completed')).toMatchObject({ exitCode: CANCELLED_EXIT_CODE });
   });
+
+  it.skipIf(!posix)('preserves ANSI colors in live command.output events, strips ANSI from tool summary, and respects NO_COLOR', async () => {
+    const root = await temp();
+    const tools = [createCommandTool(root, { env: { PATH: process.env.PATH }, outputIntervalMs: 0 })];
+    const colored = await runTool(tools, 'run_command', {
+      command: `node -e 'process.stdout.write(process.env.FORCE_COLOR + ":\\x1b[32mok\\x1b[0m\\n")'`,
+    });
+    expect(colored.ok).toBe(true);
+    const streamed = colored.events
+      .filter((event): event is { type: 'command.output'; stream: 'stdout' | 'stderr'; text: string } => event.type === 'command.output')
+      .map(event => event.text)
+      .join('');
+    expect(streamed).toContain('1:\u001b[32mok\u001b[0m');
+    expect(colored.output).toContain('1:ok');
+    expect(colored.output).not.toContain('\u001b');
+
+    const noColorTools = [createCommandTool(root, { env: { PATH: process.env.PATH, NO_COLOR: '1' }, outputIntervalMs: 0 })];
+    const uncolored = await runTool(noColorTools, 'run_command', {
+      command: `node -e 'process.stdout.write("nc=" + (process.env.NO_COLOR || "") + ",fc=" + (process.env.FORCE_COLOR || "") + "\\n")'`,
+    });
+    expect(uncolored.output).toContain('nc=1,fc=');
+  });
+
+  it.skipIf(!posix)('streams carriage-return progress updates live before completion and resolves the final line in output', async () => {
+    const root = await temp();
+    const tools = [createCommandTool(root, { env: { PATH: process.env.PATH }, outputIntervalMs: 0 })];
+    const result = await runTool(tools, 'run_command', {
+      command: `node -e 'process.stdout.write("10%\\r"); setTimeout(() => { process.stdout.write("50%\\r"); setTimeout(() => process.stdout.write("100%\\n"), 25); }, 25);'`,
+    });
+    expect(result.ok).toBe(true);
+    const outputEvents = result.events
+      .filter((event): event is { type: 'command.output'; stream: 'stdout' | 'stderr'; text: string } => event.type === 'command.output')
+      .map(event => event.text);
+    expect(outputEvents.length).toBeGreaterThanOrEqual(2);
+    expect(outputEvents.join('')).toContain('10%\r');
+    expect(outputEvents.join('')).toContain('100%\n');
+    expect(result.output).toBe('100%\nexit code 0');
+  });
 });
 
 describe('memory', () => {

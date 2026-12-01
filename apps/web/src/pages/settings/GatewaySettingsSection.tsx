@@ -72,6 +72,7 @@ type Props = {
   t: Messages;
   agents: AgentHostApi;
   state: HostState;
+  onOpenGateway?: () => void;
   initialOverview?: GatewayOverview;
   initialInbox?: WorkspaceReportsInboxView;
   initialDiagnostics?: GatewayDiagnosticsView;
@@ -100,7 +101,7 @@ export function GatewaySettingsSection(props: Props) {
   return <GatewaySettingsContent key={revision} {...props} />;
 }
 
-function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbox, initialDiagnostics }: Props) {
+function GatewaySettingsContent({ t, agents, state, onOpenGateway, initialOverview, initialInbox, initialDiagnostics }: Props) {
   const g = t.gatewaySettings;
   const headingId = useId();
   const owner = useRef({ active: true, busy: false, diagnosticsBusy: false });
@@ -139,9 +140,11 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Connector form
+  const [editingConnectorId, setEditingConnectorId] = useState<string | null>(null);
   const [connectorProvider, setConnectorProvider] = useState<GatewayProvider>('discord');
   const [connectorAccountId, setConnectorAccountId] = useState('');
-  const [connectorSecretRef, setConnectorSecretRef] = useState('');
+  const [connectorSecretRef, setConnectorSecretRef] = useState('keychain:extalia-gateway-discord-1');
+  const [connectorSecret, setConnectorSecret] = useState('');
 
   // Identity linking
   const [linkConnectorId, setLinkConnectorId] = useState(initialOverview?.connectors[0]?.id ?? '');
@@ -157,7 +160,7 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   const [routeChannelId, setRouteChannelId] = useState('');
   const [routeThreadId, setRouteThreadId] = useState('');
   const [routeWorkspaceId, setRouteWorkspaceId] = useState(managedWorkspaces[0]?.id ?? '');
-  const [routeMode, setRouteMode] = useState<GatewayRouteMode>('explicit-only');
+  const [routeMode, setRouteMode] = useState<GatewayRouteMode>('reuse-pinned');
   const [routeAudience, setRouteAudience] = useState<GatewayAudience>('private');
   const [routeInbound, setRouteInbound] = useState(true);
   const [routeOutbound, setRouteOutbound] = useState(true);
@@ -258,6 +261,15 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
     return () => { active = false; };
   }, [agents, supported, effectiveInboxWorkspaceId, inboxKey]);
 
+  const isConnectingLive = Boolean(overview?.connectors.some(item => item.liveState?.state === 'connecting'));
+  useEffect(() => {
+    if (!supported || !isConnectingLive) return;
+    const timer = setTimeout(() => {
+      setRefreshTick(value => value + 1);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [supported, isConnectingLive, refreshTick]);
+
   const inbox = effectiveInboxWorkspaceId && inboxState.workspaceId === effectiveInboxWorkspaceId ? inboxState.data : null;
   const inboxError = effectiveInboxWorkspaceId && inboxState.workspaceId === effectiveInboxWorkspaceId ? inboxState.error : null;
   const inboxLoading = supported && Boolean(effectiveInboxWorkspaceId) && inboxState.key !== inboxKey && !inboxError;
@@ -303,17 +315,37 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   }));
 
   const saveConnector = () => runAction(async isActive => {
+    const secret = connectorSecret.trim();
     const next = await agents.saveGatewayConnector!({
+      ...(editingConnectorId ? { id: editingConnectorId } : {}),
       provider: connectorProvider,
       providerAccountId: connectorAccountId.trim(),
       secretRef: connectorSecretRef.trim(),
       status: 'connected',
-    });
+    }, secret || undefined);
     if (!isActive()) return;
     setOverview(next);
+    setEditingConnectorId(null);
     setConnectorAccountId('');
-    setConnectorSecretRef('');
+    setConnectorSecretRef(`keychain:extalia-gateway-${connectorProvider}-1`);
+    setConnectorSecret('');
   });
+
+  const startEditConnector = (connector: NonNullable<typeof overview>['connectors'][number]) => {
+    setEditingConnectorId(connector.id);
+    setConnectorProvider(connector.provider);
+    setConnectorAccountId(connector.providerAccountId);
+    setConnectorSecretRef(connector.secretRef);
+    setConnectorSecret('');
+    setError(null);
+  };
+
+  const cancelEditConnector = () => {
+    setEditingConnectorId(null);
+    setConnectorAccountId('');
+    setConnectorSecretRef(`keychain:extalia-gateway-${connectorProvider}-1`);
+    setConnectorSecret('');
+  };
 
   const toggleConnector = (connectorId: string, nextStatus: GatewayConnectorState) => runAction(async isActive => {
     const next = await agents.setGatewayConnectorStatus!(connectorId, nextStatus);
@@ -414,9 +446,16 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
           <h2 id={headingId}>{g.title}</h2>
           <p className="muted small">{g.lead}</p>
         </div>
-        <button type="button" className="button small" disabled={busy || loadingOverview} onClick={() => { setError(null); setRefreshTick(value => value + 1); }}>
-          <Icon name="refresh" className={loadingOverview ? 'spin' : ''} />{g.refresh}
-        </button>
+        <div className="row-actions">
+          {onOpenGateway && (
+            <button type="button" className="button primary small" onClick={onOpenGateway}>
+              <Icon name="globe" />{g.openDedicatedPage}
+            </button>
+          )}
+          <button type="button" className="button small" disabled={busy || loadingOverview} onClick={() => { setError(null); setRefreshTick(value => value + 1); }}>
+            <Icon name="refresh" className={loadingOverview ? 'spin' : ''} />{g.refresh}
+          </button>
+        </div>
       </div>
 
       {loadingOverview && !overview && <p className="muted small" role="status">{g.loading}</p>}
@@ -445,11 +484,72 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                   checkedAt: connector.updatedAt,
                 };
                 const enabled = connector.status !== 'disabled' && connector.status !== 'revoked';
+                const live = connector.liveState;
+                const liveTone = live?.state === 'connected'
+                  ? 'ok'
+                  : live?.state === 'degraded' || live?.state === 'connecting'
+                    ? 'warn'
+                    : live?.state === 'error'
+                      ? 'error'
+                      : 'subtle';
                 return (
                   <li key={connector.id} className="entity">
                     <div className="entity-main">
                       <strong>{g.connectors.providers[connector.provider as keyof typeof g.connectors.providers] ?? connector.provider} · {connector.providerAccountId}</strong>
                       <span className="muted small"><code>{connector.secretRef}</code></span>
+                      {(connector.credentialStored !== undefined || live) && (
+                        <div className="gateway-live-box">
+                          <div className="gateway-live-row">
+                            {connector.credentialStored !== undefined && (
+                              <span className={`badge ${connector.credentialStored ? 'ok' : 'warn'}`}>
+                                {connector.credentialStored ? g.connectors.tokenStored : g.connectors.tokenMissing}
+                              </span>
+                            )}
+                            {live && (
+                              <span className={`badge ${liveTone}`}>
+                                {g.connectors.liveStates[live.state] ?? live.state}
+                              </span>
+                            )}
+                            {live?.botTag && (
+                              <span className="muted small">{g.connectors.connectedAs(live.botTag)}</span>
+                            )}
+                            {live?.intentsMode && (
+                              <span className="muted small">{g.connectors.intentsModes[live.intentsMode]}</span>
+                            )}
+                          </div>
+                          {live?.lastError && (
+                            <span className="muted small">{live.lastError}</span>
+                          )}
+                          {live?.guilds && live.guilds.length > 0 && (
+                            <div>
+                              <span className="muted small">{g.connectors.detectedGuildsTitle}:</span>
+                              {live.guilds.map(guild => (
+                                <div key={guild.id} className="gateway-channel-list">
+                                  <span className="badge subtle">{guild.name ?? guild.id} (<code>{guild.id}</code>)</span>
+                                  {(guild.channels ?? []).map(channel => (
+                                    <button
+                                      key={channel.id}
+                                      type="button"
+                                      className="gateway-channel-chip"
+                                      title={`${g.connectors.useInRoute}: #${channel.name} (${channel.id})`}
+                                      onClick={() => {
+                                        setLinkConnectorId(connector.id);
+                                        setConfirmAccountId(guild.id);
+                                        setRouteConnectorId(connector.id);
+                                        setRouteAccountId(guild.id);
+                                        setRouteChannelId(channel.id);
+                                      }}
+                                    >
+                                      <span>#{channel.name}</span>
+                                      <code>{channel.id}</code>
+                                    </button>
+                                  ))}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="gateway-health-grid" aria-label={g.connectors.healthLabel}>
                         {HEALTH_DIMENSIONS.map(dimension => {
                           const entry = health[dimension];
@@ -475,6 +575,14 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                         type="button"
                         className="button small"
                         disabled={busy || connector.status === 'revoked'}
+                        onClick={() => startEditConnector(connector)}
+                      >
+                        {g.connectors.edit}
+                      </button>
+                      <button
+                        type="button"
+                        className="button small"
+                        disabled={busy || connector.status === 'revoked'}
                         onClick={() => void toggleConnector(connector.id, enabled ? 'disabled' : 'connected')}
                       >
                         {enabled ? g.connectors.disable : g.connectors.enable}
@@ -486,8 +594,8 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
             </ul>
           )}
 
-          <form className="gateway-form" onSubmit={event => { event.preventDefault(); void saveConnector(); }}>
-            <h4>{g.connectors.addTitle}</h4>
+          <form className="gateway-form" autoComplete="off" onSubmit={event => { event.preventDefault(); void saveConnector(); }}>
+            <h4>{editingConnectorId ? g.connectors.editTitle : g.connectors.addTitle}</h4>
             <div className="gateway-form-grid">
               <div className="field">
                 <Select
@@ -497,7 +605,13 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                     value: provider,
                     label: g.connectors.providers[provider as keyof typeof g.connectors.providers] ?? provider,
                   }))}
-                  onChange={value => setConnectorProvider(value)}
+                  disabled={busy || Boolean(editingConnectorId)}
+                  onChange={value => {
+                    setConnectorProvider(value);
+                    if (!editingConnectorId && (!connectorSecretRef || /^keychain:extalia-gateway-[a-z-]+-1$/.test(connectorSecretRef))) {
+                      setConnectorSecretRef(`keychain:extalia-gateway-${value}-1`);
+                    }
+                  }}
                 />
               </div>
               <div className="field">
@@ -523,6 +637,19 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                 />
                 <small className="muted">{g.connectors.secretRefHint}</small>
               </div>
+              <div className="field">
+                <label htmlFor={`${headingId}-conn-token`}>{g.connectors.botToken}</label>
+                <input
+                  id={`${headingId}-conn-token`}
+                  type="password"
+                  autoComplete="new-password"
+                  value={connectorSecret}
+                  placeholder={g.connectors.botTokenPlaceholder}
+                  disabled={busy}
+                  onChange={event => setConnectorSecret(event.target.value)}
+                />
+                <small className="muted">{g.connectors.botTokenHint}</small>
+              </div>
             </div>
             <div className="actions">
               <button
@@ -532,6 +659,11 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               >
                 {busy ? g.connectors.saving : g.connectors.save}
               </button>
+              {editingConnectorId && (
+                <button type="button" className="button small" disabled={busy} onClick={cancelEditConnector}>
+                  {g.connectors.cancelEdit}
+                </button>
+              )}
             </div>
           </form>
         </article>

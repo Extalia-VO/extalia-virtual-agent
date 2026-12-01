@@ -354,14 +354,6 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
             ) : (
               <TranscriptView t={t} items={messageItems} language={language} onDecide={decide} previewAttachment={previewAttachment} approvalsEnabled={!readOnly} onOpenWorker={openInspector} selectedWorkerId={currentInspector?.workerId} />
             )}
-            {sessionReports.length > 0 && (
-              <section className="chat-system-reports" aria-label={t.chat.systemReports.heading}>
-                {sessionReports.map(report => (
-                  <ChatSystemReportCard key={report.id} t={t} report={report} language={language} />
-                ))}
-              </section>
-            )}
-
           </ConversationTabs>
         </MessageFileProvider>
 
@@ -404,6 +396,20 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
             workspaceName={workspace.name} connection={memoryScope.connection} context={memoryScope.context}
             onOpenSettings={onOpenSettings} onOpenSkills={() => onReviewSkills(workspace.id)} onOpenKnowledge={onOpenKnowledge} />}
           <ChatTeamControls t={t} agents={agents} state={state} workspace={workspace} session={session} connectionId={selectedConnectionId} running={running} control={teamControl} />
+          {sessionReports.length > 0 && (
+            <details className="chat-system-reports">
+              <summary>
+                {t.chat.systemReports.heading}
+                <span className="badge subtle">{sessionReports.length}</span>
+              </summary>
+              <p className="muted small">{t.chat.systemReports.readOnlyBadge}</p>
+              <div className="chat-system-reports-list">
+                {sessionReports.map(report => (
+                  <ChatSystemReportCard key={report.id} t={t} report={report} language={language} variant="rail" />
+                ))}
+              </div>
+            </details>
+          )}
           <details className="chat-session-information"><summary>{t.chat.sessionInfo.title}</summary><ChatSessionInfo t={t} state={state} workspace={workspace} session={session} connectionId={selectedConnectionId} status={statusText} files={changedFiles} agents={agents} language={language === 'id' ? 'id' : 'en'} /></details>
           </div>
         </aside>

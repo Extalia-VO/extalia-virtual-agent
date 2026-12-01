@@ -55,7 +55,7 @@ describe('Skills page navigation', () => {
       for (const canChat of [true, false]) {
         const groups = navigationGroups({ agents: true, workflow, canChat });
         expect(groups.find(group => group.section === 'library')?.pages ?? []).toEqual(workflow === 'managed' ? ['knowledge', 'skills'] : []);
-        expect(groups.find(group => group.section === 'app')!.pages).toEqual(['settings', 'diagnostics']);
+        expect(groups.find(group => group.section === 'app')!.pages).toEqual(workflow === 'managed' ? ['gateway', 'settings', 'diagnostics'] : ['settings', 'diagnostics']);
         expect(groups.find(group => group.section === 'work')!.pages).not.toContain('skills');
       }
     }

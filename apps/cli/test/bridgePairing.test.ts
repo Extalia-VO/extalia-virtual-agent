@@ -405,21 +405,25 @@ describe('Bridge pairing store and scoped enforcement', () => {
     const g1 = await store1.confirmChallenge({ challengeId: c1.challengeId, code: c1.code });
     const c2 = store1.issueChallenge({ name: 'Expiring', scopes: ['read'] });
     const g2 = await store1.confirmChallenge({ challengeId: c2.challengeId, code: c2.code, grantTtlMs: 5_000 });
+    await store1.close();
 
     // Reopen before expiry: g1 & g2 valid.
     const store2 = await BridgePairingStore.open({ filePath: grantsPath, now: () => nowMs + 1_000 });
     expect(store2.verifyToken(g1.token)).toEqual({ ok: true, clientId: g1.client.clientId, scopes: ['read'] });
     expect(store2.verifyToken(g2.token)).toEqual({ ok: true, clientId: g2.client.clientId, scopes: ['read'] });
+    await store2.close();
 
     // Reopen past g2 expiry: g2 fails with expired, g1 remains valid.
     const store3 = await BridgePairingStore.open({ filePath: grantsPath, now: () => nowMs + 10_000 });
     expect(store3.verifyToken(g1.token)).toMatchObject({ ok: true });
     expect(store3.verifyToken(g2.token)).toMatchObject({ ok: false, status: 401, reason: 'expired' });
     await store3.revoke(g1.client.clientId);
+    await store3.close();
 
     // Revocation survives reopen.
     const store4 = await BridgePairingStore.open({ filePath: grantsPath, now: () => nowMs + 10_000 });
     expect(store4.verifyToken(g1.token)).toMatchObject({ ok: false, status: 401, reason: 'revoked' });
+    await store4.close();
 
     // Corrupt file: open fails closed with BridgePairingError('corrupt') and preserves disk content.
     const corruptContent = '{not valid json';

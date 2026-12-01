@@ -54,7 +54,7 @@ export function navigationGroups({ agents, workflow, canChat }: NavigationInput)
     // These collections belong to the profile and need no workspace.
     { section: 'library', pages: ['knowledge', 'skills'] },
     { section: 'activity', pages: ['history', 'import', 'logs'] },
-    { section: 'app', pages: ['settings', 'diagnostics'] },
+    { section: 'app', pages: ['gateway', 'settings', 'diagnostics'] },
   ];
 }
 

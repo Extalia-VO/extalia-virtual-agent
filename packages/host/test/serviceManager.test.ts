@@ -133,7 +133,7 @@ describe('Headless OS Service Manager', () => {
       expect((await stat(firstInstall.manifestPath)).mode & 0o777).toBe(0o600);
     }
 
-    // Reinstall on a new port: previous Extalia-managed plist must be backed up.
+    // Reinstall on a new port: previous Extalia-managed plist must be backed up and bootout runs before bootstrap on macOS.
     const secondInstall = await applyServiceInstall({
       platform: 'darwin',
       homeDirectory,
@@ -146,6 +146,7 @@ describe('Headless OS Service Manager', () => {
       runCommand,
     });
 
+    expect(calls.map(c => c.args[0])).toEqual(['bootstrap', 'bootout', 'bootstrap']);
     expect(secondInstall.backupPath).toBeDefined();
     expect(await exists(secondInstall.backupPath!)).toBe(true);
     expect(await readFile(secondInstall.backupPath!, 'utf8')).toContain('<string>4310</string>');
@@ -178,6 +179,7 @@ describe('Headless OS Service Manager', () => {
     expect(await exists(secondInstall.backupPath!)).toBe(true);
     expect(calls.map(c => `${c.command} ${c.args[0]}`)).toEqual([
       'launchctl bootstrap',
+      'launchctl bootout',
       'launchctl bootstrap',
       'launchctl bootout',
     ]);
@@ -388,5 +390,65 @@ describe('Headless OS Service Manager', () => {
       executablePath: '/usr/bin/node',
       host: '0.0.0.0',
     })).rejects.toThrow(/loopback-only/i);
+  });
+
+  it('plans, installs, and reports gateway-only mode across macOS, Linux, and Windows', async () => {
+    const runCommand: ServiceRunCommand = async (_command, args) => {
+      if (args.includes('is-active')) return { code: 0, stdout: 'active\n', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+
+    const darwinPlan = await planServiceInstall({
+      platform: 'darwin',
+      homeDirectory,
+      dataDirectory,
+      executablePath: '/usr/local/bin/node',
+      entryPath: '/usr/local/lib/extalia/extalia.mjs',
+      mode: 'gateway-only',
+      uid: 501,
+      now: fixedNow,
+      runCommand,
+    });
+    expect(darwinPlan.mode).toBe('gateway-only');
+    expect(darwinPlan.content).toContain('<string>gateway</string>');
+    expect(darwinPlan.content).toContain('<string>start</string>');
+    expect(darwinPlan.content).not.toContain('--port');
+
+    const linuxResult = await applyServiceInstall({
+      platform: 'linux',
+      homeDirectory,
+      dataDirectory,
+      executablePath: '/usr/bin/node',
+      entryPath: '/usr/lib/extalia/extalia.mjs',
+      mode: 'gateway-only',
+      now: fixedNow,
+      runCommand,
+    });
+    expect(linuxResult.plan.mode).toBe('gateway-only');
+    expect(linuxResult.plan.content).toContain('Description=Extalia Headless Gateway Host');
+    expect(linuxResult.plan.content).toContain('"gateway" "start"');
+
+    const status = await inspectServiceStatus({
+      platform: 'linux',
+      homeDirectory,
+      dataDirectory,
+      runCommand,
+    });
+    expect(status.installed).toBe(true);
+    expect(status.mode).toBe('gateway-only');
+
+    const winPlan = await planServiceInstall({
+      platform: 'win32',
+      homeDirectory,
+      dataDirectory,
+      executablePath: '/mock/node.exe',
+      entryPath: '/mock/extalia.mjs',
+      mode: 'gateway-only',
+      now: fixedNow,
+      runCommand,
+    });
+    expect(winPlan.mode).toBe('gateway-only');
+    expect(winPlan.content).toContain('gateway-only');
+    expect(winPlan.content).toContain('&quot;gateway&quot; &quot;start&quot;');
   });
 });

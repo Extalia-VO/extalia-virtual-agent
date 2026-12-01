@@ -72,6 +72,12 @@ describe('extalia service CLI', () => {
       yes: false,
       port: 4410,
     });
+    expect(parseServiceArgs(['install', '-y', '--gateway-only'])).toEqual({
+      action: 'install',
+      dryRun: false,
+      yes: true,
+      mode: 'gateway-only',
+    });
     expect(parseServiceArgs(['install', '-y', '--port=4311'])).toEqual({
       action: 'install',
       dryRun: false,
@@ -179,5 +185,14 @@ describe('extalia service CLI', () => {
     expect(await run(['service', 'uninstall', '--yes'], uninstallIo.value)).toBe(0);
     expect(uninstallIo.out.join('\n')).toContain('Uninstalled extalia-bridge.service');
     expect(await exists(unitPath)).toBe(false);
+
+    // Install --gateway-only --yes writes standalone gateway service and reports mode in status --json
+    const gwOnlyIo = makeHost();
+    expect(await run(['service', 'install', '--gateway-only', '--yes'], gwOnlyIo.value)).toBe(0);
+    expect(gwOnlyIo.out.join('\n')).toContain('gateway-only');
+    const gwStatusIo = makeHost();
+    expect(await run(['service', 'status', '--json'], gwStatusIo.value)).toBe(0);
+    const gwParsed = JSON.parse(gwStatusIo.out.join('\n')) as { mode: string };
+    expect(gwParsed.mode).toBe('gateway-only');
   });
 });

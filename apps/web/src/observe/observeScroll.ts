@@ -20,6 +20,7 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
   let anchor: Anchor | undefined;
   let geometry: Geometry | undefined;
   let expectedTop: number | undefined;
+  let unpinnedByInput = false;
   let mutation: MutationObserver | undefined;
   let resize: ResizeObserver | undefined;
   const resizedChildren = new Set<Element>();
@@ -63,6 +64,12 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
     if (!panel) return;
     observeChildren();
     if (!visible()) return;
+    if (!pinned && unpinnedByInput) {
+      expectedTop = undefined;
+      geometry = measure();
+      remember();
+      return;
+    }
     let target = pinned ? panel.scrollHeight : savedTop;
     if (!pinned && contentReady && anchor) {
       for (const element of anchors()) if (element.dataset.transcriptId === anchor.id) {
@@ -84,10 +91,11 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
       return;
     }
     // Browser clamping and layout changes are not a request to leave the latest output.
-    if (!contentReady || geometry?.height !== next.height || geometry?.viewport !== next.viewport) {
+    if (!contentReady || geometry?.height !== next.height || (!unpinnedByInput && geometry?.viewport !== next.viewport)) {
       refresh();
       return;
     }
+    unpinnedByInput = false;
     expectedTop = undefined;
     geometry = next;
     setPinned(panel.scrollHeight - panel.scrollTop - panel.clientHeight < 100);
@@ -96,6 +104,7 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
   const onInput = (event: Event) => {
     if (!contentReady) return;
     if ((event as WheelEvent).deltaY < 0) {
+      if (pinned) unpinnedByInput = true;
       setPinned(false);
       remember();
     }
@@ -106,7 +115,7 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
       panel.removeEventListener('scroll', onScroll);
       panel.removeEventListener('wheel', onInput);
     }
-    panel = null; geometry = undefined; expectedTop = undefined;
+    panel = null; geometry = undefined; expectedTop = undefined; unpinnedByInput = false;
   };
   const mountPanel = (next: HTMLElement | null) => {
     if (next === panel) return;
@@ -129,15 +138,17 @@ export function createObserveScroll({ onPinnedChange }: { onPinnedChange?: (pinn
     mountPanel,
     update(next: ObserveScrollUpdate) {
       if ('onPinnedChange' in next) notify = next.onPinnedChange;
-      if (sessionKey !== next.sessionKey) {
-        sessionKey = next.sessionKey; savedTop = 0; anchor = undefined;
+      const sessionChanged = sessionKey !== next.sessionKey;
+      const readyChanged = contentReady !== next.contentReady;
+      if (sessionChanged) {
+        sessionKey = next.sessionKey; savedTop = 0; anchor = undefined; unpinnedByInput = false;
         setPinned(true);
       }
       contentReady = next.contentReady;
-      refresh();
+      if (sessionChanged || readyChanged) refresh();
     },
     refresh,
-    jumpToLatest() { setPinned(true); anchor = undefined; refresh(); },
+    jumpToLatest() { unpinnedByInput = false; setPinned(true); anchor = undefined; refresh(); },
     dispose: detach,
   };
 }

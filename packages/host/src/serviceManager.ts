@@ -27,6 +27,7 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
 const UNIT_FILE_MODE = 0o644;
 
 export type ServicePlatform = 'darwin' | 'linux' | 'win32';
+export type ServiceLaunchMode = 'bridge' | 'gateway-only';
 export type ServiceManagerKind = 'launchd' | 'systemd-user' | 'windows-task-scheduler' | 'unsupported';
 export type ServiceErrorCode = 'UNSUPPORTED_PLATFORM' | 'INVALID_OPTION' | 'UNMANAGED_TARGET' | 'NOT_INSTALLED' | 'COMMAND_FAILED';
 
@@ -76,6 +77,7 @@ export interface ServiceManifestV1 {
   serviceId: string;
   manager: Exclude<ServiceManagerKind, 'unsupported'>;
   platform: ServicePlatform;
+  mode?: ServiceLaunchMode;
   targetPath: string;
   dataDirectory: string;
   host: typeof SERVICE_LOOPBACK_HOST;
@@ -121,6 +123,7 @@ export interface ServiceInstallOptions extends ServiceManagerBaseOptions {
   entryPath?: string;
   port?: number;
   host?: string;
+  mode?: ServiceLaunchMode;
   activate?: boolean;
 }
 
@@ -141,6 +144,7 @@ export interface ServiceInstallPlan {
   platform: string;
   manager: ServiceManagerKind;
   serviceId: string;
+  mode: ServiceLaunchMode;
   targetPath: string;
   manifestPath: string;
   backupDir: string;
@@ -208,6 +212,7 @@ export interface ServiceStatusReport {
   manager: ServiceManagerKind;
   serviceId: string;
   installed: boolean;
+  mode: ServiceLaunchMode;
   unitExists: boolean;
   unitManaged: boolean;
   manifestExists: boolean;
@@ -372,9 +377,24 @@ function formatCommandSpec(command: string, args: string[]): ServiceCommandSpec 
   };
 }
 
-function buildBridgeCommandArgs(executablePath: string, entryPath: string | undefined, port: number): string[] {
+function validateLaunchMode(mode: string | undefined): ServiceLaunchMode {
+  if (mode === undefined || mode === 'bridge') return 'bridge';
+  if (mode === 'gateway-only') return 'gateway-only';
+  throw new ServiceManagerError('INVALID_OPTION', `Service mode must be "bridge" or "gateway-only" (got "${mode}").`);
+}
+
+function buildServiceCommandArgs(
+  executablePath: string,
+  entryPath: string | undefined,
+  port: number,
+  mode: ServiceLaunchMode,
+): string[] {
   const args = [executablePath];
   if (entryPath) args.push(entryPath);
+  if (mode === 'gateway-only') {
+    args.push('gateway', 'start');
+    return args;
+  }
   args.push('start', '--no-open', '--no-update-check', '--host', SERVICE_LOOPBACK_HOST, '--port', String(port));
   return args;
 }
@@ -502,12 +522,16 @@ function renderLaunchdPlist(options: {
 function renderSystemdUnit(options: {
   dataDirectory: string;
   commandArgs: string[];
+  mode: ServiceLaunchMode;
 }): string {
   const execStart = options.commandArgs.map(escapeSystemdArg).join(' ');
+  const description = options.mode === 'gateway-only'
+    ? 'Description=Extalia Headless Gateway Host'
+    : 'Description=Extalia Local Bridge Host';
   return [
     SYSTEMD_MARKER,
     '[Unit]',
-    'Description=Extalia Local Bridge Host',
+    description,
     'After=network-online.target',
     '',
     '[Service]',
@@ -533,15 +557,19 @@ function renderWindowsTaskXml(options: {
   dataDirectory: string;
   port: number;
   commandArgs: string[];
+  mode: ServiceLaunchMode;
 }): string {
   const commandLine = options.commandArgs.map(quoteWindowsCmdArg).join(' ');
   const cmdArgs = `/d /s /c "set "EXTALIA_HOME=${options.dataDirectory.replace(/"/g, '')}" && set "EXTALIA_NO_UPDATE_CHECK=1" && ${commandLine}"`;
+  const descriptionText = options.mode === 'gateway-only'
+    ? `Extalia Headless Gateway Host (EXTALIA_HOME=${escapeXml(options.dataDirectory)}; gateway-only)`
+    : `Extalia Local Bridge Host (EXTALIA_HOME=${escapeXml(options.dataDirectory)}; loopback ${SERVICE_LOOPBACK_HOST}:${options.port})`;
   return [
     '<?xml version="1.0" encoding="UTF-16"?>',
     WINDOWS_MARKER,
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
     '  <RegistrationInfo>',
-    `    <Description>Extalia Local Bridge Host (EXTALIA_HOME=${escapeXml(options.dataDirectory)}; loopback ${SERVICE_LOOPBACK_HOST}:${options.port})</Description>`,
+    `    <Description>${descriptionText}</Description>`,
     '  </RegistrationInfo>',
     '  <Triggers>',
     '    <LogonTrigger>',
@@ -694,8 +722,10 @@ export function buildServiceDefinition(options: {
   executablePath: string;
   entryPath?: string;
   port: number;
+  mode?: ServiceLaunchMode;
 }): { commandArgs: string[]; content: string } {
-  const commandArgs = buildBridgeCommandArgs(options.executablePath, options.entryPath, options.port);
+  const mode = validateLaunchMode(options.mode);
+  const commandArgs = buildServiceCommandArgs(options.executablePath, options.entryPath, options.port, mode);
   if (options.platform === 'darwin') {
     return {
       commandArgs,
@@ -705,17 +735,17 @@ export function buildServiceDefinition(options: {
   if (options.platform === 'linux') {
     return {
       commandArgs,
-      content: renderSystemdUnit({ dataDirectory: options.dataDirectory, commandArgs }),
+      content: renderSystemdUnit({ dataDirectory: options.dataDirectory, commandArgs, mode }),
     };
   }
   return {
     commandArgs,
-    content: renderWindowsTaskXml({ dataDirectory: options.dataDirectory, port: options.port, commandArgs }),
+    content: renderWindowsTaskXml({ dataDirectory: options.dataDirectory, port: options.port, commandArgs, mode }),
   };
 }
 
 /**
- * Pure read-only planner for installing the headless Extalia Bridge OS service.
+ * Pure read-only planner for installing the headless Extalia Bridge or Gateway OS service.
  * Never writes files or invokes OS service manager commands.
  */
 export async function planServiceInstall(options: ServiceInstallOptions): Promise<ServiceInstallPlan> {
@@ -725,6 +755,7 @@ export async function planServiceInstall(options: ServiceInstallOptions): Promis
   const entryPath = options.entryPath ? assertSafePath(options.entryPath, 'entryPath') : undefined;
   const port = validatePort(options.port);
   const host = validateLoopbackHost(options.host);
+  const mode = validateLaunchMode(options.mode);
   const now = (options.now ?? (() => new Date()))();
   const stamp = timestampForPath(now);
   const backupDir = path.join(target.backupsDir, stamp);
@@ -736,6 +767,7 @@ export async function planServiceInstall(options: ServiceInstallOptions): Promis
       platform: target.platform,
       manager: 'unsupported',
       serviceId: '',
+      mode,
       targetPath: '',
       manifestPath: target.manifestPath,
       backupDir,
@@ -745,7 +777,7 @@ export async function planServiceInstall(options: ServiceInstallOptions): Promis
       port,
       executablePath,
       ...(entryPath ? { entryPath } : {}),
-      commandArgs: buildBridgeCommandArgs(executablePath, entryPath, port),
+      commandArgs: buildServiceCommandArgs(executablePath, entryPath, port, mode),
       content: '',
       diff: '',
       changes: false,
@@ -765,6 +797,7 @@ export async function planServiceInstall(options: ServiceInstallOptions): Promis
     executablePath,
     ...(entryPath ? { entryPath } : {}),
     port,
+    mode,
   });
 
   const existingContent = await readTextIfExists(target.targetPath);
@@ -790,6 +823,7 @@ export async function planServiceInstall(options: ServiceInstallOptions): Promis
     platform: target.platform,
     manager: target.manager,
     serviceId: target.serviceId,
+    mode,
     targetPath: target.targetPath,
     manifestPath: target.manifestPath,
     backupDir,
@@ -861,6 +895,7 @@ export async function applyServiceInstall(options: ServiceInstallOptions): Promi
     serviceId: plan.serviceId,
     manager: plan.manager,
     platform: plan.platform,
+    mode: plan.mode,
     targetPath: plan.targetPath,
     dataDirectory: plan.dataDirectory,
     host: SERVICE_LOOPBACK_HOST,
@@ -881,6 +916,10 @@ export async function applyServiceInstall(options: ServiceInstallOptions): Promi
   const shouldActivate = options.activate !== false;
   if (shouldActivate) {
     const runner = options.runCommand ?? defaultServiceRunCommand;
+    if (plan.platform === 'darwin' && plan.existingManaged) {
+      const uid = resolveUid(options.uid);
+      await runner('launchctl', ['bootout', `gui/${uid}/${LAUNCHD_SERVICE_LABEL}`], { env: options.env }).catch(() => undefined);
+    }
     for (const spec of plan.activationCommands) {
       const result = await runner(spec.command, spec.args, { env: options.env });
       commandResults.push({ spec, result });
@@ -1074,6 +1113,7 @@ export async function inspectServiceStatus(options: ServiceStatusOptions): Promi
       manager: 'unsupported',
       serviceId: '',
       installed: false,
+      mode: 'bridge',
       unitExists: false,
       unitManaged: false,
       manifestExists: false,
@@ -1097,6 +1137,11 @@ export async function inspectServiceStatus(options: ServiceStatusOptions): Promi
     || manifest?.targetPath === target.targetPath
   );
   const installed = unitManaged || manifestExists;
+  const mode: ServiceLaunchMode = manifest?.mode === 'gateway-only'
+    ? 'gateway-only'
+    : (existingContent && /\bgateway<\/string>\s*<string>start\b|gateway"\s+"start"|gateway\s+start/.test(existingContent)
+      ? 'gateway-only'
+      : 'bridge');
   const port = manifest?.port ?? validatePort(options.port);
   const warnings: string[] = [];
 
@@ -1135,6 +1180,7 @@ export async function inspectServiceStatus(options: ServiceStatusOptions): Promi
     manager: target.manager,
     serviceId: target.serviceId,
     installed,
+    mode,
     unitExists,
     unitManaged,
     manifestExists,

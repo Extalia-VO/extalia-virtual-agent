@@ -78,6 +78,8 @@ export function startAgents({ devServer, dataDirectory, smokeTest = false, homeD
           ...(homeDirectory ? { homeDirectory, importHome: homeDirectory } : {}),
           ...(isolatedEnv ? { env: isolatedEnv } : {}),
           daemon: { binary: daemonLocation() },
+          // Verify the OS command sandbox in the background (ADR 0102). Smoke tests never spawn sandboxed shells.
+          ...(smokeTest ? {} : { commandSandbox: 'probe' as const }),
         });
       })
       .then(started => {

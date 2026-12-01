@@ -3,7 +3,7 @@ import {
   validateGatewayInboundEvent,
   type GatewayInboundEvent,
 } from '@extalia/platform';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -86,6 +86,112 @@ describe('Gateway M0 Core: store, identity, routing, redaction, and outbox (GW-A
     await expect(GatewayStore.open(dbPath)).rejects.toMatchObject({
       code: 'SCHEMA_DOWNGRADE_REFUSED',
     });
+  });
+
+  it('migrates v1 gateway_connectors SQLite databases in-place to schema v2', async () => {
+    const dbPath = createTempDbPath();
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      CREATE TABLE gateway_connectors (
+        id TEXT PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL,
+        provider_account_id TEXT NOT NULL,
+        secret_ref TEXT NOT NULL,
+        status TEXT NOT NULL,
+        policy_version INTEGER NOT NULL,
+        capability_revision INTEGER NOT NULL,
+        capabilities_json TEXT,
+        lease_owner TEXT,
+        lease_epoch INTEGER NOT NULL DEFAULT 0,
+        lease_expires_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO gateway_connectors (
+        id, provider, provider_account_id, secret_ref, status,
+        policy_version, capability_revision, created_at, updated_at
+      ) VALUES (
+        'conn-legacy-v1', 'discord', '123456', 'keychain:extalia-gateway-discord-1', 'connected',
+        1, 1, '${NOW}', '${NOW}'
+      );
+      PRAGMA user_version = 1;
+    `);
+    seed.close();
+
+    const store = await GatewayStore.open(dbPath);
+    try {
+      expect(store.getSchemaVersion()).toBe(GATEWAY_SCHEMA_VERSION);
+      const legacy = store.getConnector('conn-legacy-v1');
+      expect(legacy?.autoConnectChannels).toBe(false);
+      const updated = store.upsertConnector({
+        id: 'conn-legacy-v1',
+        provider: 'discord',
+        providerAccountId: '123456',
+        secretRef: 'keychain:extalia-gateway-discord-1',
+        status: 'connected',
+        autoConnectChannels: true,
+        now: NOW,
+      });
+      expect(updated.autoConnectChannels).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('migrates v2 gateway_connectors in-place to schema v3 and stores the auto-connect workspace', async () => {
+    const dbPath = createTempDbPath();
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      CREATE TABLE gateway_connectors (
+        id TEXT PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL,
+        provider_account_id TEXT NOT NULL,
+        secret_ref TEXT NOT NULL,
+        status TEXT NOT NULL,
+        policy_version INTEGER NOT NULL,
+        capability_revision INTEGER NOT NULL,
+        capabilities_json TEXT,
+        auto_connect_channels INTEGER NOT NULL DEFAULT 0,
+        lease_owner TEXT,
+        lease_epoch INTEGER NOT NULL DEFAULT 0,
+        lease_expires_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO gateway_connectors (
+        id, provider, provider_account_id, secret_ref, status,
+        policy_version, capability_revision, auto_connect_channels, created_at, updated_at
+      ) VALUES (
+        'conn-legacy-v2', 'discord', '123456', 'keychain:extalia-gateway-discord-1', 'connected',
+        1, 1, 1, '${NOW}', '${NOW}'
+      );
+      PRAGMA user_version = 2;
+    `);
+    seed.close();
+
+    const store = await GatewayStore.open(dbPath);
+    try {
+      expect(store.getSchemaVersion()).toBe(GATEWAY_SCHEMA_VERSION);
+      const legacy = store.getConnector('conn-legacy-v2');
+      expect(legacy?.autoConnectChannels).toBe(true);
+      // Existing connectors keep today's behavior: no destination, so channels stay unassigned sessions.
+      expect(legacy?.autoConnectWorkspaceId).toBeUndefined();
+      const routed = store.upsertConnector({
+        id: 'conn-legacy-v2', provider: 'discord', providerAccountId: '123456', secretRef: 'keychain:extalia-gateway-discord-1',
+        status: 'connected', autoConnectChannels: true, autoConnectWorkspaceId: 'workspace-a', now: NOW,
+      });
+      expect(routed.autoConnectWorkspaceId).toBe('workspace-a');
+      // Saving without a destination clears it.
+      const cleared = store.upsertConnector({
+        id: 'conn-legacy-v2', provider: 'discord', providerAccountId: '123456', secretRef: 'keychain:extalia-gateway-discord-1',
+        status: 'connected', autoConnectChannels: true, now: NOW,
+      });
+      expect(cleared.autoConnectWorkspaceId).toBeUndefined();
+    } finally {
+      store.close();
+    }
   });
 
   it('GW-AT-001 & GW-AT-002: denies unsigned inbound before Host action and deduplicates duplicate webhooks', async () => {

@@ -65,7 +65,10 @@ export interface CommandSandboxStatus {
   supported: boolean;
   kind: CommandSandboxKind;
   platform: string;
+  /** Default posture of every command. A single command may ask for network only through an exact approval. */
   networkAccess: 'denied';
+  /** True when the executor can open the network for one exact-approved command. */
+  networkOnRequest?: boolean;
   reason?: string;
   verifiedAt?: string;
 }

@@ -26,6 +26,8 @@ export interface ExecutionSafetyViewProps {
   onRefresh?: () => void;
   onRevoke?: (sessionId: string, approvalId: string) => void;
   onAcknowledgeLease?: (leaseId: string) => void;
+  /** Present when the host can switch verified terminal commands on or off. */
+  onToggleCommands?: (enabled: boolean) => void;
 }
 
 function abbreviateDigest(digest: string): string {
@@ -83,6 +85,7 @@ export function ExecutionSafetyView({
   onRefresh,
   onRevoke,
   onAcknowledgeLease,
+  onToggleCommands,
 }: ExecutionSafetyViewProps) {
   const m = t.executionSafety;
   const disabled = Boolean(loading || busyKey);
@@ -126,6 +129,13 @@ export function ExecutionSafetyView({
               <Icon name={sandbox.supported ? 'check' : 'alert'} />
               {sandbox.supported ? m.sandbox.verified : m.sandbox.failClosed}
             </span>
+          )}
+          {onToggleCommands && (
+            <button type="button" className="button small" disabled={disabled} aria-pressed={sandbox?.supported === true} title={m.sandbox.toggleHint}
+              onClick={() => onToggleCommands(sandbox?.supported !== true)}>
+              {busyKey === 'commands-toggle' ? (sandbox?.supported === true ? m.sandbox.disabling : m.sandbox.enabling)
+                : `${m.sandbox.toggle}: ${sandbox?.supported === true ? 'on' : 'off'}`}
+            </button>
           )}
         </div>
 
@@ -319,6 +329,7 @@ export function ExecutionSafetyPanel({
   }, []);
 
   const hasSandbox = typeof agents.commandSandboxStatus === 'function';
+  const hasCommandsToggle = typeof agents.setCommandsEnabled === 'function';
   const hasApprovals = typeof agents.listApprovals === 'function';
   const hasLeases = typeof agents.listWorkerLeases === 'function';
   const hasAnyApi = hasSandbox || hasApprovals || hasLeases;
@@ -389,8 +400,7 @@ export function ExecutionSafetyPanel({
       }
     : undefined;
 
-  const handleAcknowledgeLease = typeof agents.reconcileWorkerLease === 'function'
-    ? (leaseId: string) => {
+  const handleAcknowledgeLease = typeof agents.reconcileWorkerLease === 'function'    ? (leaseId: string) => {
         if (busyRef.current) return;
         busyRef.current = true;
         const actionGeneration = generationRef.current;
@@ -399,6 +409,29 @@ export function ExecutionSafetyPanel({
           setError(null);
           try {
             await agents.reconcileWorkerLease!(leaseId, 'acknowledge');
+            if (!mountedRef.current || actionGeneration !== generationRef.current) return;
+            setRefreshTick(value => value + 1);
+          } catch (failure) {
+            if (!mountedRef.current || actionGeneration !== generationRef.current) return;
+            setError(errorMessage(failure));
+          } finally {
+            busyRef.current = false;
+            if (mountedRef.current) setBusyKey(null);
+          }
+        })();
+      }
+    : undefined;
+
+  const handleToggleCommands = hasCommandsToggle
+    ? (enabled: boolean) => {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        const actionGeneration = generationRef.current;
+        void (async () => {
+          setBusyKey('commands-toggle');
+          setError(null);
+          try {
+            await agents.setCommandsEnabled!(enabled);
             if (!mountedRef.current || actionGeneration !== generationRef.current) return;
             setRefreshTick(value => value + 1);
           } catch (failure) {
@@ -426,6 +459,7 @@ export function ExecutionSafetyPanel({
       onRefresh={handleRefresh}
       onRevoke={handleRevoke}
       onAcknowledgeLease={handleAcknowledgeLease}
+      onToggleCommands={handleToggleCommands}
     />
   );
 }

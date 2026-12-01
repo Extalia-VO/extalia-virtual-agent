@@ -285,7 +285,12 @@ async function runTool(call: ToolCall, options: TurnOptions, newId: () => string
     try { verdict = checkedVerdict(await options.checkPermission(request)); } catch { verdict = POLICY_UNAVAILABLE; }
   } else verdict = { decision: decide(tool.access, options.permissions, options.sessionGrants, mode) };
   options.localOperations?.assertOpen();
-  const decision = verdict.decision;
+  // A tool can mark an exact call as needing its own approval even where the workspace allows the access.
+  // A failing check must not silently skip the gate.
+  const ownApproval = (): boolean => {
+    try { return tool.requiresApproval?.(call.input) === true; } catch { return true; }
+  };
+  const decision = verdict.decision === 'allow' && ownApproval() ? 'ask' : verdict.decision;
   if (decision === 'deny') {
     // Plan mode (or an unavailable decision point): refused without asking, shown like any failed tool call.
     const message = verdict.reason === 'policy_unavailable'
@@ -329,7 +334,8 @@ async function runTool(call: ToolCall, options: TurnOptions, newId: () => string
         return failure(check.message);
       }
     }
-    if (outcome === 'session') options.sessionGrants.add(tool.access);
+    // A call that always needs its own approval never becomes a session-wide grant.
+    if (outcome === 'session' && !ownApproval()) options.sessionGrants.add(tool.access);
   }
 
   options.localOperations?.assertOpen();

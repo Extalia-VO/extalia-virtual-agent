@@ -48,7 +48,7 @@ describe('navigation by purpose', () => {
       { section: 'work', pages: ['chat', 'office', 'missions', 'schedules', 'observe', 'files', 'git'] },
       { section: 'library', pages: ['knowledge', 'skills'] },
       { section: 'activity', pages: ['history', 'import', 'logs'] },
-      { section: 'app', pages: ['settings', 'diagnostics'] },
+      { section: 'app', pages: ['gateway', 'settings', 'diagnostics'] },
     ]);
   });
 
@@ -81,7 +81,7 @@ describe('navigation by purpose', () => {
       expect(pages).toContain(resolveLandingPage({ agents, workflow }));
       expect(pages).toContain(resolveLandingPage({ agents, workflow, preference: 'office' }));
       if (agents) {
-        for (const id of ['knowledge', 'skills', 'chat']) expect(pages.includes(id as typeof pages[number])).toBe(workflow === 'managed');
+        for (const id of ['knowledge', 'skills', 'chat', 'gateway']) expect(pages.includes(id as typeof pages[number])).toBe(workflow === 'managed');
         expect(pages).not.toContain('start');
       } else expect(pages.sort()).toEqual(['diagnostics', 'logs', 'office', 'settings', 'start']);
       for (const page of ['missions', 'schedules', 'files', 'git'] as const) expect(pages.includes(page)).toBe(agents && workflow === 'managed' && canChat);
