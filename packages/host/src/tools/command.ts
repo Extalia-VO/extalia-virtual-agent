@@ -24,12 +24,14 @@ export interface CommandToolOptions {
   outputIntervalMs?: number;
   /** Optional hook called immediately after the child process spawns with a PID. */
   onChildSpawned?: (info: { pid?: number; processGroupId?: number }) => void;
+  /** True when the executor can open the network for one exact-approved command (`networkOnRequest`). */
+  networkOnRequest?: boolean;
 }
 
 type CommandSettings = Required<Pick<CommandToolOptions, 'env' | 'killGraceMs' | 'outputIntervalMs'>>
-  & Pick<CommandToolOptions, 'sandbox' | 'dataDirectory' | 'homeDirectory' | 'onChildSpawned'>;
+  & Pick<CommandToolOptions, 'sandbox' | 'dataDirectory' | 'homeDirectory' | 'onChildSpawned' | 'networkOnRequest'>;
 
-type CommandInput = { command: string; timeout_seconds?: number };
+type CommandInput = { command: string; timeout_seconds?: number; network?: boolean };
 type Stream = 'stdout' | 'stderr';
 
 export const TIMEOUT_EXIT_CODE = 124;
@@ -42,6 +44,9 @@ const LONG_LINE = 8_192;
 
 const CREDENTIAL_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION)/i;
 const CREDENTIAL_PREFIXES = ['ANTHROPIC_', 'OPENAI_', 'EXTALIA_', 'AWS_', 'GITHUB_', 'GH_'];
+const NETWORK_UNAVAILABLE = 'Network access is not available for commands in this workspace. Run the command without network, or verify the OS sandbox supports per-command network first.';
+/** Model-supplied boolean: providers do not always honor the schema, so truthy strings are accepted too. */
+const wantsNetwork = (value: unknown): boolean => value === true || value === 'true';
 
 /**
  * The parent environment without anything that looks like a credential: names
@@ -61,6 +66,28 @@ export function commandEnvironment(env: Readonly<Record<string, string | undefin
 }
 
 const TEST_COMMAND = /\b(?:test|tests|pytest|vitest|jest|mocha|check|typecheck|lint|eslint|tsc)\b/i;
+
+/** Strip ANSI/VT escape sequences and resolve bare CR redraws so LLM tool summaries stay clean plain text. */
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[()#][0-~]|[@-Z\\-_])|\u009b[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const STRAY_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+
+function stripAnsiOnly(value: string): string {
+  return value.replace(ANSI_ESCAPE_RE, '').replace(STRAY_CONTROL_RE, '');
+}
+
+export function stripAnsiSequences(value: string): string {
+  const stripped = stripAnsiOnly(value);
+  if (!stripped.includes('\r')) return stripped;
+  const endsWithNewline = /\r?\n$/.test(stripped);
+  const lines = stripped.replace(/\r\n/g, '\n').split('\n').map(line => {
+    if (!line.includes('\r')) return line;
+    return line.split('\r').filter(part => part.length > 0).at(-1) ?? '';
+  });
+  const joined = lines.join('\n');
+  return endsWithNewline && !joined.endsWith('\n') ? `${joined}\n` : joined;
+}
 
 /** `test` for test, lint and type-check commands; `command` otherwise. */
 export function commandKind(command: string): ActivityKind {
@@ -84,14 +111,14 @@ export function commandRisk(command: string): RiskLevel {
   return HIGH_RISK.some(pattern => pattern.test(command)) ? 'high' : 'medium';
 }
 
-/** Splits a byte stream into whole lines so credentials are redacted before they are split across events. */
+/** Splits a byte stream on newline or carriage-return boundaries so credentials stay intact while `\r` progress streams live. */
 class LineBuffer {
   private readonly decoder = new StringDecoder('utf8');
   private partial = '';
 
   push(chunk: Buffer): string {
     const value = this.partial + this.decoder.write(chunk);
-    const cut = value.lastIndexOf('\n') + 1;
+    const cut = Math.max(value.lastIndexOf('\n'), value.lastIndexOf('\r')) + 1;
     if (!cut && value.length < LONG_LINE) { this.partial = value; return ''; }
     const end = cut || value.length;
     this.partial = value.slice(end);
@@ -105,13 +132,16 @@ class LineBuffer {
   }
 }
 
-/** Keeps the first and last part of the combined output. */
+/** Keeps the first and last part of the combined output while resolving bare `\r` progress redraws per line. */
 class OutputCapture {
   private head = '';
   private tail = '';
   private omitted = 0;
+  private activeLine = '';
+  private crPending = false;
 
-  add(value: string): void {
+  private appendCommitted(value: string): void {
+    if (!value) return;
     if (this.head.length < HEAD_CHARACTERS) {
       const take = HEAD_CHARACTERS - this.head.length;
       this.head += value.slice(0, take);
@@ -122,6 +152,30 @@ class OutputCapture {
     if (this.tail.length > TAIL_CHARACTERS * 2) this.trim();
   }
 
+  add(value: string): void {
+    if (!value) return;
+    for (const part of value.split(/(\r|\n)/)) {
+      if (part === '\n') {
+        this.appendCommitted(`${this.activeLine}\n`);
+        this.activeLine = '';
+        this.crPending = false;
+      } else if (part === '\r') {
+        this.crPending = true;
+      } else if (part) {
+        if (this.crPending) {
+          this.activeLine = '';
+          this.crPending = false;
+        }
+        this.activeLine += part;
+        if (this.activeLine.length > LONG_LINE) {
+          const overflow = this.activeLine.length - LONG_LINE;
+          this.appendCommitted(this.activeLine.slice(0, overflow));
+          this.activeLine = this.activeLine.slice(overflow);
+        }
+      }
+    }
+  }
+
   private trim(): void {
     if (this.tail.length <= TAIL_CHARACTERS) return;
     this.omitted += this.tail.length - TAIL_CHARACTERS;
@@ -130,7 +184,10 @@ class OutputCapture {
 
   result(): string {
     this.trim();
-    return this.omitted ? `${this.head}\n… [${this.omitted} characters of output omitted] …\n${this.tail}` : this.head + this.tail;
+    const body = this.omitted
+      ? `${this.head}\n… [${this.omitted} characters of output omitted] …\n${this.tail}`
+      : this.head + this.tail;
+    return `${body}${this.activeLine}`;
   }
 }
 
@@ -166,15 +223,24 @@ async function runCommand(root: string, input: CommandInput, context: ToolRunCon
   context.emit({ type: 'command.started', commandId, command: redact(command), cwd: '.' });
 
   const cleanEnv = commandEnvironment(options.env);
+  const spawnEnv: Record<string, string> = cleanEnv.NO_COLOR !== undefined
+    ? cleanEnv
+    : {
+        ...cleanEnv,
+        TERM: cleanEnv.TERM || 'xterm-256color',
+        FORCE_COLOR: cleanEnv.FORCE_COLOR ?? '1',
+        CLICOLOR_FORCE: cleanEnv.CLICOLOR_FORCE ?? '1',
+      };
   let child: ChildProcess;
   let cleanup: (() => Promise<void>) | undefined;
   try {
     if (options.sandbox?.status.supported) {
       const spawned = await options.sandbox.spawn(command, {
         cwd: root,
-        env: cleanEnv,
+        env: spawnEnv,
         ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}),
         ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
+        ...(wantsNetwork(input.network) ? { network: true } : {}),
       });
       child = spawned.child;
       cleanup = spawned.cleanup;
@@ -184,7 +250,7 @@ async function runCommand(root: string, input: CommandInput, context: ToolRunCon
         cwd: root,
         // Its own process group, so a timeout or cancel can stop everything the command started.
         detached: process.platform !== 'win32',
-        env: cleanEnv,
+        env: spawnEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -227,7 +293,7 @@ async function runCommand(root: string, input: CommandInput, context: ToolRunCon
     const accept = (stream: Stream, raw: string) => {
       if (!raw) return;
       const clean = redact(raw);
-      capture.add(clean);
+      capture.add(stripAnsiOnly(clean));
       pending[stream] += clean;
       flushTimer ??= setTimeout(flush, Math.max(0, lastFlush + options.outputIntervalMs - Date.now()));
     };
@@ -311,27 +377,38 @@ export function createCommandTool(root: string, options: CommandToolOptions = {}
     ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}),
     ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
     ...(options.onChildSpawned ? { onChildSpawned: options.onChildSpawned } : {}),
+    ...(options.networkOnRequest ? { networkOnRequest: true } : {}),
   };
   const boundaryRequired = options.filesystemBoundary === 'required';
   const unavailable = boundaryRequired && !options.sandbox?.status.supported;
   return {
     name: 'run_command',
-    description: unavailable ? WORKSPACE_COMMAND_UNAVAILABLE : 'Run a shell command in the workspace root and return its combined output and exit code. stdin is closed, so interactive programs fail; pass non-interactive flags. Credentials are not available in the environment.',
+    description: unavailable ? WORKSPACE_COMMAND_UNAVAILABLE
+      : 'Run a shell command in the workspace root and return its combined output and exit code. stdin is closed, so interactive programs fail; pass non-interactive flags. Credentials are not available in the environment. Commands have no network; set network to true only when the command truly needs it, and the user must approve that exact call.',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Shell command, for example "pnpm test".' },
         timeout_seconds: { type: 'integer', description: 'Stop the command after this many seconds (1-600). Defaults to 120.', minimum: 1, maximum: 600 },
+        network: { type: 'boolean', description: 'Allow outbound network for this one command (for example pnpm install or git fetch). The user must approve this exact call every time; it is never remembered. Default false.' },
       },
       required: ['command'],
       additionalProperties: false,
     },
     access: 'execute',
     kind: 'command',
-    precheck: unavailable ? () => WORKSPACE_COMMAND_UNAVAILABLE : undefined,
+    precheck: unavailable ? () => WORKSPACE_COMMAND_UNAVAILABLE
+      : input => wantsNetwork(input.network) && !options.networkOnRequest ? NETWORK_UNAVAILABLE : undefined,
+    // Network is outside the usual file boundary, so every such call is high risk and needs its own approval.
+    requiresApproval: input => wantsNetwork(input.network),
     describe: input => {
       const command = text(input.command);
-      return { label: unavailable ? 'Native commands unavailable' : safeLabel(`Running ${firstLine(command)}`, 80), detail: unavailable ? WORKSPACE_COMMAND_UNAVAILABLE : safeText(command, 4000), risk: commandRisk(command) };
+      const network = wantsNetwork(input.network);
+      return {
+        label: unavailable ? 'Native commands unavailable' : safeLabel(`${network ? 'Network' : 'Running'} ${firstLine(command)}`, 80),
+        detail: unavailable ? WORKSPACE_COMMAND_UNAVAILABLE : safeText(command, 4000),
+        risk: network || commandRisk(command) === 'high' ? 'high' : 'medium',
+      };
     },
     run: (input, context) => unavailable ? Promise.resolve({ ok: false, output: WORKSPACE_COMMAND_UNAVAILABLE }) : runCommand(root, input, context, settings),
   };

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { LearningMeetingResult, LearningScheduleAction, LearningScheduleJob, LearningScheduleResult, LearningScheduleSnapshot, LearningSkillNotice, ProjectKnowledgeBuildResult } from '@extalia/platform';
+import { GLOBAL_OBSERVE_WORKSPACE_ID, type LearningMeetingResult, type LearningScheduleAction, type LearningScheduleJob, type LearningScheduleResult, type LearningScheduleSnapshot, type LearningSkillNotice, type ProjectKnowledgeBuildResult } from '@extalia/platform';
 
 export interface ScheduledLearningInput {
   /** Immutable source invocation identity, also used to prevent repeated admission. */
@@ -125,12 +125,33 @@ export class LearningSchedule {
     return { revision: `${this.epoch}:${this.serial}`, jobs: [...this.entries.values()].map(({ view, delayMs }) => ({ ...structuredClone(view), delaySeconds: Math.ceil(delayMs / 1_000) })), delaySeconds: 60, snoozeSeconds: 600 };
   }
 
-  schedule(input: ScheduledLearningInput): boolean {
+  schedule(input: ScheduledLearningInput, options: { /** Coexist with a waiting job of the same source instead of replacing it. */ keepWaiting?: boolean } = {}): boolean {
     if (this.closed || this.admitted.has(input.id)) return false;
     const kind = input.kind ?? 'learning';
+    // One waiting job per kind and source: new work resets that timer instead of stacking another job, and
+    // skills learning and Knowledge updates reset independently. The shared observe workspace holds many
+    // unrelated conversations, so it also separates by session.
+    const sameSource = (entry: Entry) => entry.view.workspaceId === input.workspaceId
+      && (input.workspaceId !== GLOBAL_OBSERVE_WORKSPACE_ID || entry.view.sessionId === input.sessionId);
     const replaced = knowledgeUpdate(kind)
       ? [...this.entries.values()].filter(entry => entry.view.state === 'scheduled' && knowledgeUpdate(entry.view.kind) && entry.view.workspaceId === input.workspaceId)
-      : [];
+      : kind === 'learning'
+        ? [...this.entries.values()].filter(entry => entry.view.state === 'scheduled' && (entry.view.kind ?? 'learning') === 'learning'
+          && entry.view.profileId === input.profileId && sameSource(entry))
+        : [];
+    // Conversation-only turns keep the waiting job's richer tool evidence and only restart its timer.
+    if (options.keepWaiting && replaced.length) {
+      const waiting = replaced.at(-1)!;
+      if (input.delaySeconds !== undefined) waiting.delayMs = input.delaySeconds * 1_000;
+      // Restart the full quiet interval, as for any new foreground work.
+      this.waitForIdle(waiting, true);
+      // This turn's checkpoint is never scheduled: retire it so no orphan queued record stays behind, and keep
+      // its id in the dedupe window. The turn was handled, so the caller must not report a full queue.
+      this.admitted.add(input.id);
+      this.trackHook(Promise.resolve().then(() => input.cancelPending?.()));
+      this.changed(); this.wake();
+      return true;
+    }
     if ([...this.entries.values()].filter(entry => entry.view.state === 'scheduled').length - replaced.length >= 16) return false;
     const createdAt = new Date(this.now()).toISOString();
     const { id, workspaceId, profileId, profileName, sessionId, workspaceName, sessionName } = input;

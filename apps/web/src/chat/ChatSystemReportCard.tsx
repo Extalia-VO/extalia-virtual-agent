@@ -53,7 +53,8 @@ export interface ChatSystemReportCardProps {
   t: Messages;
   report: WorkspaceSystemReport;
   language?: string;
-  variant?: 'chat' | 'inbox';
+  /** `rail` is the compact form inside the Chat inspector; the read-only note is shown once by its section. */
+  variant?: 'chat' | 'inbox' | 'rail';
 }
 
 /**
@@ -71,8 +72,8 @@ export function ChatSystemReportCard({ t, report, language, variant = 'chat' }: 
 
   return (
     <aside
-      className="chat-system-report-card"
-      data-testid={variant === 'chat' ? 'chat-system-report-card' : 'workspace-system-report-card'}
+      className={`chat-system-report-card${variant === 'rail' ? ' is-rail' : ''}`}
+      data-testid={variant === 'inbox' ? 'workspace-system-report-card' : 'chat-system-report-card'}
       aria-label={`${copy.heading}: ${sourceText}`}
     >
       <div className="chat-system-report-head">
@@ -82,7 +83,7 @@ export function ChatSystemReportCard({ t, report, language, variant = 'chat' }: 
         </span>
         <div className="chat-system-report-badges">
           <span className={`badge ${outcomeTone(report.outcome)}`}>{outcomeText}</span>
-          <span className="badge subtle">{copy.readOnlyBadge}</span>
+          {variant !== 'rail' && <span className="badge subtle">{copy.readOnlyBadge}</span>}
         </div>
       </div>
 

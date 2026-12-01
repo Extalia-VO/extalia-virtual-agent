@@ -65,3 +65,4 @@ export * from './tools/commandSandbox.js';
 export * from './approvalLedger.js';
 export * from './workerLease.js';
 export * from './missionAuthority.js';
+export * from './engineIdentity.js';

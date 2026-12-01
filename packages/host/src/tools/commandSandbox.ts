@@ -11,6 +11,8 @@ export interface CommandSandboxSpawnOptions {
   dataDirectory?: string;
   homeDirectory?: string;
   tempDirectory?: string;
+  /** Allow outbound network for this one command. Set only after an exact per-command approval. */
+  network?: boolean;
 }
 
 export interface CommandSandboxSpawnResult {
@@ -28,12 +30,16 @@ export interface SeatbeltProfileOptions {
   tempDirectory: string;
   dataDirectory?: string;
   homeDirectory?: string;
+  /** Outbound network allowed. Inbound connections stay denied. */
+  network?: boolean;
 }
 
 export interface BwrapArgsOptions {
   workspaceRoot: string;
   tempDirectory: string;
   command: string;
+  /** Keep the host network namespace instead of unsharing it. */
+  network?: boolean;
 }
 
 export interface ProbeCommandSandboxOptions {
@@ -116,7 +122,7 @@ export function buildSeatbeltProfile(options: SeatbeltProfileOptions): string {
     lines.push(`(allow file-read* (subpath "${escapeSeatbeltString(workspaceRoot)}") (subpath "${escapeSeatbeltString(tempDirectory)}"))`);
   }
 
-  lines.push('(deny network-outbound)');
+  if (!options.network) lines.push('(deny network-outbound)');
   lines.push('(deny network-inbound)');
   return `${lines.join('\n')}\n`;
 }
@@ -134,7 +140,7 @@ export function buildBwrapArgs(options: BwrapArgsOptions): string[] {
     '--unshare-pid',
     '--unshare-uts',
     '--unshare-ipc',
-    '--unshare-net',
+    ...(options.network ? [] : ['--unshare-net']),
     '--die-with-parent',
     '--new-session',
     '--ro-bind', '/usr', '/usr',
@@ -231,8 +237,8 @@ function createVerifiedSpawn(
         TMP: tempDirectory,
       };
       const args = kind === 'macos-seatbelt'
-        ? ['-p', buildSeatbeltProfile({ workspaceRoot, tempDirectory, dataDirectory: canonicalData, homeDirectory: canonicalHome }), '/bin/sh', '-c', command]
-        : buildBwrapArgs({ workspaceRoot, tempDirectory, command });
+        ? ['-p', buildSeatbeltProfile({ workspaceRoot, tempDirectory, dataDirectory: canonicalData, homeDirectory: canonicalHome, network: options.network === true }), '/bin/sh', '-c', command]
+        : buildBwrapArgs({ workspaceRoot, tempDirectory, command, network: options.network === true });
 
       const child = spawn(binary, args, {
         cwd: workspaceRoot,
@@ -309,6 +315,9 @@ export async function probeCommandSandbox(options: ProbeCommandSandboxOptions = 
       kind,
       platform,
       networkAccess: 'denied',
+      // Both probes ran with the default deny-network profile. Per-command network only removes that one rule
+      // and is covered by the profile and argument builder tests, not by a live outbound connection.
+      networkOnRequest: true,
       verifiedAt: new Date().toISOString(),
     };
     return {

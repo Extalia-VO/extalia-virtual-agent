@@ -203,6 +203,9 @@ describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mo
       expect(html).toContain(t.gatewaySettings.title);
       expect(html).toContain(t.gatewaySettings.connectors.title);
       expect(html).toContain(t.gatewaySettings.connectors.secretRefHint);
+      expect(html).toContain(t.gatewaySettings.connectors.botToken);
+      expect(html).toContain(t.gatewaySettings.connectors.tokenStored);
+      expect(html).toContain('#general');
       expect(html).toContain(t.gatewaySettings.connectors.healthDimensions.transport);
       expect(html).toContain(t.gatewaySettings.connectors.healthDimensions.host);
       expect(html).toContain(t.gatewaySettings.connectors.healthDimensions.runtime);
@@ -307,6 +310,12 @@ describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mo
       expect(html).toContain('[redacted-path]');
       expect(html).not.toContain(syntheticToken);
       expect(html).not.toContain(syntheticPath);
+
+      const rail = renderToStaticMarkup(createElement(ChatSystemReportCard, { t, report, language: lang, variant: 'rail' }));
+      expect(rail).toContain('is-rail');
+      expect(rail).toContain('data-testid="chat-system-report-card"');
+      expect(rail).not.toContain(t.chat.systemReports.readOnlyBadge);
+      expect(rail).toContain(t.chat.systemReports.sources.skills);
     }
   });
 
@@ -439,14 +448,17 @@ describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mo
       secretRef: '123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
     })).rejects.toThrow(/opaque secretRef/i);
 
-    // Save connector + status toggle
+    // Save connector + secret + status toggle (raw secret never returned in overview)
+    const rawSecret = 'mock-discord-bot-token-xyz';
     const afterSave = await agents.saveGatewayConnector!({
       provider: 'whatsapp',
       providerAccountId: 'wa-demo-001',
       secretRef: 'keychain:extalia-gateway-wa-1',
-    });
+    }, rawSecret);
     const wa = afterSave.connectors.find(item => item.provider === 'whatsapp')!;
     expect(wa.status).toBe('connected');
+    expect(wa.credentialStored).toBe(true);
+    expect(JSON.stringify(afterSave)).not.toContain(rawSecret);
 
     const afterDisable = await agents.setGatewayConnectorStatus!(wa.id, 'disabled');
     expect(afterDisable.connectors.find(item => item.id === wa.id)?.status).toBe('disabled');

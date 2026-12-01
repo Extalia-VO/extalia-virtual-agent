@@ -3,6 +3,7 @@
  * reply-by-receipt resolution, and inbound admission pipeline (PRD §6, §7, §18.1, §20.1).
  */
 import {
+  GATEWAY_UNASSIGNED_WORKSPACE_ID,
   validateGatewayInboundEvent,
   type GatewayAudience,
   type GatewayBindingState,
@@ -12,6 +13,10 @@ import {
   type GatewayRouteBinding,
   type GatewayRouteMode,
 } from '@extalia/platform';
+
+function isAllowedGatewayWorkspace(workspaceId: string, registeredWorkspaceIds: ReadonlySet<string>): boolean {
+  return workspaceId === GATEWAY_UNASSIGNED_WORKSPACE_ID || registeredWorkspaceIds.has(workspaceId);
+}
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   buildInboundKey,
@@ -98,7 +103,8 @@ export type RouteResolutionResult =
       | 'UNREGISTERED_WORKSPACE'
       | 'STALE_ROUTE_REVISION'
       | 'INBOUND_DISABLED'
-      | 'ROUTE_NOT_ACTIVE';
+      | 'ROUTE_NOT_ACTIVE'
+      | 'BINDING_PAUSED';
     readonly reason: string;
   };
 
@@ -140,6 +146,7 @@ export type InboundAdmissionResult =
       | 'STALE_ROUTE_REVISION'
       | 'INBOUND_DISABLED'
       | 'ROUTE_NOT_ACTIVE'
+      | 'BINDING_PAUSED'
       | 'REPLY_RECEIPT_MISSING'
       | 'CROSS_WORKSPACE_REPLY_REFUSED'
       | 'SESSION_REQUIRED';
@@ -565,7 +572,7 @@ export class GatewayRoutingService {
     registeredWorkspaceIds: ReadonlySet<string>;
     now: string;
   }): GatewayRouteRecord {
-    if (!input.registeredWorkspaceIds.has(input.workspaceId)) {
+    if (!isAllowedGatewayWorkspace(input.workspaceId, input.registeredWorkspaceIds)) {
       throw new Error(`Workspace "${input.workspaceId}" is not registered.`);
     }
     const id = input.id ?? `rte_${randomUUID()}`;
@@ -636,7 +643,7 @@ export class GatewayRoutingService {
       const existing = this.getRoute(input.routeId);
       if (!existing) throw new Error(`Route "${input.routeId}" not found.`);
       const workspaceId = input.workspaceId ?? existing.workspaceId;
-      if (!input.registeredWorkspaceIds.has(workspaceId)) {
+      if (!isAllowedGatewayWorkspace(workspaceId, input.registeredWorkspaceIds)) {
         throw new Error(`Workspace "${workspaceId}" is not registered.`);
       }
       const nextRevision = existing.policyRevision + 1;
@@ -685,7 +692,7 @@ export class GatewayRoutingService {
       if (!route || route.state !== 'active') {
         throw new Error('Cannot create binding on inactive or missing route.');
       }
-      if (!input.registeredWorkspaceIds.has(route.workspaceId)) {
+      if (!isAllowedGatewayWorkspace(route.workspaceId, input.registeredWorkspaceIds)) {
         throw new Error(`Workspace "${route.workspaceId}" is not registered.`);
       }
       if (route.policyRevision !== input.routeRevision) {
@@ -742,18 +749,26 @@ export class GatewayRoutingService {
   }): RouteResolutionResult {
     const threadKey = normalizeThreadKey(input.threadId);
 
-    // 1. Existing active exact conversation binding
+    // 1. Existing active or paused exact conversation binding
     const bindingRow = this.store.database.prepare(
       `SELECT * FROM gateway_bindings
-       WHERE connector_id = ? AND provider_account_id = ? AND channel_id = ? AND thread_key = ? AND state = 'active'`,
+       WHERE connector_id = ? AND provider_account_id = ? AND channel_id = ? AND thread_key = ? AND state IN ('active', 'paused')
+       ORDER BY updated_at DESC
+       LIMIT 1`,
     ).get(input.connectorId, input.providerAccountId, input.channelId, threadKey) as Record<string, unknown> | undefined;
 
     if (bindingRow) {
+      if (String(bindingRow.state) === 'paused') {
+        return { ok: false, code: 'BINDING_PAUSED', reason: 'Conversation binding is paused.' };
+      }
       const route = this.getRoute(String(bindingRow.route_id));
       if (!route || route.state !== 'active') {
         return { ok: false, code: 'ROUTE_NOT_ACTIVE', reason: 'Underlying route for active binding is no longer active.' };
       }
-      if (!input.registeredWorkspaceIds.has(route.workspaceId) || !input.registeredWorkspaceIds.has(String(bindingRow.workspace_id))) {
+      if (
+        !isAllowedGatewayWorkspace(route.workspaceId, input.registeredWorkspaceIds)
+        || !isAllowedGatewayWorkspace(String(bindingRow.workspace_id), input.registeredWorkspaceIds)
+      ) {
         return { ok: false, code: 'UNREGISTERED_WORKSPACE', reason: 'Bound workspace is not registered.' };
       }
       if (Number(bindingRow.policy_revision) !== route.policyRevision) {
@@ -839,7 +854,7 @@ export class GatewayRoutingService {
     matchedBy: 'exact-thread-route' | 'parent-channel-route' | 'dm-default',
     input: { expectedRouteRevision?: number; registeredWorkspaceIds: ReadonlySet<string> },
   ): RouteResolutionResult {
-    if (!input.registeredWorkspaceIds.has(route.workspaceId)) {
+    if (!isAllowedGatewayWorkspace(route.workspaceId, input.registeredWorkspaceIds)) {
       return { ok: false, code: 'UNREGISTERED_WORKSPACE', reason: `Workspace "${route.workspaceId}" is not registered.` };
     }
     if (input.expectedRouteRevision !== undefined && route.policyRevision !== input.expectedRouteRevision) {

@@ -65,7 +65,7 @@ describe('observed worker previews', () => {
     const [one, two] = children(items);
     expect(one).toMatchObject({ status: 'failed', preview: expect.arrayContaining([
       expect.objectContaining({ kind: 'tool', output: 'First output complete' }),
-      expect.objectContaining({ kind: 'tool', status: 'failed', command: { command: 'pnpm test', exitCode: 1, durationMs: 20, output: [{ stream: 'stdout', text: 'Started\n' }, { stream: 'stderr', text: 'Recorded warning\n' }] } }),
+      expect.objectContaining({ kind: 'tool', status: 'failed', command: { command: 'pnpm test', startedAt: '2026-11-15T00:00:00.000Z', completedAt: '2026-11-15T00:00:00.000Z', exitCode: 1, durationMs: 20, output: [{ stream: 'stdout', text: 'Started\n' }, { stream: 'stderr', text: 'Recorded warning\n' }] } }),
       expect.objectContaining({ kind: 'approval', approvalId: 'child-approval', status: 'expired' }),
       expect.objectContaining({ kind: 'notice', text: 'Recorded child error' }),
       expect.objectContaining({ kind: 'notice', text: 'Child failed' }),

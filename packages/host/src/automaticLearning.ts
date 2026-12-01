@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { GLOBAL_OBSERVE_WORKSPACE_ID } from '@extalia/platform';
 import type { AnyTool, ModelProvider, ToolOutcome, ToolResultEntry, TurnResult } from '@extalia/runtime';
 import type { EventBody, Usage } from '@extalia/protocol';
 import type { SkillProposalInput, SkillProposalProvenance, SkillProposalResult } from './skillLearning.js';
@@ -199,7 +200,10 @@ async function runLearning(options: AutomaticLearningOptions | ObservedAutomatic
       intakeId = undefined; // The admitted job consumed this connection-bound intake.
     }
     if (controller.signal.aborted) requestCancellation();
-    result.agentId = `learning-${randomUUID()}`;
+    // Stable per workspace and profile (per session for the shared observe workspace), so the Office shows one
+    // recurring curator instead of a new character every turn.
+    const curatorScope = options.workspaceId === GLOBAL_OBSERVE_WORKSPACE_ID ? options.sessionId : options.profileId;
+    result.agentId = `learning-${createHash('sha256').update(`${options.workspaceId}:${curatorScope}`).digest('hex').slice(0, 16)}`;
     options.onWorkerStarted?.(result.agentId);
     started = true;
     await emit({ type: 'subagent.spawned', subagentId: result.agentId, role: 'Skills curator', label: recovered ? 'Resuming saved learning' : observed || queued && options.queued.observedSource ? 'Observed work review' : 'Post-task learning' });
@@ -383,6 +387,9 @@ async function runLearning(options: AutomaticLearningOptions | ObservedAutomatic
           : { type: 'turn.completed', summary, ...(result.usage ? { usage: result.usage } : {}) }, result.agentId!);
         await options.emit({ type: 'agent.state', state: 'idle' }, result.agentId!);
         await options.emit({ type: 'subagent.state', subagentId: result.agentId!, state: 'idle', summary: 'Post-task learning settled' }, result.agentId!);
+        // Stopped, so the Office keeps the curator Ready for its linger and then lets it leave. The next run reuses
+        // this id and wakes the same character instead of adding another one.
+        await options.emit({ type: 'agent.stopped', reason: 'learning-settled' }, result.agentId!);
       } catch { /* Actual settlement still releases the host worker after an event-sink failure. */ }
       options.onWorkerSettled?.(result.agentId!);
     }

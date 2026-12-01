@@ -1,5 +1,6 @@
 import type { PortableMessage } from '@extalia/core';
 import { useState } from 'react';
+import { stripAnsi } from '../chat/ansi';
 import { Markdown } from '../chat/Markdown';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
@@ -16,7 +17,7 @@ function Collapsed({ t, message }: { t: Messages; message: PortableMessage }) {
       <button type="button" className="disclosure flush" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
         <Icon name="chevron" />{open ? t.history.hideMessage : t.history.showMessage(role)}
       </button>
-      {open && <pre className="tool-output" id={id} tabIndex={0}>{message.content}</pre>}
+      {open && <pre className="tool-output" id={id} tabIndex={0}>{stripAnsi(message.content)}</pre>}
     </div>
   );
 }

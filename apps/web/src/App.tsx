@@ -53,8 +53,9 @@ const SkillsPage = lazy(() => import('./skills/SkillsPage').then(module => ({ de
 const ObserverPage = lazy(() => import('./pages/ObserverPage').then(module => ({ default: module.ObserverPage })));
 const MissionsPage = lazy(() => import('./missions/MissionsPage').then(module => ({ default: module.MissionsPage })));
 const SchedulesPage = lazy(() => import('./schedules/SchedulesPage').then(module => ({ default: module.SchedulesPage })));
+const GatewayPage = lazy(() => import('./gateway/GatewayPage').then(module => ({ default: module.GatewayPage })));
 
-const ICONS: Record<PageId, IconName> = { office: 'monitor', chat: 'chat', missions: 'mission', schedules: 'clock', observe: 'diagnostics', files: 'files', git: 'git', knowledge: 'bulb', history: 'book', import: 'download', logs: 'logs', start: 'start', diagnostics: 'diagnostics', skills: 'spark', settings: 'settings' };
+const ICONS: Record<PageId, IconName> = { office: 'monitor', chat: 'chat', missions: 'mission', schedules: 'clock', gateway: 'globe', observe: 'diagnostics', files: 'files', git: 'git', knowledge: 'bulb', history: 'book', import: 'download', logs: 'logs', start: 'start', diagnostics: 'diagnostics', skills: 'spark', settings: 'settings' };
 
 type ViewTransition = { ready: Promise<void>; finished: Promise<void>; updateCallbackDone: Promise<void> };
 
@@ -299,6 +300,12 @@ export function App({ platform }: { platform: Platform }) {
                 onOpenSettings={() => openSettings(hostState?.connections.length ? 'workspaces' : 'connections')}
                 onState={host.apply} />
             )}
+            {activePage === 'gateway' && agents && hostState && (
+              <GatewayPage t={t} agents={agents} state={hostState}
+                onOpenWorkspaces={() => openSettings('workspaces')}
+                onOpenChat={() => setPage('chat')}
+                onOpenMissions={() => setPage('missions')} />
+            )}
             {activePage === 'chat' && agents && hostState && (
               <ChatPage t={t} language={preferences.language} agents={agents} picker={hostState.host.kind === 'desktop' ? platform.capabilities.filesystem : undefined} state={hostState} onState={host.apply}
                 onOpenSession={session => { setSelection({ workspaceId: session.workspaceId, sessionId: session.id }); setPage(session.control === 'observed' ? 'observe' : 'chat'); }}
@@ -324,7 +331,7 @@ export function App({ platform }: { platform: Platform }) {
             {activePage === 'settings' && (
               <SettingsPage t={t} platform={platform} preferences={preferences} onChange={update} hostState={hostState} onHostState={host.apply} updateStatus={updateStatus}
                 onLearningTarget={setSettingsLearningTarget}
-                section={settingsSection} onSectionChange={setSettingsSection} onOpenObserve={() => setPage('observe')} onOpenImport={() => setPage('import')}
+                section={settingsSection} onSectionChange={setSettingsSection} onOpenObserve={() => setPage('observe')} onOpenImport={() => setPage('import')} onOpenGateway={() => setPage('gateway')}
                 editGateFor={gateFocus} onEditGateHandled={() => setGateFocus(undefined)} onOpenSkills={openSkills} />
             )}
             {activePage === 'skills' && agents && hostState && (

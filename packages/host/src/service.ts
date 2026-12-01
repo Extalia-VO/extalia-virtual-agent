@@ -1,12 +1,19 @@
 import { SessionBrowser } from './sessionBrowser.js';
 import { sessionBrowserProject } from '@extalia/platform';
 import { decodeSessionOperatingProfile, decodeOperatingProfile, normalizeOwnedDataBackupId, OPERATING_PROFILE_LIMITS, resolveOperatingProfile, type AgentPersona, type OwnedDataSnapshotSection, type SessionOperatingProfile, type OperatingProfileOverrides } from '@extalia/core';
-import { GENERAL_SCHEDULE_LIMITS, normalizeOperatingProfileInput, normalizeWorkspaceOperatingProfile, normalizeSessionOperatingProfileInput } from '@extalia/platform';
+import {
+  GATEWAY_UNASSIGNED_WORKSPACE_ID,
+  GENERAL_SCHEDULE_LIMITS,
+  normalizeOperatingProfileInput,
+  normalizeWorkspaceOperatingProfile,
+  normalizeSessionOperatingProfileInput,
+} from '@extalia/platform';
 import { createOperatingProfileStore } from './operatingProfiles.js';
 import { createOwnedDataRestoreService } from './ownedDataRestore.js';
 import { createOwnedDataSnapshotService, sha256Hex } from './ownedDataSnapshot.js';
 import { decodeStoredSchedule, LEGACY_SCHEDULE_JSON_SCHEMA, ScheduleStore } from './scheduleStore.js';
 import { createMissionAuthorityService } from './missionAuthority.js';
+import { createEngineIdentityService } from './engineIdentity.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AntigravityHandoverService } from './antigravityHandoverService.js';
 import { HermesHandoverService } from './hermesHandoverService.js';
@@ -47,7 +54,27 @@ import { CONTINUITY_RESPONSE_LIMIT, validContinuityInput } from './continuityCli
 import { LearningSchedule } from './learningSchedule.js';
 import { LearningQueueAdmissions, learningQueueBinding, sameLearningObservedScope } from './learningQueue.js';
 import { GeneralScheduleManager, buildScheduledSessionOptions, type ScheduleDispatchReceipt, type ScheduleRetryContext, type ScheduleDeferredDispatch } from './schedules.js';
-import { GatewayHostBridge, type GatewaySessionCandidateInput } from './gateway/index.js';
+import {
+  assertOpaqueSecretRef,
+  DiscordLiveManager,
+  GatewayHostBridge,
+  HostGatewaySecretStore,
+  TelegramLiveManager,
+  WhatsAppLiveManager,
+  type DiscordHostDelegate,
+  type DiscordWebSocketFactory,
+  type GatewaySessionCandidateInput,
+  type WhatsAppGatewayHostOptions,
+} from './gateway/index.js';
+import {
+  applyServiceInstall,
+  applyServiceUninstall,
+  inspectServiceStatus,
+  planServiceInstall,
+  planServiceUninstall,
+  SERVICE_UNDO_COMMAND,
+  type ServiceRunCommand,
+} from './serviceManager.js';
 import { checkScheduleConnection } from './scheduleConnection.js';
 import { runProjectKnowledgeBuild, type ProjectKnowledgeRoute, type ProjectKnowledgeSummary } from './projectKnowledge.js';
 import { createScheduledProviderGate } from './scheduledProviderGate.js';
@@ -93,7 +120,7 @@ import {
   GLOBAL_OBSERVE_WORKSPACE_ID, KNOWLEDGE_EVENT_SESSION_ID, normalizeKnowledgeVaultRoot, normalizeScheduleRunFilter, type NativeActiveRun, type NativeStatus, type NativeStatusRecheck, type NativeStatusWorker,
   type ContinuityView, type HandoverTarget,
   type ProjectPlannedAction, type ProjectProvisionApplyInput, type ProjectProvisionPreviewInput, type ProjectProvisionReceipt, type ProjectProvisionStepReceipt,
-  ExecutionSafetyInputError, normalizeApprovalSessionFilter, normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, type ExactApprovalView, type GatewayDiagnosticsView, type WorkerLeaseView,
+  ExecutionSafetyInputError, normalizeApprovalSessionFilter, normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, type ExactApprovalView, type GatewayConnectorTestResult, type GatewayDiagnosticsView, type GatewayOverview, type GatewayServiceActionConfirm, type GatewayServiceActionPreview, type GatewayServiceMode, type GatewayServiceRuntimeView, type WorkerLeaseView,
 } from '@extalia/platform';
 import { createEvent, type AgentEvent, type EventBody, type EventSource, type ExtaliaEvent } from '@extalia/protocol';
 import {
@@ -156,7 +183,7 @@ import { KnowledgeEditService, knowledgeEditHostMethods } from './knowledgeEdit.
 import { VaultWatcher, type VaultWatcherOptions } from './vaultWatcher.js';
 import { sessionContext } from './sessionContext.js';
 import { createCommandTool, WORKSPACE_COMMAND_UNAVAILABLE } from './tools/command.js';
-import type { CommandSandboxExecutor } from './tools/commandSandbox.js';
+import { probeCommandSandbox, type CommandSandboxExecutor } from './tools/commandSandbox.js';
 import { ExactApprovalLedger, canonicalArgumentsJson, computeActionDigest } from './approvalLedger.js';
 import { WorkerLeaseError, WorkerLeaseRegistry } from './workerLease.js';
 import { createFileTools } from './tools/files.js';
@@ -209,12 +236,30 @@ export interface AgentHostOptions {
   lastHookEvent?: (app: AgentAppId) => string | undefined | Promise<string | undefined>;
   /** Injected for tests; defaults to global fetch. */
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Optional test overrides for the live Discord Gateway runner. */
+  discordGateway?: { webSocketFactory?: DiscordWebSocketFactory; apiBaseUrl?: string };
+  /** Optional test overrides for the live Telegram Gateway runner. */
+  telegramGateway?: { apiBaseUrl?: string; pollIntervalMs?: number; pollTimeoutSeconds?: number };
+  /** Optional compliance/endpoint configuration for the live WhatsApp Cloud API runner. */
+  whatsappGateway?: WhatsAppGatewayHostOptions;
+  /** CLI executable + entry script for reviewed OS auto-start service management from the Gateway UI. */
+  serviceLaunch?: {
+    executablePath: string;
+    entryPath?: string;
+    port?: number;
+    runCommand?: ServiceRunCommand;
+    uid?: number;
+    activate?: boolean;
+  };
   /** Explicit isolated test port; injected fetch never bypasses Rust discovery. */
   modelDiscovery?: ModelDiscoveryPort;
   /** Explicit experimental completion port; defaults to the measured TypeScript adapter. */
   completion?: OpenAICompletionPort;
-  /** Optional verified per-OS command sandbox executor. Absent means fail-closed command unavailability. */
-  commandSandbox?: CommandSandboxExecutor;
+  /**
+   * Verified per-OS command sandbox executor, or `'probe'` to verify the OS sandbox in the background at start
+   * (Desktop and Bridge entry points, ADR 0102). Absent means fail-closed command unavailability.
+   */
+  commandSandbox?: CommandSandboxExecutor | 'probe';
   /** Optional profile-scoped meeting exporter. History-off sessions never invoke it. */
   onMeetingMinutes?(record: NativeMeetingMinutes, context: { sessionId: string; workspaceId: string }): Promise<string | undefined>;
   /** Test harness only; invoked before each snapshot section is written during owned-data restore. */
@@ -281,6 +326,8 @@ interface HostConfig {
   workspaces: Workspace[];
   /** Absent means `typescript`; kept only when set, so existing files are unchanged. */
   nativeCore?: NativeCore;
+  /** False after the user turned verified sandboxed terminal commands off in Execution safety; absent means on. */
+  commands?: { enabled?: boolean };
   /** W5: a user-chosen vault folder (absolute, validated when set and at every daemon start); absent means `<data>/vaults/<profile>`. */
   knowledge?: { vaultRoot?: string };
 }
@@ -454,6 +501,7 @@ function decodeConfig(raw: Partial<HostConfig> | undefined): HostConfig {
   for (const item of raw.connections ?? []) { const result = decodeConnection(item); if (result.ok) config.connections.push(result.value); }
   for (const item of raw.workspaces ?? []) { const result = decodeWorkspace(item); if (result.ok) config.workspaces.push(result.value); }
   if (raw.nativeCore === 'typescript' || raw.nativeCore === 'rust') config.nativeCore = raw.nativeCore;
+  if (raw.commands && typeof raw.commands === 'object' && raw.commands.enabled === false) config.commands = { enabled: false };
   let vaultRoot: string | null = null;
   try { vaultRoot = normalizeKnowledgeVaultRoot(raw.knowledge?.vaultRoot); } catch { /* dropped like any invalid entry */ }
   if (vaultRoot) config.knowledge = { vaultRoot };
@@ -515,6 +563,26 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const layout = dataLayout(dataDirectory);
   await ensureLayout(layout);
   const lock = await acquireHostLock(layout.state, options.kind);
+  // Native commands run only inside an OS sandbox that passed both containment probes (ADR 0100, ADR 0102).
+  // App entry points request a background probe; EXTALIA_COMMAND_SANDBOX=off disables it and =verified opts in
+  // elsewhere. A pending or failed probe keeps commands refused. There is never a plain-shell fallback.
+  const commandSandboxMode = env.EXTALIA_COMMAND_SANDBOX?.trim();
+  const probeRequested = typeof options.commandSandbox !== 'object' && commandSandboxMode !== 'off'
+    && (options.commandSandbox === 'probe' || commandSandboxMode === 'verified');
+  let probedSandbox: CommandSandboxExecutor | undefined;
+  const commandSandbox: CommandSandboxExecutor | undefined = typeof options.commandSandbox === 'object' ? options.commandSandbox
+    : probeRequested ? {
+      get status(): CommandSandboxStatus {
+        return probedSandbox?.status ?? { supported: false, kind: 'none', platform: process.platform, networkAccess: 'denied', reason: 'The command sandbox check is still running.' };
+      },
+      spawn: (command, spawnOptions) => probedSandbox ? probedSandbox.spawn(command, spawnOptions) : Promise.reject(new Error(WORKSPACE_COMMAND_UNAVAILABLE)),
+    } : undefined;
+  if (probeRequested) {
+    void probeCommandSandbox({ env, homeDirectory, dataDirectory: layout.root }).then(result => { probedSandbox = result; }, (error: unknown) => {
+      const reason = `Command sandbox probe failed: ${error instanceof Error ? error.message : String(error)}`;
+      probedSandbox = { status: { supported: false, kind: 'none', platform: process.platform, networkAccess: 'denied', reason }, spawn: () => Promise.reject(new Error(reason)) };
+    });
+  }
   const persistence = new HostPersistenceGate();
   const configFile = path.join(layout.config, 'extalia.json');
   const modelGuide = new ModelGuideStore(layout.config);
@@ -607,7 +675,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       registryFile: path.join(layout.state, 'integrations.json'),
       env,
       requireWorkspaceBoundary: true,
-      ...(options.commandSandbox ? { sandbox: options.commandSandbox } : {}),
+      ...(commandSandbox ? { sandbox: commandSandbox } : {}),
       dataDirectory: layout.root,
       homeDirectory,
     }) };
@@ -615,6 +683,53 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   worktreeStore.catch(() => undefined);
   const worktreeFailure = (error: unknown): Error => userError(error instanceof WorktreeError || error instanceof WorkerLeaseError ? error.message : 'The isolated worktree for a write-capable task could not be prepared.');
   let gatewayBridge: GatewayHostBridge | undefined;
+  let discordLiveManager: DiscordLiveManager | undefined;
+  let telegramLiveManager: TelegramLiveManager | undefined;
+  let whatsappLiveManager: WhatsAppLiveManager | undefined;
+  const gatewaySecrets = new HostGatewaySecretStore(secrets);
+  const enrichGatewayOverview = async (overview: GatewayOverview): Promise<GatewayOverview> => {
+    let enriched = overview;
+    if (discordLiveManager) enriched = await discordLiveManager.enrichOverview(enriched);
+    if (telegramLiveManager) enriched = await telegramLiveManager.enrichOverview(enriched);
+    if (whatsappLiveManager) enriched = await whatsappLiveManager.enrichOverview(enriched);
+    return enriched;
+  };
+  const resolveServiceContext = () => {
+    const effectiveServiceHome = options.homeDirectory
+      ? options.homeDirectory
+      : dataDirectory === defaultDirectory
+        ? homeDirectory
+        : dataDirectory;
+    const isolateTestProbe = options.homeDirectory === undefined && dataDirectory !== defaultDirectory;
+    const launch = options.serviceLaunch;
+    const runCommand = launch?.runCommand
+      ?? (isolateTestProbe ? (async () => ({ code: 1, stdout: '', stderr: '' })) : undefined);
+    return {
+      platform: process.platform,
+      homeDirectory: effectiveServiceHome,
+      dataDirectory,
+      env,
+      canManageFromUi: Boolean(launch?.executablePath),
+      launch,
+      ...(runCommand ? { runCommand } : {}),
+      ...(launch?.uid !== undefined ? { uid: launch.uid } : {}),
+    };
+  };
+  const syncGatewayManagers = async (connectorId?: string): Promise<void> => {
+    if (connectorId) {
+      await Promise.all([
+        discordLiveManager?.syncConnector(connectorId),
+        telegramLiveManager?.syncConnector(connectorId),
+        whatsappLiveManager?.syncConnector(connectorId),
+      ]);
+      return;
+    }
+    await Promise.all([
+      discordLiveManager?.syncAll(),
+      telegramLiveManager?.syncAll(),
+      whatsappLiveManager?.syncAll(),
+    ]);
+  };
   try {
   await missions.initialize(await savedSessions.list());
   const workerLeases = await persistence.run(() => WorkerLeaseRegistry.open({
@@ -776,6 +891,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
                 audienceScopeId: `profile:${config.profile.id}`,
                 nowIso: now(),
               });
+              void discordLiveManager?.drainAllOutboxes();
+              void telegramLiveManager?.drainAllOutboxes();
+              void whatsappLiveManager?.drainAllOutboxes();
             } catch {
               // Best-effort fanout: never submit prompts or trigger learning loops.
             }
@@ -1947,6 +2065,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       // The event owns admission before entering the chain; do not request nested admission after sealing.
       await storeOf(sessionId).appendEvent(sessionId, event);
       if (!closing && !persistence.isSealed) followupSuggestions.observeEvent(event);
+      if (!closing && !persistence.isSealed) {
+        discordLiveManager?.handleHostEvent(event);
+        telegramLiveManager?.handleHostEvent(event);
+        whatsappLiveManager?.handleHostEvent(event);
+      }
       if (!closing && !persistence.isSealed) for (const listener of listeners) { try { listener(event); } catch { /* a failing listener must not stop the run */ } }
     }));
     const safe = next.catch(() => undefined);
@@ -5470,6 +5593,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           sessionMoveReviews.consume(input.reviewId);
           grants.delete(sessionId);
           queueWorkspaces.set(sessionId, snapshot.destination.id);
+          gatewayBridge?.syncMovedSessionWorkspace(sessionId, snapshot.destination.id, now());
         };
         if (promptQueues) await promptQueues.withIdleSession(sessionId, apply); else await apply();
         return state();
@@ -6387,9 +6511,14 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const permissionMode: PermissionMode = workspace ? (sessionOptions.permissionMode ?? 'workspace') : 'plan';
         const fileTools = workspace && root && access ? createFileTools(root, { authority: access }).map(localWriteTool) : [];
         const foldersTool = workspace && access ? workspaceFoldersTool(access) : undefined;
+        // Snapshot before the tool reads it: a background probe only moves from pending to verified, and the
+        // Execution safety switch is consulted per turn so toggling it applies to the next prompt immediately.
+        const commandSandboxReady = commandSandbox?.status.supported && config.commands?.enabled !== false;
+        const commandsSandboxed = Boolean(workspace && root && commandSandboxReady);
         const commandTool = workspace && root ? createCommandTool(root, {
           filesystemBoundary: 'required',
-          ...(options.commandSandbox ? { sandbox: options.commandSandbox } : {}),
+          ...(commandSandboxReady ? { sandbox: commandSandbox } : {}),
+          ...(commandSandbox?.status.networkOnRequest ? { networkOnRequest: true } : {}),
           dataDirectory: layout.root,
           homeDirectory,
           env,
@@ -6650,7 +6779,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
                   sessionId, workspaceId: workspace.id, runId: learningRunId, promptSha256: learningPromptSha256, policy,
                   routeFingerprint: nativeLearningRoute(connection, { ...record, workspaceBoundary: boundary, team: expectedPersistedTeam }),
                   evidence, sourceContext }, async () => { if (!await learningCurrent(true)) throw userError('The learning source or consent changed.'); });
-                if (checkpoint.state === 'queued' && !closing) admitted = learningSchedule.schedule(await prepareLearningRecovery(checkpoint, learningRunId, sourceContext.user));
+                // A conversation-only turn restarts the waiting job's timer instead of replacing its evidence.
+                if (checkpoint.state === 'queued' && !closing) admitted = learningSchedule.schedule(
+                  await prepareLearningRecovery(checkpoint, learningRunId, sourceContext.user),
+                  evidence.some(item => item.content.trim().length > 0) ? {} : { keepWaiting: true });
               } catch (error) {
                 // Durable curator capacity/storage is independent of the live
                 // Knowledge meeting queue. Revoked source authority is not.
@@ -6669,7 +6801,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               sessionIdentity: knowledgeSessionIdentity({ ...record, workspaceBoundary: boundary, team: expectedPersistedTeam }),
               sourceContext: `${currentUserMessages.length > 1 ? `initial user claim: ${safeText(currentUserMessages[0]!, 150)}\nlatest user correction: ${safeText(currentUserMessages.at(-1)!, 350)}` : `user claim: ${safeText(prompt, 300)}`}\nassistant claim: ${safeText(sourceAnswer, 350)}\nRecent successful tool evidence: ${evidence.slice(-2).map(item => `${safeText(item.name, 40)}: ${safeText(item.content, 400)}`).join('\n')}`,
             };
-            const meetingAdmitted = learningSchedule.schedule({ id: meeting.id, kind: 'knowledge-meeting', workspaceId: workspace.id, workspaceName: workspace.name,
+            // Automatic Knowledge updates wait ten idle minutes. Finishing more work resets that one timer.
+            const meetingAdmitted = learningSchedule.schedule({ id: meeting.id, kind: 'knowledge-meeting', delaySeconds: 600, workspaceId: workspace.id, workspaceName: workspace.name,
               sessionId, sessionName, profileId: learningProfile.profileId, profileName,
               independent: independentLearning(workspace.id, learningProfile.profileId),
               ready: () => learningReady(workspace.id, learningProfile.profileId),
@@ -6909,6 +7042,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           workspace: workspace && root ? { name: workspace.name, root } : null,
           platform: { os: process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux', shell: process.platform === 'win32' ? 'cmd.exe' : path.basename(env.SHELL || '/bin/sh') },
           ...(workspace && root && access ? { projectInstructions: await projectInstructions(root, access), workspaceFolders: access.folders() } : {}),
+          ...(commandsSandboxed ? { commands: 'sandboxed' as const } : {}),
           ...(memoryNotes ? { memory: memoryNotes, memoryCatalog } : {}),
           ...(skills ? { skills, skillCatalog, skillCategories, automaticSkillLoading: true } : {}),
           ...(learnSkill ? { skillLearning: true } : {}),
@@ -7101,13 +7235,28 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
 
     async commandSandboxStatus(): Promise<CommandSandboxStatus> {
       assertHostOpen();
-      return options.commandSandbox?.status ?? {
+      const base = commandSandbox?.status ?? {
         supported: false,
         kind: 'none',
         platform: process.platform,
         networkAccess: 'denied',
         reason: WORKSPACE_COMMAND_UNAVAILABLE,
       };
+      return config.commands?.enabled === false && base.supported ? { ...base, supported: false, reason: 'Terminal commands are turned off in Execution safety.' } : base;
+    },
+
+    async setCommandsEnabled(enabled): Promise<HostState> {
+      assertHostOpen();
+      if (typeof enabled !== 'boolean') throw userError('Choose whether terminal commands are on or off.');
+      // Not a workspace change: no boundary fingerprint, no learning invalidation, no approval revocation.
+      const next = workspaceChanges.then(async () => {
+        assertHostOpen();
+        config = { ...config, commands: { enabled } };
+        await save();
+        return state();
+      });
+      workspaceChanges = next.then(() => undefined, () => undefined);
+      return next;
     },
 
     async listApprovals(sessionId?: string): Promise<ExactApprovalView[]> {
@@ -7900,6 +8049,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             audienceScopeId,
             nowIso: now(),
           });
+          void discordLiveManager?.drainAllOutboxes();
+          void telegramLiveManager?.drainAllOutboxes();
+          void whatsappLiveManager?.drainAllOutboxes();
           for (const delivery of deliveries) {
             try {
               await generalSchedules.recordDelivery(delivery);
@@ -8152,6 +8304,139 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     now,
   }));
 
+  const engineIdentity = await persistence.run(() => createEngineIdentityService({
+    storeFile: path.join(layout.state, 'engine-identities.json'),
+    getProfileId: () => config.profile.id,
+    listWorkspaces: () => config.workspaces.map(workspace => ({
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      runtime: workspace.mode === 'observe'
+        ? 'observe-only'
+        : workspaceRuntime(workspace) === 'hermes'
+          ? 'hermes'
+          : workspace.mode !== 'managed' && config.workflow === 'observe'
+            ? 'observe-only'
+            : 'extalia-native',
+    })),
+    isHermesAvailable: async () => Boolean(await findHermes(env, options.importHome ?? homeDirectory)),
+    listActiveSessionIds: async workspaceId => {
+      const allSessions = await sessions.list();
+      const activeIds = new Set<string>();
+      for (const record of allSessions) {
+        if (record.workspaceId === workspaceId && runs.has(record.id)) {
+          activeIds.add(record.id);
+        }
+      }
+      for (const [sessionId, run] of runs) {
+        if (run.workspaceId === workspaceId || run.native?.workspaceId === workspaceId) {
+          activeIds.add(sessionId);
+        }
+      }
+      return [...activeIds].sort();
+    },
+    listActiveMissionIds: async workspaceId => {
+      const allSessions = await sessions.list();
+      const missionIds = new Set<string>();
+      for (const record of allSessions) {
+        for (const mission of missions.list(record.id)) {
+          if (mission.workspaceId === workspaceId && (mission.state === 'running' || mission.state === 'recovering')) {
+            missionIds.add(mission.id);
+          }
+        }
+      }
+      for (const item of missions.nativeStatusMetadata()) {
+        if (item.workspaceId === workspaceId) {
+          missionIds.add(item.id);
+        }
+      }
+      return [...missionIds].sort();
+    },
+    listWorkerLeases: async workspaceId => {
+      const allSessions = await sessions.list();
+      const workspaceSessionIds = new Set(
+        allSessions.filter(record => record.workspaceId === workspaceId).map(record => record.id),
+      );
+      const workspaceMissionIds = new Set<string>();
+      for (const record of allSessions) {
+        for (const mission of missions.list(record.id)) {
+          if (mission.workspaceId === workspaceId) workspaceMissionIds.add(mission.id);
+        }
+      }
+      for (const item of missions.nativeStatusMetadata()) {
+        if (item.workspaceId === workspaceId) workspaceMissionIds.add(item.id);
+      }
+      return workerLeases.list().filter(lease =>
+        (lease.sessionId !== undefined && workspaceSessionIds.has(lease.sessionId))
+        || (lease.missionId !== undefined && workspaceMissionIds.has(lease.missionId)),
+      );
+    },
+    listPendingApprovalIds: workspaceId => approvalLedger
+      .list()
+      .filter(record => record.state === 'pending' && record.workspaceId === workspaceId)
+      .map(record => record.approvalId)
+      .sort(),
+    countPreservedSessions: async workspaceId => {
+      const managedCount = (await sessions.list()).filter(record => record.workspaceId === workspaceId).length;
+      const observedCount = mapObservedWorkspaces(observations.summaries(), config.workspaces)
+        .filter(item => item.workspaceId === workspaceId || item.observation?.workspaceLink?.workspaceId === workspaceId)
+        .length;
+      return managedCount + observedCount;
+    },
+    countPreservedSourceRefs: async workspaceId => {
+      const workspace = config.workspaces.find(item => item.id === workspaceId);
+      let count = 0;
+      if (workspace?.projectLocation) count += 1;
+      count += workspace?.additionalProjectLocations?.length ?? 0;
+      for (const record of await sessions.list()) {
+        if (record.workspaceId !== workspaceId) continue;
+        if (record.projectLocation) count += 1;
+        if (record.continuedFrom) count += 1;
+        if (record.runtime?.sessionId) count += 1;
+        count += record.workspaceFileScopes?.length ?? 0;
+      }
+      return count;
+    },
+    updateWorkspaceRuntime: async (workspaceId, targetEngineId) => {
+      const existing = config.workspaces.find(item => item.id === workspaceId);
+      if (!existing) throw userError('That workspace no longer exists.');
+      const currentRuntime = existing.mode === 'observe'
+        ? 'observe-only'
+        : workspaceRuntime(existing) === 'hermes'
+          ? 'hermes'
+          : 'extalia-native';
+      if (currentRuntime === targetEngineId) return;
+      const updatedRaw: Workspace = structuredClone(existing);
+      updatedRaw.updatedAt = now();
+      updatedRaw.mode = 'managed';
+      if (targetEngineId === 'hermes') {
+        updatedRaw.runtimeId = 'hermes';
+        updatedRaw.runtimeProfileId = existing.runtimeProfileId ?? 'default';
+        delete updatedRaw.operatingProfileId;
+        delete updatedRaw.operatingProfileOverrides;
+      } else {
+        delete updatedRaw.runtimeId;
+        delete updatedRaw.runtimeProfileId;
+        delete updatedRaw.runtimeModel;
+      }
+      const decoded = decodeWorkspace(updatedRaw);
+      if (!decoded.ok) throw userError(decoded.errors.join(' '));
+      const previous = config;
+      const next = {
+        ...config,
+        workspaces: config.workspaces.map(item => (item.id === workspaceId ? decoded.value : item)),
+      };
+      approvalLedger.revokeAll('workspace engine switched');
+      config = next;
+      try {
+        await save();
+      } catch (error) {
+        if (config === next) config = previous;
+        throw error;
+      }
+    },
+    now,
+  }));
+
   Object.assign(host, {
     learningSchedule: async () => { assertHostOpen(); return learningRecovery.snapshot(); },
     requestKnowledgeUpdate: async (workspaceId: string) => {
@@ -8253,7 +8538,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     gatewayOverview: async () => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
-      return gatewayBridge.overview(now());
+      return await enrichGatewayOverview(gatewayBridge.overview(now()));
     },
     gatewayDiagnostics: async (): Promise<GatewayDiagnosticsView> => {
       assertHostOpen();
@@ -8262,15 +8547,249 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       }
       return gatewayBridge.diagnostics(now());
     },
-    saveGatewayConnector: async input => {
+    gatewayServiceStatus: async (): Promise<GatewayServiceRuntimeView> => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
-      return gatewayBridge.saveConnector(input, now());
+      const overview = await enrichGatewayOverview(gatewayBridge.overview(now()));
+      const enabledCount = overview.connectors.filter(item => item.status === 'connected' || item.status === 'degraded').length;
+      const connectedCount = overview.connectors.filter(item => item.liveState?.state === 'connected').length;
+      const ctx = resolveServiceContext();
+      const serviceStatus = await inspectServiceStatus(ctx);
+      return {
+        hostKind: options.kind,
+        supported: serviceStatus.supported,
+        canManageFromUi: serviceStatus.supported && ctx.canManageFromUi,
+        platform: serviceStatus.platform,
+        manager: serviceStatus.manager,
+        serviceId: serviceStatus.serviceId,
+        installed: serviceStatus.installed,
+        ...(serviceStatus.installed ? { serviceMode: serviceStatus.mode } : {}),
+        osServiceState: serviceStatus.osService.state,
+        ...(serviceStatus.osService.detail ? { osServiceDetail: serviceStatus.osService.detail } : {}),
+        autoStartGatewaysOnLaunch: true,
+        connectedCount,
+        enabledCount,
+        dataDirectory,
+        installBridgeCommand: 'extalia service install',
+        installGatewayOnlyCommand: 'extalia service install --gateway-only',
+        standaloneGatewayCommand: 'extalia gateway start',
+        uninstallCommand: SERVICE_UNDO_COMMAND,
+        warnings: serviceStatus.warnings,
+      };
+    },
+    previewGatewayServiceInstall: async (mode: GatewayServiceMode): Promise<GatewayServiceActionPreview> => {
+      assertHostOpen();
+      const ctx = resolveServiceContext();
+      if (!ctx.launch?.executablePath) {
+        return {
+          action: 'install',
+          supported: false,
+          mode,
+          platform: ctx.platform,
+          manager: 'unsupported',
+          serviceId: '',
+          targetPath: '',
+          diff: '',
+          changes: false,
+          refusedUnmanaged: false,
+          commands: [],
+          undoCommand: SERVICE_UNDO_COMMAND,
+          warnings: ['Start Extalia via the CLI Bridge or run `extalia service install --gateway-only` in your terminal to configure OS auto-start.'],
+        };
+      }
+      const plan = await planServiceInstall({
+        ...ctx,
+        executablePath: ctx.launch.executablePath,
+        ...(ctx.launch.entryPath ? { entryPath: ctx.launch.entryPath } : {}),
+        ...(ctx.launch.port !== undefined ? { port: ctx.launch.port } : {}),
+        mode,
+      });
+      const willActivate = ctx.launch.activate === true;
+      const warnings = [...plan.warnings];
+      if (!willActivate && plan.supported && !plan.refusedUnmanaged) {
+        warnings.push(
+          'This Extalia host currently holds the single-owner lock, so installing from the UI writes the OS auto-start definition without starting a second overlapping process. Close Extalia and run "extalia service start" (or log in again) to activate it.',
+        );
+      }
+      return {
+        action: 'install',
+        supported: plan.supported,
+        mode: plan.mode,
+        platform: plan.platform,
+        manager: plan.manager,
+        serviceId: plan.serviceId,
+        targetPath: plan.targetPath,
+        ...(plan.backupPath ? { backupPath: plan.backupPath } : {}),
+        diff: plan.diff,
+        changes: plan.changes,
+        refusedUnmanaged: plan.refusedUnmanaged,
+        commands: willActivate ? plan.activationCommands.map(cmd => cmd.display) : [],
+        undoCommand: plan.undoCommand,
+        warnings,
+      };
+    },
+    applyGatewayServiceInstall: async (
+      mode: GatewayServiceMode,
+      confirm: GatewayServiceActionConfirm,
+    ): Promise<GatewayServiceRuntimeView> => {
+      assertHostOpen();
+      if (confirm?.approved !== true || typeof confirm.expectedTargetPath !== 'string' || !confirm.expectedTargetPath.trim()) {
+        throw userError('Explicit approval and expectedTargetPath are required to install the OS auto-start service.');
+      }
+      const ctx = resolveServiceContext();
+      if (!ctx.launch?.executablePath) {
+        throw userError('OS auto-start installation from UI requires CLI Bridge launch context.');
+      }
+      const installOpts = {
+        ...ctx,
+        executablePath: ctx.launch.executablePath,
+        ...(ctx.launch.entryPath ? { entryPath: ctx.launch.entryPath } : {}),
+        ...(ctx.launch.port !== undefined ? { port: ctx.launch.port } : {}),
+        mode,
+        // Avoid spawning a colliding second host process while this live host holds state/host.lock.
+        activate: ctx.launch.activate === true,
+      };
+      const plan = await planServiceInstall(installOpts);
+      if (!plan.supported) {
+        throw userError(plan.warnings[0] ?? 'OS auto-start service is not supported on this platform.');
+      }
+      if (plan.refusedUnmanaged) {
+        throw userError(`Refusing to overwrite unrelated service file at ${plan.targetPath}.`);
+      }
+      if (plan.targetPath !== confirm.expectedTargetPath) {
+        throw userError('Service install target path changed since preview; please preview again.');
+      }
+      await applyServiceInstall(installOpts);
+      return await host.gatewayServiceStatus!();
+    },
+    previewGatewayServiceUninstall: async (): Promise<GatewayServiceActionPreview> => {
+      assertHostOpen();
+      const ctx = resolveServiceContext();
+      const plan = await planServiceUninstall(ctx);
+      return {
+        action: 'uninstall',
+        supported: plan.supported,
+        platform: plan.platform,
+        manager: plan.manager,
+        serviceId: plan.serviceId,
+        targetPath: plan.targetPath,
+        diff: plan.diff,
+        changes: plan.hasManagedService,
+        refusedUnmanaged: plan.refusedUnmanaged,
+        commands: plan.deactivationCommands.map(cmd => cmd.display),
+        preservedDataNote: plan.preservedDataNote,
+        warnings: plan.warnings,
+      };
+    },
+    applyGatewayServiceUninstall: async (
+      confirm: GatewayServiceActionConfirm,
+    ): Promise<GatewayServiceRuntimeView> => {
+      assertHostOpen();
+      if (confirm?.approved !== true || typeof confirm.expectedTargetPath !== 'string' || !confirm.expectedTargetPath.trim()) {
+        throw userError('Explicit approval and expectedTargetPath are required to uninstall the OS auto-start service.');
+      }
+      const ctx = resolveServiceContext();
+      const plan = await planServiceUninstall(ctx);
+      if (!plan.supported) {
+        throw userError(plan.warnings[0] ?? 'OS auto-start service is not supported on this platform.');
+      }
+      if (plan.refusedUnmanaged) {
+        throw userError(`Refusing to remove unrelated service file at ${plan.targetPath}.`);
+      }
+      if (!plan.hasManagedService) {
+        throw userError('No Extalia-managed service is installed.');
+      }
+      if (plan.targetPath !== confirm.expectedTargetPath) {
+        throw userError('Service uninstall target path changed since preview; please preview again.');
+      }
+      await applyServiceUninstall(ctx);
+      return await host.gatewayServiceStatus!();
+    },
+    saveGatewayConnector: async (input, secret) => {
+      assertHostOpen();
+      if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
+      if (typeof input?.secretRef !== 'string') throw userError('Opaque secretRef is required.');
+      try {
+        assertOpaqueSecretRef(input.secretRef.trim());
+      } catch (error) {
+        throw userError(error instanceof Error ? error.message : 'Invalid secretRef.');
+      }
+      const trimmedSecret = typeof secret === 'string' ? secret.trim() : '';
+      if (trimmedSecret) {
+        try {
+          await persistence.run(() => gatewaySecrets.put(input.secretRef.trim(), trimmedSecret));
+        } catch (error) {
+          throw userError(error instanceof Error ? error.message : 'Could not store connector credential.');
+        }
+      }
+      const savedOverview = gatewayBridge.saveConnector(input, now());
+      const savedConnector = input.id
+        ? savedOverview.connectors.find(item => item.id === input.id)
+        : savedOverview.connectors.find(
+          item => item.provider === input.provider && item.providerAccountId === input.providerAccountId.trim(),
+        );
+      if (savedConnector) {
+        await syncGatewayManagers(savedConnector.id);
+      }
+      return await enrichGatewayOverview(gatewayBridge.overview(now()));
     },
     setGatewayConnectorStatus: async (connectorId, status) => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
-      return gatewayBridge.setConnectorStatus(connectorId, status, now());
+      gatewayBridge.setConnectorStatus(connectorId, status, now());
+      await syncGatewayManagers(connectorId);
+      return await enrichGatewayOverview(gatewayBridge.overview(now()));
+    },
+    testGatewayConnector: async (connectorId): Promise<GatewayConnectorTestResult> => {
+      assertHostOpen();
+      if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
+      const connector = gatewayBridge.store.getConnector(connectorId);
+      if (!connector) throw userError(`Gateway connector "${connectorId}" was not found.`);
+      let probe: {
+        ok: boolean;
+        state: 'idle' | 'connecting' | 'connected' | 'degraded' | 'error';
+        latencyMs: number;
+        identity?: string;
+        detail: string;
+      };
+      if (connector.provider === 'discord' && discordLiveManager) {
+        probe = await discordLiveManager.testConnector(connectorId);
+      } else if (connector.provider === 'telegram' && telegramLiveManager) {
+        probe = await telegramLiveManager.testConnector(connectorId);
+      } else if (connector.provider === 'whatsapp' && whatsappLiveManager) {
+        probe = await whatsappLiveManager.testConnector(connectorId);
+      } else {
+        probe = {
+          ok: false,
+          state: 'error',
+          latencyMs: 0,
+          detail: `Live connection probe is unavailable for provider "${connector.provider}".`,
+        };
+      }
+      const overview = await enrichGatewayOverview(gatewayBridge.overview(now()));
+      return {
+        connectorId: connector.id,
+        provider: connector.provider,
+        ok: probe.ok,
+        state: probe.state,
+        checkedAt: now(),
+        latencyMs: probe.latencyMs,
+        ...(probe.identity ? { identity: probe.identity } : {}),
+        detail: probe.detail,
+        overview,
+      };
+    },
+    reconnectGatewayConnector: async (connectorId): Promise<GatewayOverview> => {
+      assertHostOpen();
+      if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
+      if (connectorId !== undefined) {
+        const connector = gatewayBridge.store.getConnector(connectorId);
+        if (!connector) throw userError(`Gateway connector "${connectorId}" was not found.`);
+        await syncGatewayManagers(connectorId);
+      } else {
+        await syncGatewayManagers();
+      }
+      return await enrichGatewayOverview(gatewayBridge.overview(now()));
     },
     issueGatewayLinkChallenge: async input => {
       assertHostOpen();
@@ -8399,7 +8918,44 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         throw userError(error instanceof Error ? error.message : 'Could not revoke mission waiver.');
       }
     },
-  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
+    listWorkspaceEngines: async () => {
+      assertHostOpen();
+      try { return await persistence.run(() => engineIdentity.overview()); }
+      catch (error) {
+        if (error instanceof Error && error.name === 'UserError') throw error;
+        throw userError(error instanceof Error ? error.message : 'Could not load workspace engine identities.');
+      }
+    },
+    previewWorkspaceEngineSwitch: async (workspaceId, targetEngineId) => {
+      assertHostOpen();
+      try { return await persistence.run(() => engineIdentity.previewSwitch(workspaceId, targetEngineId)); }
+      catch (error) {
+        if (error instanceof Error && error.name === 'UserError') throw error;
+        throw userError(error instanceof Error ? error.message : 'Could not preview workspace engine switch.');
+      }
+    },
+    commitWorkspaceEngineSwitch: async input => {
+      assertHostOpen();
+      try { return await persistence.run(() => engineIdentity.commitSwitch(input)); }
+      catch (error) {
+        if (error instanceof Error && error.name === 'UserError') throw error;
+        throw userError(error instanceof Error ? error.message : 'Could not commit workspace engine switch.');
+      }
+    },
+    verifyWorkspaceEngineGeneration: async (workspaceId, generation, profileId) => {
+      assertHostOpen();
+      try {
+        return await persistence.run(() => engineIdentity.verifyGeneration({
+          workspaceId,
+          generation,
+          ...(profileId !== undefined ? { profileId } : {}),
+        }));
+      } catch (error) {
+        if (error instanceof Error && error.name === 'UserError') throw error;
+        throw userError(error instanceof Error ? error.message : 'Could not verify workspace engine generation.');
+      }
+    },
+  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'gatewayOverview' | 'gatewayDiagnostics' | 'gatewayServiceStatus' | 'previewGatewayServiceInstall' | 'applyGatewayServiceInstall' | 'previewGatewayServiceUninstall' | 'applyGatewayServiceUninstall' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'testGatewayConnector' | 'reconnectGatewayConnector' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver' | 'listWorkspaceEngines' | 'previewWorkspaceEngineSwitch' | 'commitWorkspaceEngineSwitch' | 'verifyWorkspaceEngineGeneration'>);
 
   workMemory = new WorkMemory({ backend: rustLearning, directory: path.join(layout.state, 'work-memory-outbox'),
     resolve: resolveWorkMemory, authorizeCapture: authorizeWorkMemoryCapture, persist: operation => persistence.run(operation),
@@ -8421,6 +8977,212 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await workMemory.replayPending(undefined, 64).catch(() => undefined);
   await learningRecovery.restoreQueued();
 
+  if (gatewayBridge) {
+    const resolveDefaultUnassignedConnectionId = (): string | undefined => {
+      for (const ws of config.workspaces) {
+        if (
+          ws.providerProfileId
+          && config.connections.some(c => c.id === ws.providerProfileId)
+          && credentialStatus.get(ws.providerProfileId) === 'ok'
+        ) {
+          return ws.providerProfileId;
+        }
+      }
+      for (const ws of config.workspaces) {
+        if (ws.providerProfileId && config.connections.some(c => c.id === ws.providerProfileId)) {
+          return ws.providerProfileId;
+        }
+      }
+      return config.connections.find(c => credentialStatus.get(c.id) === 'ok')?.id ?? config.connections[0]?.id;
+    };
+
+    const matchesGatewayWorkspace = (recordWorkspaceId: string | null, routeWorkspaceId: string): boolean => (
+      routeWorkspaceId === GATEWAY_UNASSIGNED_WORKSPACE_ID
+        ? recordWorkspaceId === null
+        : recordWorkspaceId === routeWorkspaceId
+    );
+
+    const discordHostDelegate: DiscordHostDelegate = {
+      getRegisteredWorkspaceIds: () => new Set(config.workspaces.map(item => item.id)),
+      createManagedSession: async ({ workspaceId, channelName }) => {
+        try {
+          if (workspaceId === GATEWAY_UNASSIGNED_WORKSPACE_ID) {
+            const connectionId = resolveDefaultUnassignedConnectionId();
+            const created = await host.createSession(null, connectionId ? { connectionId } : undefined);
+            if (channelName?.trim()) {
+              await sessions.update(created.id, {
+                title: `Discord · #${channelName.trim().slice(0, 50)}`,
+              }).catch(() => undefined);
+            }
+            return { ok: true, sessionId: created.id, ...(created.agentName ? { leadName: created.agentName } : {}) };
+          }
+          const created = await host.createSession(workspaceId);
+          if (channelName?.trim() && created.title === NEW_SESSION_TITLE) {
+            await sessions.update(created.id, {
+              title: `Discord · #${channelName.trim().slice(0, 50)}`,
+            }).catch(() => undefined);
+          }
+          return { ok: true, sessionId: created.id, ...(created.agentName ? { leadName: created.agentName } : {}) };
+        } catch (error) {
+          return { ok: false, reason: error instanceof Error ? error.message : 'Could not create session.' };
+        }
+      },
+      listWorkspaceSessions: async ({ workspaceId }) => {
+        const all = await sessions.list();
+        return all
+          .filter(item => matchesGatewayWorkspace(item.workspaceId, workspaceId))
+          .map(item => ({
+            sessionId: item.id,
+            workspaceId,
+            ...(item.title ? { title: item.title } : {}),
+            running: runs.has(item.id),
+          }));
+      },
+      getSessionStatus: async ({ workspaceId, sessionId }) => {
+        const record = await sessions.get(sessionId).catch(() => undefined);
+        const activeRun = runs.get(sessionId);
+        const sessionMissions = missions.list(sessionId);
+        const latestMission = sessionMissions.at(-1);
+        const activeWorkers = latestMission
+          ? latestMission.tasks.filter(task => task.state === 'running' || task.state === 'assigned').length
+          : 0;
+        const totalTasks = latestMission ? latestMission.tasks.length : 0;
+        return {
+          state: activeRun ? (activeRun.pending ? 'waiting_approval' : 'running') : record ? 'completed' : 'unknown',
+          ...(latestMission ? { runId: latestMission.id } : {}),
+          ...(record?.agentName ? { leadName: record.agentName } : {}),
+          activeWorkers,
+          totalTasks,
+          ...(record?.lastActiveAt ? { lastVerifiedActivityAt: record.lastActiveAt } : {}),
+          ...(record && matchesGatewayWorkspace(record.workspaceId, workspaceId) && record.title ? { summary: record.title } : {}),
+        };
+      },
+      getSessionTeam: async ({ sessionId }) => {
+        const record = await sessions.get(sessionId).catch(() => undefined);
+        const team = record ? storedTeam(record) : undefined;
+        if (!team?.enabled) return [];
+        return team.members.map(member => ({
+          id: member.id,
+          name: member.name,
+          role: member.role,
+          state: runs.has(sessionId) ? 'active' : 'idle',
+          portraitReady: false,
+        }));
+      },
+      getSessionTasks: async ({ sessionId }) => {
+        const latestMission = missions.list(sessionId).at(-1);
+        if (!latestMission) return [];
+        return latestMission.tasks.map(task => ({
+          id: task.id,
+          title: task.title,
+          status: task.state,
+          ...(task.agentId ? { ownerAgentId: task.agentId } : {}),
+        }));
+      },
+      listSchedules: async ({ workspaceId }) => {
+        const catalog = await generalSchedules.list();
+        return catalog.schedules
+          .filter(item => item.workspaceId === workspaceId)
+          .map(item => ({
+            id: item.id,
+            name: item.name,
+            enabled: item.enabled,
+            ...(item.nextRunAt ? { nextRunAt: item.nextRunAt } : {}),
+          }));
+      },
+      submitLeadTurn: async ({ sessionId, actionId, text, replyContext }) => {
+        try {
+          const promptText = replyContext?.targetAgentId
+            ? `[Reply to ${replyContext.targetAgentId}${replyContext.targetTaskId ? ` / ${replyContext.targetTaskId}` : ''}] ${text}`
+            : text;
+          const uuidMatch = actionId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+          const clientRequestId = uuidMatch
+            ? uuidMatch[1]!.toLowerCase()
+            : (() => {
+              const hex = sha256Hex(`discord-action:${actionId}`);
+              return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+            })();
+          await host.sendPrompt(sessionId, promptText, { clientRequestId });
+          return { ok: true, hostActionId: actionId, status: 'admitted' };
+        } catch (error) {
+          return { ok: false, reason: error instanceof Error ? error.message : 'Prompt dispatch refused.' };
+        }
+      },
+      requestCancelTurn: async ({ sessionId }) => {
+        try {
+          await host.cancel(sessionId);
+          return { status: 'request_sent' };
+        } catch (error) {
+          return { status: 'unknown', detail: error instanceof Error ? error.message : 'Cancel failed.' };
+        }
+      },
+      resolveApproval: async ({ sessionId, approvalId, decision }) => {
+        const pending = runs.get(sessionId)?.pending;
+        if (!pending) {
+          return { ok: false, detail: 'No pending approval in this session.' };
+        }
+        if (approvalId && pending.approvalId !== approvalId) {
+          return {
+            ok: false,
+            detail: `Approval ID "${approvalId}" does not match the active pending request ("${pending.approvalId}").`,
+          };
+        }
+        try {
+          await host.resolveApproval(sessionId, pending.approvalId, decision === 'allow' ? 'once' : 'reject');
+          return {
+            ok: true,
+            approvalId: pending.approvalId,
+            detail: decision === 'allow'
+              ? `Approved once (${pending.approvalId}).`
+              : `Denied (${pending.approvalId}).`,
+          };
+        } catch (error) {
+          return {
+            ok: false,
+            approvalId: pending.approvalId,
+            detail: error instanceof Error ? error.message : 'Approval resolution failed.',
+          };
+        }
+      },
+    };
+
+    discordLiveManager = new DiscordLiveManager({
+      bridge: gatewayBridge,
+      secrets: gatewaySecrets,
+      host: discordHostDelegate,
+      now,
+      hostId: instanceId,
+      ...(options.fetch ? { fetchImpl: options.fetch } : {}),
+      ...(options.discordGateway?.webSocketFactory ? { webSocketFactory: options.discordGateway.webSocketFactory } : {}),
+      ...(options.discordGateway?.apiBaseUrl ? { apiBaseUrl: options.discordGateway.apiBaseUrl } : {}),
+    });
+    void discordLiveManager.syncAll().catch(() => undefined);
+
+    telegramLiveManager = new TelegramLiveManager({
+      bridge: gatewayBridge,
+      secrets: gatewaySecrets,
+      host: discordHostDelegate,
+      now,
+      hostId: instanceId,
+      ...(options.fetch ? { fetchImpl: options.fetch } : {}),
+      ...(options.telegramGateway?.apiBaseUrl ? { apiBaseUrl: options.telegramGateway.apiBaseUrl } : {}),
+      ...(options.telegramGateway?.pollIntervalMs !== undefined ? { pollIntervalMs: options.telegramGateway.pollIntervalMs } : {}),
+      ...(options.telegramGateway?.pollTimeoutSeconds !== undefined ? { pollTimeoutSeconds: options.telegramGateway.pollTimeoutSeconds } : {}),
+    });
+    void telegramLiveManager.syncAll().catch(() => undefined);
+
+    whatsappLiveManager = new WhatsAppLiveManager({
+      bridge: gatewayBridge,
+      secrets: gatewaySecrets,
+      host: discordHostDelegate,
+      now,
+      hostId: instanceId,
+      ...(options.fetch ? { fetchImpl: options.fetch } : {}),
+      ...(options.whatsappGateway ? { gatewayOptions: options.whatsappGateway } : {}),
+    });
+    void whatsappLiveManager.syncAll().catch(() => undefined);
+  }
+
   let closePromise: Promise<void> | undefined;
   return {
     host,
@@ -8434,6 +9196,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     close() { return closePromise ??= (async () => {
       closing = true;
+      try { discordLiveManager?.close(); } catch { /* close live Discord runners cleanly */ }
+      try { telegramLiveManager?.close(); } catch { /* close live Telegram runners cleanly */ }
+      try { whatsappLiveManager?.close(); } catch { /* close live WhatsApp runners cleanly */ }
       for (const evaluation of skillEvaluationRuns.values()) evaluation.abort();
       const schedulesClosed = generalSchedules?.close();
       const learningClosed = learningSchedule.close();
@@ -8523,6 +9288,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     await recoveryDaemon.stop().catch(() => undefined);
     persistence.seal();
     await persistence.drain();
+    try { discordLiveManager?.close(); } catch { /* close live Discord runners cleanly */ }
+    try { telegramLiveManager?.close(); } catch { /* close live Telegram runners cleanly */ }
+    try { whatsappLiveManager?.close(); } catch { /* close live WhatsApp runners cleanly */ }
     try { gatewayBridge?.close(); } catch { /* close SQLite handle cleanly */ }
     try { missions.close(); } finally { await lock.release(); }
     throw error;

@@ -66,6 +66,11 @@ export interface ToolDefinition<Input = Record<string, unknown>> {
   describe(input: Input): ToolDescription;
   /** A refusal checked before any approval is asked (for example a team member's edit scope); undefined to proceed. */
   precheck?(input: Input): string | undefined;
+  /**
+   * True when this exact call must be approved even where the workspace or a session grant allows the access
+   * (for example a command that asks for network). The approval is always for this call only.
+   */
+  requiresApproval?(input: Input): boolean;
   run(input: Input, context: ToolRunContext): Promise<ToolOutcome>;
 }
 

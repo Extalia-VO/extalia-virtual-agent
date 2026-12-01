@@ -5,6 +5,8 @@ import { PROTOCOL_VERSION, parseEvent, parseEventLines, type ParseResult } from 
 import { runBridgeClients } from './bridgeClients';
 import { runConnect, runConnections, runDisconnect, runMcp, runReply } from './connect';
 import { runCodexPermissions } from './codexPermissions';
+import { runEngineCommand } from './engineIdentity';
+import { runGateway, type GatewayStartOptions } from './gateway';
 import { runInbox } from './inbox';
 import { runMissionAuthority } from './missionAuthority';
 import { runService } from './service';
@@ -28,6 +30,8 @@ export interface CliHost {
   homeDirectory: string;
   /** Run the local Bridge until it stops; resolves to the exit code. */
   start(options: StartOptions): Promise<number>;
+  /** Run only the headless Gateway host (without Web UI / Browser); resolves to the exit code. */
+  startGateway?(options: GatewayStartOptions): Promise<number>;
   update(options: UpdateOptions): Promise<number>;
   connectService?(): Promise<ConnectService>;
   prompt?(question: string): Promise<boolean>;
@@ -55,7 +59,11 @@ Commands:
     --dry-run           Preview OS service changes without writing (install/uninstall)
     --yes, -y           Apply without asking for confirmation (install/uninstall)
     --port <number>     Loopback Bridge port on 127.0.0.1 (install)
+    --gateway-only      Run standalone gateways only without Web UI HTTP server (install)
     --json              Output machine-readable JSON (status)
+  gateway <action>    Run or inspect standalone gateways without launching the desktop/browser app
+    start [--data-dir] [--quiet]  Run only Discord, Telegram, and WhatsApp gateways headlessly
+    status [--data-dir] [--json]  Show gateway connectors, host lock, and auto-start service state
   bridge <action>     Manage scoped Bridge client grants (clients, pair, revoke)
     clients [--json]  List paired scoped Bridge clients
     pair              Issue/confirm a scoped client token (--name, --scopes, --url, --token)
@@ -94,6 +102,11 @@ Commands:
     evidence          Inspect task evidence and acceptance gates (--session, --mission, --url, --token, --data-dir, --json)
     waive             Grant an expiring task acceptance waiver (--session, --mission, --task, --digest, --actor, --reason, --policy-version, [--scope], [--ttl-ms], --url, --token, --data-dir, --json)
     revoke-waiver     Revoke an active task waiver (--session, --mission, --waiver, --url, --token, --data-dir, --json)
+  engine <action>     Inspect and switch profile-bound workspace engines
+    status            List workspace engine identities and availability ([--workspace], --url, --token, --data-dir, --json)
+    preview-switch    Preview a workspace engine switch (--workspace, --target, --url, --token, --data-dir, --json)
+    switch            Commit a reviewed workspace engine switch (--workspace, --target, --generation, --digest, --actor, --reason, [--key], --url, --token, --data-dir, --json)
+    verify            Verify an expected workspace engine generation (--workspace, --generation, [--profile], --url, --token, --data-dir, --json)
   update              Install the latest version from npm
     --check             Only report whether a newer version exists
   doctor              Show versions, platform and the user-data location
@@ -219,6 +232,8 @@ export async function run(args: readonly string[], host: CliHost): Promise<numbe
       return start(host, rest);
     case 'service':
       return runService(host, rest);
+    case 'gateway':
+      return runGateway(host, rest);
     case 'bridge':
       return runBridgeClients(host, rest);
     case 'connect':
@@ -237,6 +252,8 @@ export async function run(args: readonly string[], host: CliHost): Promise<numbe
       return runSnapshot(rest, host);
     case 'mission':
       return runMissionAuthority(rest, host);
+    case 'engine':
+      return runEngineCommand(host, rest);
     case 'update':
       return update(host, rest);
     case 'help':

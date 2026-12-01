@@ -60,6 +60,15 @@ import {
   type MissionReconciliationPreview,
   type RecordMissionEvidenceInput,
 } from './missionAuthority.js';
+import {
+  ENGINE_IDENTITY_HOST_METHODS,
+  type CommitWorkspaceEngineSwitchInput,
+  type EngineKind,
+  type WorkspaceEngineGenerationVerification,
+  type WorkspaceEngineOverview,
+  type WorkspaceEngineSwitchPreview,
+  type WorkspaceEngineSwitchReceipt,
+} from './engineIdentity.js';
 import type {
   KnowledgeGraph, KnowledgeLinkPage, KnowledgeNodeLookup, KnowledgeNoteResult, KnowledgeOverview, KnowledgeOverviewOptions, KnowledgeSearchResult, KnowledgeStatus, KnowledgeSyncMode,
   KnowledgeSyncOutcome,
@@ -79,11 +88,16 @@ import {
   type GatewayConfirmLinkInput,
   type GatewayConnectorSaveInput,
   type GatewayConnectorState,
+  type GatewayConnectorTestResult,
   type GatewayDiagnosticsView,
   type GatewayIssueChallengeInput,
   type GatewayLinkChallengeView,
   type GatewayOverview,
   type GatewayRouteSaveInput,
+  type GatewayServiceActionConfirm,
+  type GatewayServiceActionPreview,
+  type GatewayServiceMode,
+  type GatewayServiceRuntimeView,
   type WorkspaceReportsInboxView,
 } from './gateway.js';
 import {
@@ -1120,6 +1134,8 @@ export interface AgentHostApi extends ObservedMemoryApi {
   listApprovals?(sessionId?: string): Promise<ExactApprovalView[]>;
   /** Inspect the host's verified per-OS command sandbox capability without assuming availability. */
   commandSandboxStatus?(): Promise<CommandSandboxStatus>;
+  /** Turn verified sandboxed terminal commands off or back on. Refused while agent work is running. */
+  setCommandsEnabled?(enabled: boolean): Promise<HostState>;
   /** Inspect durable worker process leases, fencing tokens, and any quarantined unknown settlements. */
   listWorkerLeases?(): Promise<WorkerLeaseView[]>;
   /** Explicitly acknowledge a quarantined worker lease after user inspection so future tasks may run cleanly. */
@@ -1311,8 +1327,16 @@ export interface AgentHostApi extends ObservedMemoryApi {
   gatewayOverview?(): Promise<GatewayOverview>;
   /** Evaluate Host Watchdog health, Adapter SDK 6-check conformance, and WhatsApp compliance posture. */
   gatewayDiagnostics?(): Promise<GatewayDiagnosticsView>;
-  saveGatewayConnector?(input: GatewayConnectorSaveInput): Promise<GatewayOverview>;
+  /** Inspect headless OS auto-start service status, standalone CLI commands, and gateway startup posture. */
+  gatewayServiceStatus?(): Promise<GatewayServiceRuntimeView>;
+  previewGatewayServiceInstall?(mode: GatewayServiceMode): Promise<GatewayServiceActionPreview>;
+  applyGatewayServiceInstall?(mode: GatewayServiceMode, confirm: GatewayServiceActionConfirm): Promise<GatewayServiceRuntimeView>;
+  previewGatewayServiceUninstall?(): Promise<GatewayServiceActionPreview>;
+  applyGatewayServiceUninstall?(confirm: GatewayServiceActionConfirm): Promise<GatewayServiceRuntimeView>;
+  saveGatewayConnector?(input: GatewayConnectorSaveInput, secret?: string): Promise<GatewayOverview>;
   setGatewayConnectorStatus?(connectorId: string, status: GatewayConnectorState): Promise<GatewayOverview>;
+  testGatewayConnector?(connectorId: string): Promise<GatewayConnectorTestResult>;
+  reconnectGatewayConnector?(connectorId?: string): Promise<GatewayOverview>;
   issueGatewayLinkChallenge?(input: GatewayIssueChallengeInput): Promise<GatewayLinkChallengeView>;
   confirmGatewayPrincipalLink?(input: GatewayConfirmLinkInput): Promise<GatewayOverview>;
   revokeGatewayPrincipalLink?(linkId: string, reason?: string): Promise<GatewayOverview>;
@@ -1336,6 +1360,11 @@ export interface AgentHostApi extends ObservedMemoryApi {
   recordMissionEvidence?(input: RecordMissionEvidenceInput): Promise<MissionAuthorityOverview>;
   grantMissionWaiver?(input: GrantMissionWaiverInput): Promise<MissionAuthorityOverview>;
   revokeMissionWaiver?(sessionId: string, missionId: string, waiverId: string): Promise<MissionAuthorityOverview>;
+  /** Profile/workspace engine identity, monotonic generations & safe reviewed switches (V2-07 / #45). */
+  listWorkspaceEngines?(): Promise<WorkspaceEngineOverview>;
+  previewWorkspaceEngineSwitch?(workspaceId: string, targetEngineId: EngineKind): Promise<WorkspaceEngineSwitchPreview>;
+  commitWorkspaceEngineSwitch?(input: CommitWorkspaceEngineSwitchInput): Promise<WorkspaceEngineSwitchReceipt>;
+  verifyWorkspaceEngineGeneration?(workspaceId: string, generation: number, profileId?: string): Promise<WorkspaceEngineGenerationVerification>;
   /** Live protocol events for every session. Returns an unsubscribe function. */
   subscribe(listener: (event: ExtaliaEvent) => void): () => void;
 }
@@ -1350,7 +1379,8 @@ export const AGENT_HOST_METHODS = [
   ...GATEWAY_HOST_METHODS,
   ...PORTABLE_SNAPSHOT_HOST_METHODS,
   ...MISSION_AUTHORITY_HOST_METHODS,
-  'completeSetup', 'createSession', 'setSessionOptions', 'modelChoices', 'teamModelChoices', 'getSessionTeam', 'saveSessionTeam', 'saveWorkspaceTeam', 'planTeam', 'continueSession', 'renameSession', 'previewSessionMove', 'moveSession', 'setSessionProjectRoot', 'sessionContinuity', 'handoverHarnesses', 'createHandoverDestination', 'previewHandover', 'applyHandover', 'readContinuity', 'reconcileHandover', 'deleteSession', 'sessionEvents', 'sendPrompt', 'uploadAttachment', 'removeAttachment', 'attachmentPreview', 'resolveApproval', 'revokeApproval', 'commandSandboxStatus', ...EXECUTION_SAFETY_HOST_METHODS, 'cancel',
+  ...ENGINE_IDENTITY_HOST_METHODS,
+  'completeSetup', 'createSession', 'setSessionOptions', 'modelChoices', 'teamModelChoices', 'getSessionTeam', 'saveSessionTeam', 'saveWorkspaceTeam', 'planTeam', 'continueSession', 'renameSession', 'previewSessionMove', 'moveSession', 'setSessionProjectRoot', 'sessionContinuity', 'handoverHarnesses', 'createHandoverDestination', 'previewHandover', 'applyHandover', 'readContinuity', 'reconcileHandover', 'deleteSession', 'sessionEvents', 'sendPrompt', 'uploadAttachment', 'removeAttachment', 'attachmentPreview', 'resolveApproval', 'revokeApproval', 'commandSandboxStatus', 'setCommandsEnabled', ...EXECUTION_SAFETY_HOST_METHODS, 'cancel',
   'setWorkflow', 'observeImports', 'observationSession', 'markObservedRead', 'setObservation', 'setAutoWatch',
   'observedWorkspaceLink', 'setObservedWorkspaceLink',
   'observedUserInputStatus', 'answerObservedUserInput',

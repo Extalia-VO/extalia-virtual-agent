@@ -8,6 +8,7 @@ import { resolveDataDirectory } from '@extalia/platform';
 import { run } from './cli';
 import { defaultPrompt } from './connect';
 import { takeRelaunchToken } from './relaunch';
+import { startStandaloneGateway } from './gateway';
 import { startBridge } from './start';
 import { openBrowser, runNpmInstall } from './system';
 import { createUpdater, installKind, readInstalledVersion, runUpdateCommand } from './update';
@@ -84,6 +85,17 @@ const code = await run(process.argv.slice(2), {
     signals: process,
     relaunch: { execPath: process.execPath, execArgv: process.execArgv, binPath, args: process.argv.slice(2) },
     spawn: (command, args, options) => spawn(command, args, options),
+  }),
+  startGateway: options => startStandaloneGateway(options, {
+    version: __CLI_VERSION__,
+    out,
+    err,
+    env: process.env,
+    dataDirectory,
+    createAgentHost,
+    cliResumeArchiveReader: path.join(path.dirname(binPath), 'continuity-reader.mjs'),
+    daemonBinary: { packageFrom: binPath, repoRoot: path.resolve(path.dirname(binPath), '../../..') },
+    signals: process,
   }),
   update: options => runUpdateCommand(options, updater(), { out, err }),
 });

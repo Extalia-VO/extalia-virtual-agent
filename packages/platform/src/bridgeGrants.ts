@@ -95,6 +95,9 @@ const READ_METHODS = new Set<string>([
   'previewScheduleNextRuns',
   'gatewayOverview',
   'gatewayDiagnostics',
+  'gatewayServiceStatus',
+  'previewGatewayServiceInstall',
+  'previewGatewayServiceUninstall',
   'listWorkspaceReports',
   'listSessionSystemReports',
   'listWorktrees',
@@ -163,6 +166,9 @@ const READ_METHODS = new Set<string>([
   'listOwnedDataBackups',
   'previewMissionReconciliation',
   'missionAuthorityOverview',
+  'listWorkspaceEngines',
+  'previewWorkspaceEngineSwitch',
+  'verifyWorkspaceEngineGeneration',
 ]);
 
 const CHAT_METHODS = new Set<string>([

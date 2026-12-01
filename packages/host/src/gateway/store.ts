@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDirectory, PRIVATE_FILE_MODE } from '../paths.js';
 import type { GatewayRouteRecord } from './routing.js';
 
-export const GATEWAY_SCHEMA_VERSION = 1;
+export const GATEWAY_SCHEMA_VERSION = 3;
 
 export type GatewayStoreErrorCode =
   | 'INVALID_PATH'
@@ -49,6 +49,9 @@ export interface GatewayConnectorRecord {
   policyVersion: number;
   capabilityRevision: number;
   capabilities?: GatewayCapabilities;
+  autoConnectChannels: boolean;
+  /** Workspace that auto-connected channels route to; absent keeps them as unassigned sessions. */
+  autoConnectWorkspaceId?: string;
   leaseOwner?: string;
   leaseEpoch: number;
   leaseExpiresAt?: string;
@@ -210,6 +213,8 @@ const SCHEMA_V1: readonly string[] = [
     policy_version INTEGER NOT NULL CHECK (policy_version >= 1),
     capability_revision INTEGER NOT NULL CHECK (capability_revision >= 1),
     capabilities_json TEXT,
+    auto_connect_channels INTEGER NOT NULL DEFAULT 0 CHECK (auto_connect_channels IN (0, 1)),
+    auto_connect_workspace_id TEXT,
     lease_owner TEXT,
     lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
     lease_expires_at TEXT,
@@ -626,6 +631,22 @@ export class GatewayStore {
         for (const sql of SCHEMA_V1) this.db.exec(sql);
         this.db.exec(`PRAGMA user_version = ${GATEWAY_SCHEMA_VERSION}`);
       });
+    } else if (version === 1 || version === 2) {
+      // In-place, additive migrations: v1 gains auto_connect_channels, v2 gains auto_connect_workspace_id.
+      this.transaction(() => {
+        const columns = this.db
+          .prepare('PRAGMA table_info(gateway_connectors)')
+          .all() as Array<{ name?: string }>;
+        if (!columns.some(col => col.name === 'auto_connect_channels')) {
+          this.db.exec(
+            'ALTER TABLE gateway_connectors ADD COLUMN auto_connect_channels INTEGER NOT NULL DEFAULT 0 CHECK (auto_connect_channels IN (0, 1))',
+          );
+        }
+        if (!columns.some(col => col.name === 'auto_connect_workspace_id')) {
+          this.db.exec('ALTER TABLE gateway_connectors ADD COLUMN auto_connect_workspace_id TEXT');
+        }
+        this.db.exec(`PRAGMA user_version = ${GATEWAY_SCHEMA_VERSION}`);
+      });
     } else if (version !== GATEWAY_SCHEMA_VERSION) {
       throw new GatewayStoreError(
         'CORRUPT_DATABASE',
@@ -679,6 +700,8 @@ export class GatewayStore {
     policyVersion?: number;
     capabilityRevision?: number;
     capabilities?: GatewayCapabilities;
+    autoConnectChannels?: boolean;
+    autoConnectWorkspaceId?: string;
     now: string;
   }): GatewayConnectorRecord {
     this.ensureOpen();
@@ -687,6 +710,8 @@ export class GatewayStore {
     const policyVersion = input.policyVersion ?? 1;
     const capabilityRevision = input.capabilityRevision ?? 1;
     const capabilitiesJson = input.capabilities ? JSON.stringify(input.capabilities) : null;
+    const autoConnectChannels = input.autoConnectChannels ? 1 : 0;
+    const autoConnectWorkspaceId = input.autoConnectWorkspaceId || null;
 
     return this.transaction(() => {
       const existing = this.db
@@ -697,9 +722,9 @@ export class GatewayStore {
         this.db.prepare(
           `INSERT INTO gateway_connectors(
             id, provider, provider_account_id, secret_ref, status,
-            policy_version, capability_revision, capabilities_json,
+            policy_version, capability_revision, capabilities_json, auto_connect_channels, auto_connect_workspace_id,
             lease_owner, lease_epoch, lease_expires_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?)`,
         ).run(
           input.id,
           input.provider,
@@ -709,6 +734,8 @@ export class GatewayStore {
           policyVersion,
           capabilityRevision,
           capabilitiesJson,
+          autoConnectChannels,
+          autoConnectWorkspaceId,
           input.now,
           input.now,
         );
@@ -716,7 +743,8 @@ export class GatewayStore {
         this.db.prepare(
           `UPDATE gateway_connectors
            SET provider = ?, provider_account_id = ?, secret_ref = ?, status = ?,
-               policy_version = ?, capability_revision = ?, capabilities_json = ?, updated_at = ?
+               policy_version = ?, capability_revision = ?, capabilities_json = ?, auto_connect_channels = ?,
+               auto_connect_workspace_id = ?, updated_at = ?
            WHERE id = ?`,
         ).run(
           input.provider,
@@ -726,6 +754,8 @@ export class GatewayStore {
           policyVersion,
           capabilityRevision,
           capabilitiesJson,
+          autoConnectChannels,
+          autoConnectWorkspaceId,
           input.now,
           input.id,
         );
@@ -745,6 +775,8 @@ export class GatewayStore {
       policyVersion: Number(row.policy_version),
       capabilityRevision: Number(row.capability_revision),
       capabilities: row.capabilities_json ? JSON.parse(String(row.capabilities_json)) as GatewayCapabilities : undefined,
+      autoConnectChannels: Number(row.auto_connect_channels ?? 0) === 1,
+      ...(row.auto_connect_workspace_id ? { autoConnectWorkspaceId: String(row.auto_connect_workspace_id) } : {}),
       leaseOwner: row.lease_owner ? String(row.lease_owner) : undefined,
       leaseEpoch: Number(row.lease_epoch),
       leaseExpiresAt: row.lease_expires_at ? String(row.lease_expires_at) : undefined,

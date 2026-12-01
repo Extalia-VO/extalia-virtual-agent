@@ -10,9 +10,9 @@ import type {
   AgentAppConnection, AgentAppConnectOptions, AgentAppConnectPlan, AgentAppConnectResult, AgentAppDisconnectResult,
   AgentAppId, AgentAppRecoveryReport, AgentAppTestResult, AgentHostApi, ApprovalDecisionInput, ApplyOwnedDataRestoreInput,
   BridgeClientGrantView, BridgePairingCapability, BridgePairingChallengeView,
-  ChatSystemReportsView, CommandSandboxStatus, ConnectionInput, ConnectionView,
-  ConnectorHealth, ExactApprovalView, GatewayAuditEntryView, GatewayConfirmLinkInput, GatewayConnectorSaveInput, GatewayConnectorState, GatewayConnectorView,
-  GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView,
+  ChatSystemReportsView, CommandSandboxStatus, CommitWorkspaceEngineSwitchInput, ConnectionInput, ConnectionView,
+  ConnectorHealth, EngineAvailabilityView, EngineKind, ExactApprovalView, GatewayAuditEntryView, GatewayConfirmLinkInput, GatewayConnectorSaveInput, GatewayConnectorState, GatewayConnectorTestResult, GatewayConnectorView,
+  GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView, GatewayServiceActionConfirm, GatewayServiceActionPreview, GatewayServiceMode, GatewayServiceRuntimeView,
   GeneralSchedule, GeneralScheduleCatalog, GrantMissionWaiverInput, HealthDimensionStatus, HookIngestStatus, HostMissionRun, HostState,
   MissionAuthorityOverview, MissionEvidenceRecord, MissionReconciliationCommitInput, MissionReconciliationCommitResult,
   MissionReconciliationPreview, MissionReconciliationReceipt, MissionWaiverRecord, ModelChoices, ModelSelectionGuide, NextRunPreview,
@@ -24,17 +24,20 @@ import type {
   ProjectProvisionWarning, RecordMissionEvidenceInput, RollbackOwnedDataRestoreResult, SaveGeneralScheduleInput, ScheduleDeliveryV1, ScheduleReviewDecision,
   ScheduleRunDetail, ScheduleRunFilter, ScheduleRunPage, ScheduleRunV1, ScheduleTrigger,
   SessionMovePreview, SessionSummary, UpdateCapability, UpdateStatus, UserProfile,
-  WorkerLeaseReconcileAction, WorkerLeaseView, WorkspaceReportsInboxView, WorkspaceSystemReport,
+  WorkerLeaseReconcileAction, WorkerLeaseView, WorkspaceEngineGenerationRecord, WorkspaceEngineGenerationVerification,
+  WorkspaceEngineIdentity, WorkspaceEngineOverview, WorkspaceEngineSwitchBlocker, WorkspaceEngineSwitchPreview,
+  WorkspaceEngineSwitchReceipt, WorkspaceReportsInboxView, WorkspaceSystemReport,
 } from '@extalia/platform';
 import {
+  ENGINE_KINDS,
   GATEWAY_ADAPTER_SDK_VERSION,
-  computeMissionReviewDigest, deriveEvidenceAcceptance, evaluateMissionTaskGates,
-  isProtectedBranchName, nextScheduleRunAt, normalizeApprovalSessionFilter,
+  buildEngineInstanceId, computeEngineStateDigest, computeMissionReviewDigest, deriveEvidenceAcceptance, evaluateMissionTaskGates,
+  isEngineGenerationCurrent, isProtectedBranchName, nextScheduleRunAt, normalizeApprovalSessionFilter,
   normalizeBridgeClientId, normalizeBridgeClientName, normalizeBridgeClientScopes,
-  normalizeGrantMissionWaiverInput, normalizeMissionReconciliationCommitInput,
+  normalizeCommitWorkspaceEngineSwitchInput, normalizeGrantMissionWaiverInput, normalizeMissionReconciliationCommitInput,
   normalizeModelSelectionGuideInput, normalizeRecordMissionEvidenceInput, normalizeSaveGeneralSchedule,
-  normalizeScheduleReviewDecision, normalizeScheduleRunFilter, normalizeWaiverId,
-  normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, previewScheduleNextRuns as computeSchedulePreview,
+  normalizeScheduleReviewDecision, normalizeScheduleRunFilter, normalizeVerifyWorkspaceEngineGenerationInput, normalizeWaiverId,
+  normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, normalizeWorkspaceEngineSwitchPreviewInput, previewScheduleNextRuns as computeSchedulePreview,
   PROJECT_SCAFFOLD_TEMPLATES, sanitizeGatewayText, validateProjectFolderName,
   attachmentLimit, classifyAttachment, normalizeAgentTeam, normalizeIntegrationGate, normalizePromptLearnSkill,
   normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type PromptAttachment,
@@ -287,6 +290,8 @@ function createMockAgents(options: MockOptions): AgentHostApi {
   }
 
   const snapshot = (): HostState => structuredClone(state);
+/** Execution safety toggle: verified sandboxed terminal commands default on. */
+let mockCommandsEnabled = true;
   // The shared profile (`config/profile.json` on a real host), kept in memory and validated like the host does.
   let profile: UserProfile = { schema: 'extalia.profile.v1', preferences: {}, updatedAt: new Date(0).toISOString() };
   const PREFERENCE_KEYS = ['language', 'theme', 'material', 'font', 'sidebar', 'landingPage'] as const;
@@ -869,6 +874,213 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     }
   }
 
+  // V2-07 / #45: Profile & workspace engine identity, monotonic generations & safe reviewed switch.
+  const workspaceEngineIdentities = new Map<string, WorkspaceEngineIdentity>();
+  const workspaceEngineReceipts: WorkspaceEngineSwitchReceipt[] = [];
+  const workspaceEngineSwitchKeys = new Map<string, WorkspaceEngineSwitchReceipt>();
+  let workspaceEngineSeq = 0;
+
+  const mockAvailableEngines = (): EngineAvailabilityView[] => {
+    const hermesAvailable = options.hermes !== false;
+    return ENGINE_KINDS.map((engineId): EngineAvailabilityView => {
+      switch (engineId) {
+        case 'extalia-native':
+          return { engineId, available: true, certified: true };
+        case 'hermes':
+          return hermesAvailable
+            ? { engineId, available: true, certified: true }
+            : { engineId, available: false, certified: true, reason: 'Hermes Agent runtime is not installed in this environment.' };
+        case 'observe-only':
+          return { engineId, available: true, certified: true };
+        case 'opencode':
+          return { engineId, available: false, certified: false, reason: 'OpenCode adapter is uncertified for managed workspace execution.' };
+        case 'openclaw':
+          return { engineId, available: false, certified: false, reason: 'OpenClaw adapter is uncertified for managed workspace execution.' };
+      }
+    });
+  };
+
+  const initialEngineForWorkspace = (workspace: Workspace): EngineKind => {
+    if (workspace.mode === 'observe') return 'observe-only';
+    if (workspace.runtimeId === 'hermes') return 'hermes';
+    return 'extalia-native';
+  };
+
+  const liveWorkspaceEngineBlockers = (workspace: Workspace): WorkspaceEngineSwitchBlocker[] => {
+    const blockers: WorkspaceEngineSwitchBlocker[] = [];
+    const workspaceProfileId = workspace.profileId || state.profile.id;
+    if (workspaceProfileId !== state.profile.id) {
+      blockers.push({
+        kind: 'profile-mismatch',
+        id: workspaceProfileId,
+        message: `Workspace belongs to profile ${workspaceProfileId}, not active profile ${state.profile.id}.`,
+      });
+    }
+    const wsSessions = state.sessions.filter(item => item.workspaceId === workspace.id);
+    const wsSessionIds = new Set(wsSessions.map(item => item.id));
+    for (const item of wsSessions) {
+      if (item.running) {
+        blockers.push({
+          kind: 'active-session',
+          id: item.id,
+          message: `Session "${item.title || item.id}" is still active.`,
+        });
+      }
+    }
+    for (const approval of mockApprovals.values()) {
+      if (approval.workspaceId === workspace.id && approval.state === 'pending') {
+        blockers.push({
+          kind: 'pending-approval',
+          id: approval.approvalId,
+          message: `Pending approval ${approval.approvalId} must be resolved before switching.`,
+        });
+      }
+    }
+    const seenMissionIds = new Set<string>();
+    const checkMission = (run: HostMissionRun) => {
+      if (run.workspaceId !== workspace.id || seenMissionIds.has(run.id)) return;
+      seenMissionIds.add(run.id);
+      if (run.state === 'running' || run.state === 'recovering') {
+        blockers.push({
+          kind: 'active-mission',
+          id: run.id,
+          message: `Mission "${run.title}" (${run.state}) must settle or be reconciled before switching.`,
+        });
+      }
+    };
+    for (const run of missionAuthorityRuns.values()) checkMission(run);
+    for (const item of wsSessions) {
+      if (item.control !== 'managed') continue;
+      for (const run of missionHost.list(item.id)) checkMission(run);
+    }
+    for (const lease of mockWorkerLeases) {
+      if (!lease.sessionId || !wsSessionIds.has(lease.sessionId)) continue;
+      if (lease.status === 'active') {
+        blockers.push({
+          kind: 'active-worker-lease',
+          id: lease.leaseId,
+          message: `Active worker lease ${lease.leaseId} is still held on this workspace.`,
+        });
+      } else if (lease.status === 'quarantined') {
+        blockers.push({
+          kind: 'quarantined-worker-lease',
+          id: lease.leaseId,
+          message: `Quarantined worker lease ${lease.leaseId} must be resolved before switching.`,
+        });
+      }
+    }
+    return blockers;
+  };
+
+  const ensureWorkspaceEngineIdentity = (workspace: Workspace): WorkspaceEngineIdentity => {
+    const liveBlockers = liveWorkspaceEngineBlockers(workspace);
+    const existing = workspaceEngineIdentities.get(workspace.id);
+    if (existing) {
+      existing.workspaceName = workspace.name;
+      existing.stateDigest = computeEngineStateDigest({
+        profileId: existing.profileId,
+        workspaceId: existing.workspaceId,
+        engineId: existing.engineId,
+        currentGeneration: existing.currentGeneration,
+        engineInstanceId: existing.engineInstanceId,
+        status: existing.status,
+        blockers: liveBlockers,
+      });
+      return existing;
+    }
+    const profileId = workspace.profileId || state.profile.id;
+    const engineId = initialEngineForWorkspace(workspace);
+    const currentGeneration = 1;
+    const engineInstanceId = buildEngineInstanceId(profileId, workspace.id, engineId, currentGeneration);
+    const startedAt = workspace.createdAt || iso();
+    const initialRecord: WorkspaceEngineGenerationRecord = {
+      generation: currentGeneration,
+      engineId,
+      profileId,
+      engineInstanceId,
+      startedAt,
+      preservedSourceRefs: true,
+    };
+    const identity: WorkspaceEngineIdentity = {
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      profileId,
+      currentGeneration,
+      engineId,
+      engineInstanceId,
+      status: 'active',
+      stateDigest: computeEngineStateDigest({
+        profileId,
+        workspaceId: workspace.id,
+        engineId,
+        currentGeneration,
+        engineInstanceId,
+        status: 'active',
+        blockers: liveBlockers,
+      }),
+      updatedAt: workspace.updatedAt || startedAt,
+      history: [initialRecord],
+    };
+    workspaceEngineIdentities.set(workspace.id, identity);
+    return identity;
+  };
+
+  const buildWorkspaceEnginePreview = (workspace: Workspace, targetEngineId: EngineKind): WorkspaceEngineSwitchPreview => {
+    const identity = ensureWorkspaceEngineIdentity(workspace);
+    const blockers = liveWorkspaceEngineBlockers(workspace);
+    if (identity.engineId === targetEngineId) {
+      blockers.push({
+        kind: 'same-engine',
+        id: targetEngineId,
+        message: `Workspace is already running on ${targetEngineId}.`,
+      });
+    }
+    const availability = mockAvailableEngines().find(item => item.engineId === targetEngineId);
+    if (!availability || !availability.available || !availability.certified) {
+      blockers.push({
+        kind: 'engine-unavailable',
+        id: targetEngineId,
+        message: availability?.reason ?? `Engine ${targetEngineId} is unavailable or uncertified.`,
+      });
+    }
+    const expectedStateDigest = computeEngineStateDigest({
+      profileId: identity.profileId,
+      workspaceId: identity.workspaceId,
+      engineId: identity.engineId,
+      currentGeneration: identity.currentGeneration,
+      engineInstanceId: identity.engineInstanceId,
+      status: identity.status,
+      blockers,
+    });
+    const preservedSessionCount = state.sessions.filter(item => item.workspaceId === workspace.id).length;
+    const preservedSourceRefCount = state.sessions.filter(item => item.workspaceId === workspace.id && item.control === 'observed').length
+      + (workspace.projectLocation ? 1 : 0)
+      + (workspace.additionalProjectLocations?.length ?? 0);
+    const warnings: string[] = [];
+    if (blockers.length === 0) {
+      warnings.push(
+        `Switching retires generation #${identity.currentGeneration} and fences old-generation tool/approval tokens while preserving all existing sessions and source references.`,
+      );
+      if (targetEngineId === 'observe-only') {
+        warnings.push('Observe-only mode pauses managed runtime execution while continuing to preserve workspace history.');
+      }
+    }
+    return {
+      workspaceId: identity.workspaceId,
+      profileId: identity.profileId,
+      currentEngineId: identity.engineId,
+      currentGeneration: identity.currentGeneration,
+      targetEngineId,
+      nextGeneration: identity.currentGeneration + 1,
+      expectedStateDigest,
+      canSwitch: blockers.length === 0,
+      blockers,
+      warnings,
+      preservedSessionCount,
+      preservedSourceRefCount,
+    };
+  };
+
   // v0.0.47: workspace default teams survive a page reload of the mock (a real host keeps them in its config).
   restoreWorkspaceTeams();
 
@@ -1365,6 +1577,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
   const gatewayAudit: GatewayAuditEntryView[] = [];
   const gatewayChallenges = new Map<string, { view: GatewayLinkChallengeView; used: boolean }>();
   const gatewayReports: WorkspaceSystemReport[] = [];
+  const mockServiceState: { installed: boolean; mode: GatewayServiceMode } = { installed: false, mode: 'gateway-only' };
   let gatewayAuditSeq = 0;
 
   const pushGatewayAudit = (actor: string, action: string, resource: string, outcome: string, reason?: string) => {
@@ -1428,6 +1641,21 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         createdAt: seededAt,
         updatedAt: seededAt,
         health: makeConnectorHealth('gw-discord-1', 'discord', 'connected', seededAt, 'Gateway socket active'),
+        credentialStored: true,
+        liveState: {
+          state: 'connected',
+          botUserId: 'bot-demo-001',
+          botTag: 'extalia-demo-bot',
+          intentsMode: 'full',
+          guilds: [
+            {
+              id: 'guild-demo-001',
+              name: 'Demo Workspace Guild',
+              channels: [{ id: 'channel-general-001', name: 'general' }],
+            },
+          ],
+          updatedAt: seededAt,
+        },
       },
       {
         id: 'gw-telegram-1',
@@ -1455,6 +1683,20 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         createdAt: seededAt,
         updatedAt: seededAt,
         health: makeConnectorHealth('gw-telegram-1', 'telegram', 'degraded', seededAt, 'Polling backoff active'),
+        credentialStored: true,
+        liveState: {
+          state: 'connected',
+          botUserId: 'tg-bot-demo-001',
+          botTag: 'extalia_demo_bot',
+          guilds: [
+            {
+              id: 'tg-chat-demo-001',
+              name: 'Demo Telegram Group',
+              channels: [{ id: 'tg-chat-demo-001', name: 'Demo Telegram Group' }],
+            },
+          ],
+          updatedAt: seededAt,
+        },
       },
     );
     gatewayLinks.push({
@@ -2541,6 +2783,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       await latency();
       state.workspaces = state.workspaces.filter(item => item.id !== id);
       state.sessions = state.sessions.filter(item => item.workspaceId !== id);
+      workspaceEngineIdentities.delete(id);
       return snapshot();
     },
     async setWorkspaceMissionConnections(workspaceId, connectionIds) {
@@ -2941,13 +3184,20 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     },
     async commandSandboxStatus(): Promise<CommandSandboxStatus> {
       await latency();
+      const supported = mockCommandsEnabled;
       return {
-        supported: true,
-        kind: 'macos-seatbelt',
+        supported,
+        kind: supported ? 'macos-seatbelt' : 'none',
         platform: 'darwin',
         networkAccess: 'denied',
-        verifiedAt: new Date().toISOString(),
+        ...(supported ? { verifiedAt: new Date().toISOString() } : { reason: 'Terminal commands are turned off in Execution safety.' }),
       };
+    },
+    async setCommandsEnabled(enabled): Promise<HostState> {
+      await latency();
+      if (typeof enabled !== 'boolean') throw new Error('Choose whether terminal commands are on or off.');
+      mockCommandsEnabled = enabled;
+      return snapshot();
     },
     async listWorkerLeases(): Promise<WorkerLeaseView[]> {
       await latency();
@@ -3380,6 +3630,94 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       await latency();
       return gatewaySnapshot();
     },
+    async gatewayServiceStatus(): Promise<GatewayServiceRuntimeView> {
+      await latency();
+      const enabledCount = gatewayConnectors.filter(item => item.status === 'connected' || item.status === 'degraded').length;
+      const connectedCount = gatewayConnectors.filter(item => item.liveState?.state === 'connected').length;
+      return {
+        hostKind: 'bridge',
+        supported: true,
+        canManageFromUi: true,
+        platform: 'darwin',
+        manager: 'launchd',
+        serviceId: 'io.extalia.bridge',
+        installed: mockServiceState.installed,
+        ...(mockServiceState.installed ? { serviceMode: mockServiceState.mode } : {}),
+        osServiceState: mockServiceState.installed ? 'running' : 'not-installed',
+        autoStartGatewaysOnLaunch: true,
+        connectedCount,
+        enabledCount,
+        dataDirectory: '/Users/<name>/.extalia-vo',
+        installBridgeCommand: 'extalia service install',
+        installGatewayOnlyCommand: 'extalia service install --gateway-only',
+        standaloneGatewayCommand: 'extalia gateway start',
+        uninstallCommand: 'extalia service uninstall',
+        warnings: [],
+      };
+    },
+    async previewGatewayServiceInstall(mode: GatewayServiceMode): Promise<GatewayServiceActionPreview> {
+      await latency();
+      const targetPath = '/Users/<name>/Library/LaunchAgents/io.extalia.bridge.plist';
+      const argsText = mode === 'gateway-only' ? 'gateway start' : 'start --no-open --host 127.0.0.1 --port 4310';
+      return {
+        action: 'install',
+        supported: true,
+        mode,
+        platform: 'darwin',
+        manager: 'launchd',
+        serviceId: 'io.extalia.bridge',
+        targetPath,
+        backupPath: '/Users/<name>/.extalia-vo/service/backups/io.extalia.bridge.plist',
+        diff: `--- /dev/null\n+++ ${targetPath}\n+<string>${argsText}</string>`,
+        changes: true,
+        refusedUnmanaged: false,
+        commands: [`launchctl bootstrap gui/501 ${targetPath}`],
+        undoCommand: 'extalia service uninstall',
+        warnings: ['OS sleep or hibernation pauses background gateways.'],
+      };
+    },
+    async applyGatewayServiceInstall(
+      mode: GatewayServiceMode,
+      confirm: GatewayServiceActionConfirm,
+    ): Promise<GatewayServiceRuntimeView> {
+      await latency();
+      if (!confirm?.approved || !confirm.expectedTargetPath) {
+        throw new Error('Explicit approval and expectedTargetPath are required.');
+      }
+      mockServiceState.installed = true;
+      mockServiceState.mode = mode;
+      pushGatewayAudit('operator', 'service.install', 'io.extalia.bridge', 'ok', `mode=${mode}`);
+      return await this.gatewayServiceStatus!();
+    },
+    async previewGatewayServiceUninstall(): Promise<GatewayServiceActionPreview> {
+      await latency();
+      const targetPath = '/Users/<name>/Library/LaunchAgents/io.extalia.bridge.plist';
+      return {
+        action: 'uninstall',
+        supported: true,
+        platform: 'darwin',
+        manager: 'launchd',
+        serviceId: 'io.extalia.bridge',
+        targetPath,
+        diff: mockServiceState.installed ? `--- ${targetPath}\n+++ /dev/null\n-<string>io.extalia.bridge</string>` : '',
+        changes: mockServiceState.installed,
+        refusedUnmanaged: false,
+        commands: ['launchctl bootout gui/501/io.extalia.bridge'],
+        preservedDataNote: 'User workspaces, sessions, schedules, and backups under /Users/<name>/.extalia-vo will be preserved.',
+        warnings: [],
+      };
+    },
+    async applyGatewayServiceUninstall(
+      confirm: GatewayServiceActionConfirm,
+    ): Promise<GatewayServiceRuntimeView> {
+      await latency();
+      if (!confirm?.approved || !confirm.expectedTargetPath) {
+        throw new Error('Explicit approval and expectedTargetPath are required.');
+      }
+      mockServiceState.installed = false;
+      pushGatewayAudit('operator', 'service.uninstall', 'io.extalia.bridge', 'ok');
+      return await this.gatewayServiceStatus!();
+    },
     async gatewayDiagnostics(): Promise<GatewayDiagnosticsView> {
       await latency();
       const observedAt = iso();
@@ -3444,7 +3782,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         },
       };
     },
-    async saveGatewayConnector(input: GatewayConnectorSaveInput): Promise<GatewayOverview> {
+    async saveGatewayConnector(input: GatewayConnectorSaveInput, secret?: string): Promise<GatewayOverview> {
       await latency();
       const provider = input.provider.trim();
       const providerAccountId = input.providerAccountId.trim();
@@ -3460,6 +3798,13 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       const existing = existingIndex >= 0 ? gatewayConnectors[existingIndex] : undefined;
       const id = existing?.id ?? nextId(`gw-${provider}`);
       const status = input.status ?? existing?.status ?? 'connected';
+      const hasSecret = Boolean(secret?.trim()) || Boolean(existing?.credentialStored);
+      const autoConnectChannels = input.autoConnectChannels ?? existing?.autoConnectChannels;
+      const autoConnectWorkspaceId = input.autoConnectWorkspaceId === undefined
+        ? existing?.autoConnectWorkspaceId : input.autoConnectWorkspaceId ?? undefined;
+      if (autoConnectWorkspaceId !== undefined && !state.workspaces.some(item => item.id === autoConnectWorkspaceId)) {
+        throw new Error('Choose a saved workspace for auto-connected channels.');
+      }
       const saved: GatewayConnectorView = {
         id,
         provider,
@@ -3469,13 +3814,65 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         policyVersion: (existing?.policyVersion ?? 0) + 1,
         capabilityRevision: existing?.capabilityRevision ?? 1,
         ...(existing?.capabilities ? { capabilities: existing.capabilities } : {}),
+        ...(autoConnectChannels !== undefined ? { autoConnectChannels } : {}),
+        ...(autoConnectWorkspaceId ? { autoConnectWorkspaceId } : {}),
         createdAt: existing?.createdAt ?? nowIso,
         updatedAt: nowIso,
         health: makeConnectorHealth(id, provider, status, nowIso),
+        credentialStored: hasSecret,
+        ...(provider === 'discord' || provider === 'telegram' || provider === 'whatsapp'
+          ? {
+            liveState: existing?.liveState ?? {
+              state: hasSecret && status === 'connected' ? 'connected' : 'idle',
+              ...(provider === 'discord' && hasSecret ? { intentsMode: 'full' as const } : {}),
+              updatedAt: nowIso,
+            },
+          }
+          : {}),
       };
       if (existing) gatewayConnectors[existingIndex] = saved;
       else gatewayConnectors.push(saved);
       pushGatewayAudit('operator', 'connector.saved', id, 'ok', `${provider}:${providerAccountId}`);
+      return gatewaySnapshot();
+    },
+    async testGatewayConnector(connectorId: string): Promise<GatewayConnectorTestResult> {
+      await latency();
+      const connector = gatewayConnectors.find(item => item.id === connectorId);
+      if (!connector) throw new Error('Gateway connector not found.');
+      const nowIso = iso();
+      const ok = Boolean(connector.credentialStored);
+      return {
+        connectorId: connector.id,
+        provider: connector.provider,
+        ok,
+        state: ok ? 'connected' : 'idle',
+        checkedAt: nowIso,
+        latencyMs: 14,
+        identity: connector.liveState?.botTag ?? connector.providerAccountId,
+        detail: ok
+          ? `${connector.provider} verified (${connector.providerAccountId}).`
+          : 'No credential stored in Keychain/SecretStore for this connector.',
+        overview: gatewaySnapshot(),
+      };
+    },
+    async reconnectGatewayConnector(connectorId?: string): Promise<GatewayOverview> {
+      await latency();
+      const nowIso = iso();
+      for (let i = 0; i < gatewayConnectors.length; i++) {
+        const item = gatewayConnectors[i]!;
+        if (connectorId && item.id !== connectorId) continue;
+        const active = item.credentialStored && (item.status === 'connected' || item.status === 'degraded');
+        gatewayConnectors[i] = {
+          ...item,
+          updatedAt: nowIso,
+          liveState: {
+            ...item.liveState,
+            state: active ? 'connected' : 'idle',
+            updatedAt: nowIso,
+          },
+        };
+      }
+      pushGatewayAudit('operator', 'connector.reconnect', connectorId ?? 'all', 'ok');
       return gatewaySnapshot();
     },
     async setGatewayConnectorStatus(connectorId: string, status: GatewayConnectorState): Promise<GatewayOverview> {
@@ -3842,6 +4239,195 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         missionWaivers.set(key, next);
       }
       return buildMissionAuthorityOverview(run);
+    },
+    async listWorkspaceEngines(): Promise<WorkspaceEngineOverview> {
+      await latency();
+      const identities = state.workspaces.map(workspace => structuredClone(ensureWorkspaceEngineIdentity(workspace)));
+      return {
+        profileId: state.profile.id,
+        availableEngines: mockAvailableEngines(),
+        identities,
+        recentReceipts: structuredClone(workspaceEngineReceipts),
+      };
+    },
+    async previewWorkspaceEngineSwitch(workspaceId: string, targetEngineId: EngineKind): Promise<WorkspaceEngineSwitchPreview> {
+      await latency();
+      const input = normalizeWorkspaceEngineSwitchPreviewInput({ workspaceId, targetEngineId });
+      const workspace = state.workspaces.find(item => item.id === input.workspaceId);
+      if (!workspace) {
+        throw new Error('Workspace not found.');
+      }
+      return structuredClone(buildWorkspaceEnginePreview(workspace, input.targetEngineId));
+    },
+    async commitWorkspaceEngineSwitch(rawInput: CommitWorkspaceEngineSwitchInput): Promise<WorkspaceEngineSwitchReceipt> {
+      await latency();
+      const input = normalizeCommitWorkspaceEngineSwitchInput(rawInput);
+      if (input.switchKey) {
+        const existingReceipt = workspaceEngineSwitchKeys.get(input.switchKey);
+        if (existingReceipt) {
+          if (
+            existingReceipt.workspaceId === input.workspaceId
+            && existingReceipt.toEngineId === input.targetEngineId
+            && existingReceipt.previousGeneration === input.expectedGeneration
+          ) {
+            return structuredClone(existingReceipt);
+          }
+          throw new Error('Switch key has already been used for a different workspace engine switch.');
+        }
+      }
+      const workspace = state.workspaces.find(item => item.id === input.workspaceId);
+      if (!workspace) {
+        throw new Error('Workspace not found.');
+      }
+      const identity = ensureWorkspaceEngineIdentity(workspace);
+      const preview = buildWorkspaceEnginePreview(workspace, input.targetEngineId);
+      if (input.expectedGeneration !== identity.currentGeneration) {
+        throw new Error(`Stale generation: expected #${input.expectedGeneration}, current is #${identity.currentGeneration}.`);
+      }
+      if (input.expectedStateDigest !== preview.expectedStateDigest) {
+        throw new Error('Workspace engine state digest is stale. Preview the switch again before committing.');
+      }
+      if (!preview.canSwitch) {
+        throw new Error(preview.blockers[0]?.message ?? 'Workspace engine switch is blocked.');
+      }
+
+      const previousGeneration = identity.currentGeneration;
+      const newGeneration = previousGeneration + 1;
+      const fromEngineId = identity.engineId;
+      const committedAt = iso();
+      const newEngineInstanceId = buildEngineInstanceId(identity.profileId, identity.workspaceId, input.targetEngineId, newGeneration);
+
+      const updatedHistory = identity.history.map(record =>
+        record.generation === previousGeneration
+          ? {
+              ...record,
+              retiredAt: committedAt,
+              switchedBy: input.actor,
+              switchReason: input.reason,
+            }
+          : record,
+      );
+      updatedHistory.push({
+        generation: newGeneration,
+        engineId: input.targetEngineId,
+        profileId: identity.profileId,
+        engineInstanceId: newEngineInstanceId,
+        startedAt: committedAt,
+        previousGeneration,
+        preservedSourceRefs: true,
+      });
+
+      if (input.targetEngineId === 'observe-only') {
+        workspace.mode = 'observe';
+        delete workspace.runtimeId;
+        delete workspace.runtimeProfileId;
+        delete workspace.runtimeModel;
+      } else if (input.targetEngineId === 'hermes') {
+        workspace.mode = 'managed';
+        workspace.runtimeId = 'hermes';
+        workspace.runtimeProfileId = workspace.runtimeProfileId || 'default';
+      } else {
+        workspace.mode = 'managed';
+        delete workspace.runtimeId;
+        delete workspace.runtimeProfileId;
+        delete workspace.runtimeModel;
+      }
+      workspace.updatedAt = committedAt;
+
+      identity.engineId = input.targetEngineId;
+      identity.currentGeneration = newGeneration;
+      identity.engineInstanceId = newEngineInstanceId;
+      identity.status = 'active';
+      identity.updatedAt = committedAt;
+      identity.history = updatedHistory;
+      identity.stateDigest = computeEngineStateDigest({
+        profileId: identity.profileId,
+        workspaceId: identity.workspaceId,
+        engineId: identity.engineId,
+        currentGeneration: identity.currentGeneration,
+        engineInstanceId: identity.engineInstanceId,
+        status: identity.status,
+        blockers: liveWorkspaceEngineBlockers(workspace),
+      });
+
+      const switchKey = input.switchKey
+        ?? `sw-${sha256Utf8Hex(`${identity.workspaceId}:${previousGeneration}:${input.targetEngineId}:${++workspaceEngineSeq}`).slice(0, 12)}`;
+      const receipt: WorkspaceEngineSwitchReceipt = {
+        receiptId: `rcpt-eng-${sha256Utf8Hex(`${switchKey}:${committedAt}:${++workspaceEngineSeq}`).slice(0, 12)}`,
+        switchKey,
+        workspaceId: identity.workspaceId,
+        profileId: identity.profileId,
+        fromEngineId,
+        toEngineId: input.targetEngineId,
+        previousGeneration,
+        newGeneration,
+        newEngineInstanceId,
+        actor: input.actor,
+        reason: input.reason,
+        committedAt,
+        preservedSourceRefs: true,
+        oldGenerationFenced: true,
+      };
+      workspaceEngineReceipts.unshift(receipt);
+      if (workspaceEngineReceipts.length > 20) workspaceEngineReceipts.length = 20;
+      workspaceEngineSwitchKeys.set(switchKey, receipt);
+      return structuredClone(receipt);
+    },
+    async verifyWorkspaceEngineGeneration(workspaceId: string, generation: number, profileId?: string): Promise<WorkspaceEngineGenerationVerification> {
+      await latency();
+      const input = normalizeVerifyWorkspaceEngineGenerationInput({
+        workspaceId,
+        generation,
+        ...(profileId !== undefined ? { profileId } : {}),
+      });
+      const expectedProfileId = input.profileId ?? state.profile.id;
+      const workspace = state.workspaces.find(item => item.id === input.workspaceId);
+      if (!workspace) {
+        return {
+          workspaceId: input.workspaceId,
+          profileId: expectedProfileId,
+          checkedGeneration: input.generation,
+          valid: false,
+          currentGeneration: 0,
+          currentEngineId: 'extalia-native',
+          currentEngineInstanceId: '',
+          reason: 'workspace_not_found',
+        };
+      }
+      const identity = ensureWorkspaceEngineIdentity(workspace);
+      if (identity.profileId !== expectedProfileId) {
+        return {
+          workspaceId: identity.workspaceId,
+          profileId: identity.profileId,
+          checkedGeneration: input.generation,
+          valid: false,
+          currentGeneration: identity.currentGeneration,
+          currentEngineId: identity.engineId,
+          currentEngineInstanceId: identity.engineInstanceId,
+          reason: 'profile_mismatch',
+        };
+      }
+      if (input.generation < identity.currentGeneration || !isEngineGenerationCurrent(identity, input.generation, expectedProfileId)) {
+        return {
+          workspaceId: identity.workspaceId,
+          profileId: identity.profileId,
+          checkedGeneration: input.generation,
+          valid: false,
+          currentGeneration: identity.currentGeneration,
+          currentEngineId: identity.engineId,
+          currentEngineInstanceId: identity.engineInstanceId,
+          reason: input.generation > identity.currentGeneration ? 'future_generation_invalid' : 'old_generation_fenced',
+        };
+      }
+      return {
+        workspaceId: identity.workspaceId,
+        profileId: identity.profileId,
+        checkedGeneration: input.generation,
+        valid: true,
+        currentGeneration: identity.currentGeneration,
+        currentEngineId: identity.engineId,
+        currentEngineInstanceId: identity.engineInstanceId,
+      };
     },
     subscribe(listener) {
       listeners.add(listener);

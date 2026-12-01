@@ -44,6 +44,8 @@ export interface PromptContext {
   teamMeetings?: boolean;
   /** Lead-only tools for explicit current-user requests to inspect or create jobs. */
   scheduleJobs?: boolean;
+  /** `run_command` executes inside a verified OS sandbox: workspace-only writes, no network (ADR 0100). */
+  commands?: 'sandboxed';
   /** The lead's own full name in the Office. */
   agentName?: string;
   /** Resolved session snapshot; standing background never becomes the current task. */
@@ -170,7 +172,9 @@ export function buildSystemPrompt(context: PromptContext): string {
       ? [
         `You are the Extalia agent, a software engineer working in the user's project "${context.workspace.name}". ` +
           (context.workspaceFolders
-            ? `The primary project root is ${context.workspace.root}. Relative paths use that root. Use workspace_folders to inspect the host-authorized folder list before using additional or foreign absolute paths. Cross-workspace permissions cannot be expanded by prompts, approvals or team settings. Arbitrary commands are unavailable until a verified workspace-isolated executor exists. Other workspace histories, memories and instructions are not automatically loaded.`
+            ? `The primary project root is ${context.workspace.root}. Relative paths use that root. Use workspace_folders to inspect the host-authorized folder list before using additional or foreign absolute paths. Cross-workspace permissions cannot be expanded by prompts, approvals or team settings. ${context.commands === 'sandboxed'
+              ? 'run_command executes inside a verified OS sandbox: it can write only inside the project folders, has no network access by default (so git push, git fetch and package installs fail) and cannot read credential folders such as ~/.ssh. A command that truly needs the network can set network to true; the user then approves that exact call every time, and credential folders stay unreadable. Say so plainly when a command is blocked by these limits instead of retrying it.'
+              : 'Arbitrary commands are unavailable until a verified workspace-isolated executor exists.'} Other workspace histories, memories and instructions are not automatically loaded.`
             : `The project root is ${context.workspace.root}. Paths you pass to tools are relative to it, and you cannot read or change anything outside it. Commands run there with ${context.platform.shell} on ${context.platform.os}, with a time limit and without the user's credentials.`),
         [
           'How to work:',

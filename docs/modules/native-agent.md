@@ -23,7 +23,7 @@ Supervised Python supplies the pinned scanner, not a general coding executor.
 
 | Capability | Status | Scope or remaining acceptance |
 | --- | --- | --- |
-| Managed Chat and workspace-bounded file tools | Implemented | File changes retain workspace permissions and approval checks. Native terminal commands are unavailable until a verified workspace-isolated executor exists. |
+| Managed Chat and workspace-bounded file tools | Implemented | File changes retain workspace permissions and approval checks. Native terminal commands run only inside the ADR 0100 OS sandbox (macOS Seatbelt, Linux bwrap), which Desktop and Bridge verify in the background at start ([ADR 0102](../adr/0102-default-verified-command-execution.md)). Writes stay inside the project folders and commands have no network unless the user approves that exact call, so `git push` over SSH still fails (credential folders are unreadable) while an approved `pnpm install` can work. If the probe fails, on Windows, or with `EXTALIA_COMMAND_SANDBOX=off`, commands stay refused. |
 | Named teams with separate models/connections and worker reports | Implemented | Up to eight active invocations per lead turn; write jobs serialize. Saved connection/model grants remain authoritative. |
 | Skills and memory preparation | Implemented | Connection-controlled; see [Skills](skills.md) and [Knowledge and memory](knowledge-memory.md). |
 | Mission planning and task DAG projection | Implemented preview | Read-only by default; explicit write tasks use isolated worktrees. Production integration test/apply is blocked; model answers remain unverified. |

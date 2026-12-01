@@ -75,8 +75,15 @@ export function LearningCountdownView({ t, snapshot, now, busyId, error, dismiss
     ? [[job.result.skill.id, { job, notice: job.result.skill }] as const] : [])).values()];
   if (!visible.length && !receipts.length && !snapshot.recoveryUnavailable && !snapshot.recoveryIncomplete) return null;
   const heading = visible.length > 0 && visible.every(job => job.kind === 'knowledge-build') && !receipts.length ? text.buildTitle : text.title;
+  const count = visible.length + receipts.length;
+  // Folded by default: a one-line chip never covers messages or the 3D office. An error opens it.
   return <aside className={`learning-countdown${embedded ? ' is-embedded' : ''}${compact ? ' is-compact' : ''}`} aria-label={heading}>
-    <div className="learning-countdown-heading"><Icon name="bulb" /><strong>{heading}</strong></div>
+    <details className="learning-countdown-fold" open={error ? true : undefined}>
+    <summary className="learning-countdown-heading">
+      <Icon name="bulb" /><strong>{heading}</strong>
+      {count > 0 && <span className="badge subtle">{count}</span>}
+      <Icon name="chevron" className="learning-countdown-chevron" />
+    </summary>
     {!compact && <p className="learning-countdown-help muted small">{text.help}</p>}
     {snapshot.recoveryUnavailable && <p className="muted small" role="status">{text.recoveryUnavailable}</p>}
     {snapshot.recoveryIncomplete && <p className="muted small" role="status">{text.recoveryIncomplete}</p>}
@@ -133,6 +140,7 @@ export function LearningCountdownView({ t, snapshot, now, busyId, error, dismiss
       {receipts.map(({ job, notice }) => <SkillSavedNotice key={notice.id} t={t} job={job} notice={notice} memory={noticeMemory} onDismiss={onDismissSkill} />)}
     </ul>
     {error && <p className="form-error small" role="alert">{error}</p>}
+    </details>
   </aside>;
 }
 

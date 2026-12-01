@@ -174,9 +174,47 @@
   min-width: 0;
 }
 
-.gateway-form input[type='text'] {
+.gateway-form input[type='text'],
+.gateway-form input[type='password'] {
   width: 100%;
   min-width: 0;
+}
+
+.gateway-live-box {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.gateway-live-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-channel-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.gateway-channel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: .74rem;
+  cursor: pointer;
+}
+
+.gateway-channel-chip:hover {
+  border-color: var(--accent);
 }
 
 .gateway-challenge-box {

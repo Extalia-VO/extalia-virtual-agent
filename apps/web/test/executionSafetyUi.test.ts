@@ -177,6 +177,23 @@ describe('Execution Safety UI (Slice C)', () => {
     }
   });
 
+  it('offers the terminal commands switch only when the host supports it and reflects the verified state', () => {
+    const on: CommandSandboxStatus = { supported: true, kind: 'linux-bwrap', platform: 'linux', networkAccess: 'denied', verifiedAt: '2026-11-27T08:30:00.000Z' };
+    const off: CommandSandboxStatus = { supported: false, kind: 'none', platform: 'linux', networkAccess: 'denied', reason: 'Terminal commands are turned off in Execution safety.' };
+    const onToggleCommands = vi.fn();
+    for (const language of ['en', 'id'] as const) {
+      const t = MESSAGES[language].executionSafety.sandbox;
+      const without = renderToStaticMarkup(createElement(ExecutionSafetyView, { t: MESSAGES[language], language, sandbox: on, approvals: [], leases: [] }));
+      expect(without).not.toContain(t.toggle);
+      const enabled = renderToStaticMarkup(createElement(ExecutionSafetyView, { t: MESSAGES[language], language, sandbox: on, approvals: [], leases: [], onToggleCommands }));
+      expect(enabled).toContain(`${t.toggle}: on`);
+      expect(enabled).toContain('aria-pressed="true"');
+      const disabled = renderToStaticMarkup(createElement(ExecutionSafetyView, { t: MESSAGES[language], language, sandbox: off, approvals: [], leases: [], onToggleCommands }));
+      expect(disabled).toContain(`${t.toggle}: off`);
+      expect(disabled).toContain('aria-pressed="false"');
+    }
+  });
+
   it('renders abbreviated digest, generation, and Revoke button ONLY for pending and granted approvals', () => {
     const allStates: ExactApprovalState[] = ['pending', 'granted', 'rejected', 'consumed', 'revoked', 'expired'];
     const approvals = allStates.map((state, index) => makeApproval(state, index));

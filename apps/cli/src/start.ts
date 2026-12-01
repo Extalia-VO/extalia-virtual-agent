@@ -105,6 +105,8 @@ export async function startBridge(options: StartOptions, deps: StartDeps): Promi
   }
 
   deps.createAgentHost({ kind: 'bridge', version: deps.version, dataDirectory: deps.dataDirectory, env: deps.env,
+    serviceLaunch: { executablePath: deps.relaunch.execPath, entryPath: deps.relaunch.binPath, port: options.port },
+    commandSandbox: 'probe',
     ...(deps.cliResumeArchiveReader ? { cliResumeArchiveReader: deps.cliResumeArchiveReader } : {}),
     ...(deps.daemonBinary ? { daemon: { binary: deps.daemonBinary } } : {}) }).then(
     ready => {

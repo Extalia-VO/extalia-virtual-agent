@@ -18,6 +18,7 @@ import { BridgeClientsCard } from './settings/BridgeClientsCard';
 import { ConnectionsSection } from './settings/ConnectionsSection';
 import { GatewaySettingsSection } from './settings/GatewaySettingsSection';
 import { OwnedSnapshotCard } from './settings/OwnedSnapshotCard';
+import { WorkspaceEngineCard } from './settings/WorkspaceEngineCard';
 import { WorkspacesSection } from './settings/WorkspacesSection';
 import { KnowledgeVaultSection } from './settings/KnowledgeVaultSection';
 import { OperatingProfilesSection } from '../operatingProfiles/OperatingProfilesSection';
@@ -44,6 +45,7 @@ type SettingsPageProps = {
   onSectionChange?: (section: SettingsSection) => void;
   onOpenObserve?: () => void;
   onOpenImport?: () => void;
+  onOpenGateway?: () => void;
   /** Normal-flow home for the shared learning notification above editable settings. */
   onLearningTarget?: (target: HTMLDivElement | null) => void;
 };
@@ -60,7 +62,7 @@ export function SettingsPage(props: SettingsPageProps) {
   return <SettingsPageContent key={revision} {...props} />;
 }
 
-function SettingsPageContent({ t, platform, preferences, onChange, hostState, onHostState, updateStatus, editGateFor, onEditGateHandled, onOpenSkills, section, onSectionChange, onOpenObserve, onOpenImport, onLearningTarget }: SettingsPageProps) {
+function SettingsPageContent({ t, platform, preferences, onChange, hostState, onHostState, updateStatus, editGateFor, onEditGateHandled, onOpenSkills, section, onSectionChange, onOpenObserve, onOpenImport, onOpenGateway, onLearningTarget }: SettingsPageProps) {
   const { agents, updater } = platform.capabilities;
   const observeOnly = hostState?.workflow === 'observe';
   const picker = hostState?.host.kind === 'desktop' ? platform.capabilities.filesystem : undefined;
@@ -243,6 +245,9 @@ function SettingsPageContent({ t, platform, preferences, onChange, hostState, on
             <WorkspacesSection t={t} agents={agents} picker={picker} state={hostState} onState={onHostState} editGateFor={editGateFor} onEditGateHandled={onEditGateHandled}
               profileCatalogRevision={profileCatalogRevision}
               {...(!observeOnly && onOpenSkills ? { onReviewSkills: (workspaceId: string) => onOpenSkills(workspaceId) } : {})} />
+            {agents.listWorkspaceEngines && agents.previewWorkspaceEngineSwitch && agents.commitWorkspaceEngineSwitch && (
+              <WorkspaceEngineCard t={t} agents={agents} />
+            )}
             {!observeOnly && onOpenSkills && <SkillsMovedPointer t={t} onOpen={() => onOpenSkills()} />}
           </>}
           {item === 'agent-apps' && agents && hostState && <>
@@ -250,7 +255,7 @@ function SettingsPageContent({ t, platform, preferences, onChange, hostState, on
             <AutoWatchLocations t={t} agents={agents} onState={onHostState} />
             <IgnoredFolders t={t} agents={agents} picker={picker} onState={onHostState} />
           </>}
-          {item === 'gateway' && agents && hostState && <GatewaySettingsSection t={t} agents={agents} state={hostState} />}
+          {item === 'gateway' && agents && hostState && <GatewaySettingsSection t={t} agents={agents} state={hostState} {...(onOpenGateway ? { onOpenGateway } : {})} />}
           {item === 'storage' && <>
             {agents && hostState && (
               <section className="card settings-section" aria-labelledby="settings-data-folder">

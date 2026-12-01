@@ -7,6 +7,8 @@ import { CopyButton } from '../ui/CopyButton';
 import { Icon, type IconName } from '../ui/Icon';
 import type { AttachmentPreviewLoader } from './attachments';
 import { Markdown } from './Markdown';
+import { stripAnsi } from './ansi';
+import { TerminalOutput } from './TerminalOutput';
 import { UserMessage } from './UserMessage';
 import { MessageAttachments } from './MessageAttachments';
 import { SkillLoadCard } from './SkillLoadCard';
@@ -47,7 +49,6 @@ function ToolRow({ t, item, previewAttachment, openStates, onSetOpenKeys }: {
   const rowKey = `row:${itemOpenKey(item)}`;
   const [expanded, setExpanded] = useState<boolean>(() => openStates?.get(rowKey) ?? false);
   const open = openStates?.get(rowKey) ?? expanded;
-  const commandText = item.command?.output.map(chunk => chunk.text).join('') ?? '';
   const hasOutput = Boolean(item.command || item.output?.trim());
   const outputId = `output-${item.id}`;
   const showTarget = item.target && !item.label.includes(item.target);
@@ -84,15 +85,28 @@ function ToolRow({ t, item, previewAttachment, openStates, onSetOpenKeys }: {
       </div>
       <MessageAttachments t={t} files={item.attachments ?? []} load={previewAttachment} label={t.tool.resultAttachments} className="tool-attachments" />
       {item.files.length > 0 && <FileList t={t} files={item.files} />}
-      {hasOutput && open && (
-        <pre className="tool-output" id={outputId} tabIndex={0}>
-          {item.command && <span className="command-prompt">$ {item.command.command}{'\n'}</span>}
-          {item.command
-            ? item.command.output.map((chunk, index) => <span key={index} className={chunk.stream === 'stderr' ? 'stderr' : undefined}>{chunk.text}</span>)
-            : item.output}
-          {item.command && !commandText && item.status === 'running' && '…'}
-        </pre>
-      )}
+      {hasOutput && open && (item.command
+        ? <TerminalOutput
+            id={outputId}
+            command={item.command.command}
+            chunks={item.command.output}
+            running={item.status === 'running'}
+            status={item.status}
+            {...(item.command.cwd ? { cwd: item.command.cwd } : {})}
+            {...(item.command.startedAt ? { startedAt: item.command.startedAt } : {})}
+            {...(item.command.completedAt ? { completedAt: item.command.completedAt } : {})}
+            {...(item.output ? { fallbackOutput: item.output } : {})}
+            {...(item.command.exitCode !== undefined ? { exitCode: item.command.exitCode } : {})}
+            {...(item.command.durationMs !== undefined ? { durationMs: item.command.durationMs } : {})}
+            labels={{
+              running: t.tool.status.running,
+              exit: t.tool.exit,
+              seconds: t.tool.seconds,
+              output: t.tool.terminalOutput,
+              ...t.tool.terminal,
+            }}
+          />
+        : <pre className="tool-output" id={outputId} tabIndex={0}>{stripAnsi(item.output ?? '')}</pre>)}
     </li>
   );
 }

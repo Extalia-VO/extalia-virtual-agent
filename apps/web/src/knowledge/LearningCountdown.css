@@ -96,3 +96,17 @@
 }
 
 .learning-countdown-kind { display: block; color: var(--muted); font-size: 11px; font-weight: 500; }
+
+/* Folded by default: one chip line that never covers messages or the 3D office. */
+.learning-countdown-fold > summary { list-style: none; cursor: pointer; }
+.learning-countdown-fold > summary::-webkit-details-marker { display: none; }
+.learning-countdown-fold > summary .badge { flex: 0 0 auto; }
+.learning-countdown-chevron { margin-inline-start: auto; flex: 0 0 auto; transition: transform .15s ease; }
+.learning-countdown-fold[open] > summary .learning-countdown-chevron { transform: rotate(90deg); }
+.learning-countdown-fold > summary + * { margin-top: 8px; }
+.learning-countdown:has(> .learning-countdown-fold:not([open])) { width: fit-content; max-width: min(300px, calc(100vw - 48px)); padding: 6px 10px; }
+.learning-countdown.is-embedded:has(> .learning-countdown-fold:not([open])) { width: auto; max-width: none; padding: 6px 10px; margin-bottom: 6px; }
+.learning-countdown:has(> .learning-countdown-fold:not([open])) .learning-countdown-heading { font-size: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .learning-countdown-chevron { transition: none; }
+}

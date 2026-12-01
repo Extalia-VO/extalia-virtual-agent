@@ -3,34 +3,35 @@
  * autonomous report ledger, outbox health aggregation, and schedule/learning fanout
  * (Universal Gateway v2 Tahap 3, WP-SCH-09..11, GW-WP-13/17).
  */
-import type {
-  AutonomousReportSource,
-  AutonomousReportTargetSelection,
-  ChatSystemReportsView,
-  ConnectorHealth,
-  ConnectorHealthDimension,
-  GatewayAudience,
-  GatewayBindingState,
-  GatewayConfirmLinkInput,
-  GatewayConnectorSaveInput,
-  GatewayConnectorState,
-  GatewayConnectorView,
-  GatewayDiagnosticsView,
-  GatewayIssueChallengeInput,
-  GatewayLinkChallengeView,
-  GatewayOverview,
-  GatewayPermissionBand,
-  GatewayRouteMode,
-  GatewayRouteSaveInput,
-  GatewayRouteView,
-  GatewayWhatsAppPosture,
-  HostWatchdogStatus,
-  LearningScheduleJob,
-  LearningScheduleResult,
-  ScheduleDeliveryState,
-  ScheduleRunV1,
-  WorkspaceReportProjectionSummary,
-  WorkspaceReportsInboxView,
+import {
+  GATEWAY_UNASSIGNED_WORKSPACE_ID,
+  type AutonomousReportSource,
+  type AutonomousReportTargetSelection,
+  type ChatSystemReportsView,
+  type ConnectorHealth,
+  type ConnectorHealthDimension,
+  type GatewayAudience,
+  type GatewayBindingState,
+  type GatewayConfirmLinkInput,
+  type GatewayConnectorSaveInput,
+  type GatewayConnectorState,
+  type GatewayConnectorView,
+  type GatewayDiagnosticsView,
+  type GatewayIssueChallengeInput,
+  type GatewayLinkChallengeView,
+  type GatewayOverview,
+  type GatewayPermissionBand,
+  type GatewayRouteMode,
+  type GatewayRouteSaveInput,
+  type GatewayRouteView,
+  type GatewayWhatsAppPosture,
+  type HostWatchdogStatus,
+  type LearningScheduleJob,
+  type LearningScheduleResult,
+  type ScheduleDeliveryState,
+  type ScheduleRunV1,
+  type WorkspaceReportProjectionSummary,
+  type WorkspaceReportsInboxView,
 } from '@extalia/platform';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -351,6 +352,8 @@ export class GatewayHostBridge {
       policyVersion: connector.policyVersion,
       capabilityRevision: connector.capabilityRevision,
       ...(connector.capabilities ? { capabilities: connector.capabilities } : {}),
+      autoConnectChannels: connector.autoConnectChannels,
+      ...(connector.autoConnectWorkspaceId ? { autoConnectWorkspaceId: connector.autoConnectWorkspaceId } : {}),
       createdAt: connector.createdAt,
       updatedAt: connector.updatedAt,
       health: this.buildConnectorHealth(connector, nowIso),
@@ -472,6 +475,19 @@ export class GatewayHostBridge {
 
     const id = input.id !== undefined ? requireBoundedText(input.id, 'connector id') : `conn_${randomUUID()}`;
     const existing = this.store.getConnector(id);
+    if (existing && existing.provider !== provider) {
+      throw userError('Cannot change the provider of an existing gateway connector.');
+    }
+    if (existing && existing.status === 'revoked' && status !== 'revoked') {
+      throw userError('Revoked gateway connectors cannot be re-enabled; create a new connector with a fresh secretRef.');
+    }
+    // `undefined` keeps the saved destination, `null` clears it, and a workspace id must be a registered one.
+    let autoConnectWorkspaceId = existing?.autoConnectWorkspaceId;
+    if (input.autoConnectWorkspaceId === null) autoConnectWorkspaceId = undefined;
+    else if (input.autoConnectWorkspaceId !== undefined) {
+      autoConnectWorkspaceId = requireBoundedText(input.autoConnectWorkspaceId, 'autoConnectWorkspaceId');
+      this.options.validateWorkspace(autoConnectWorkspaceId);
+    }
     const saved = this.store.upsertConnector({
       id,
       provider,
@@ -481,6 +497,8 @@ export class GatewayHostBridge {
       policyVersion: existing ? existing.policyVersion + 1 : 1,
       capabilityRevision: existing?.capabilityRevision ?? 1,
       capabilities: existing?.capabilities,
+      autoConnectChannels: input.autoConnectChannels ?? existing?.autoConnectChannels ?? false,
+      ...(autoConnectWorkspaceId ? { autoConnectWorkspaceId } : {}),
       now: nowIso,
     });
 
@@ -508,6 +526,9 @@ export class GatewayHostBridge {
     const existing = this.store.getConnector(id);
     if (!existing) {
       throw userError('Gateway connector not found.');
+    }
+    if (existing.status === 'revoked' && status !== 'revoked') {
+      throw userError('Revoked gateway connectors cannot be re-enabled; create a new connector with a fresh secretRef.');
     }
     this.store.setConnectorStatus(id, status, nowIso);
     this.store.recordAudit({
@@ -669,7 +690,9 @@ export class GatewayHostBridge {
     const providerAccountId = requireBoundedText(input?.providerAccountId, 'providerAccountId');
     const channelId = requireBoundedText(input?.channelId, 'channelId');
     const workspaceId = requireBoundedText(input?.workspaceId, 'workspaceId');
-    this.options.validateWorkspace(workspaceId);
+    if (workspaceId !== GATEWAY_UNASSIGNED_WORKSPACE_ID) {
+      this.options.validateWorkspace(workspaceId);
+    }
 
     if (input.mode !== undefined && !ROUTE_MODES.has(input.mode)) {
       throw userError(`Invalid route mode "${String(input.mode)}".`);
@@ -926,6 +949,62 @@ export class GatewayHostBridge {
       candidates,
       targets,
       now: nowIso,
+    });
+  }
+
+  /** Updates active/paused gateway bindings & unassigned routes when a session moves into a workspace. */
+  syncMovedSessionWorkspace(
+    sessionId: string,
+    destinationWorkspaceId: string,
+    nowIso = this.now(),
+  ): number {
+    return this.store.transaction(() => {
+      const bindings = this.store.database.prepare(
+        `SELECT id, route_id, workspace_id
+         FROM gateway_bindings
+         WHERE session_id = ? AND state IN ('active', 'paused')`,
+      ).all(sessionId) as Array<{ id: string; route_id: string; workspace_id: string }>;
+      if (bindings.length === 0) return 0;
+
+      const updateBinding = this.store.database.prepare(
+        `UPDATE gateway_bindings
+         SET workspace_id = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      const getRouteWorkspace = this.store.database.prepare(
+        'SELECT workspace_id FROM gateway_routes WHERE id = ?',
+      );
+      const updateRouteWorkspace = this.store.database.prepare(
+        `UPDATE gateway_routes
+         SET workspace_id = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+
+      const seenRoutes = new Set<string>();
+      for (const binding of bindings) {
+        updateBinding.run(destinationWorkspaceId, nowIso, binding.id);
+        if (!seenRoutes.has(binding.route_id)) {
+          seenRoutes.add(binding.route_id);
+          const routeRow = getRouteWorkspace.get(binding.route_id) as { workspace_id?: string } | undefined;
+          if (
+            routeRow?.workspace_id === GATEWAY_UNASSIGNED_WORKSPACE_ID
+            || routeRow?.workspace_id === binding.workspace_id
+          ) {
+            updateRouteWorkspace.run(destinationWorkspaceId, nowIso, binding.route_id);
+          }
+        }
+      }
+
+      this.store.recordAudit({
+        actor: this.defaultPrincipalId(),
+        action: 'gateway.binding.session_moved',
+        resource: `session:${sessionId}`,
+        outcome: 'allowed',
+        metadata: { destinationWorkspaceId, syncedBindings: bindings.length },
+        at: nowIso,
+      });
+
+      return bindings.length;
     });
   }
 }
