@@ -57,12 +57,14 @@ jobs:
           path: ${{ runner.temp }}/extalia-artifact-fixture.tar.gz
           if-no-files-found: error
           retention-days: 1
+      - name: Wait for artifact finalization
+        if: runner.os == 'Linux'
+        run: sleep 3
       - uses: actions/download-artifact@v8
         if: runner.os == 'Linux'
         with:
-          artifact-ids: ${{ steps.upload-fixture.outputs.artifact-id }}
+          name: artifact-transfer-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/extalia-artifact-download
-          merge-multiple: true
       - name: Verify downloaded artifact content and execute mode
         if: runner.os == 'Linux'
         run: |
