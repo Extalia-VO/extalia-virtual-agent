@@ -174,7 +174,7 @@ describe('per-command network', () => {
       status: { supported: true, kind: 'linux-bwrap', platform: 'linux', networkAccess: 'denied', networkOnRequest: true, verifiedAt: '2026-01-01T00:00:00.000Z' },
       async spawn(_command, options) {
         spawnedNetworks.push(options.network === true);
-        const child = spawn('/bin/echo', ['ok'], { stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcess;
+        const child = spawn(process.execPath, ['-e', 'process.stdout.write("ok\\n")'], { stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcess;
         return { child, async cleanup() { /* nothing owned */ } };
       },
     };

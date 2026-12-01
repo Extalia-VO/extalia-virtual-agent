@@ -55,6 +55,10 @@ describe('Host Gateway Reviewed OS Auto-Start Service RPCs', () => {
         return active
           ? { code: 0, stdout: 'active\n', stderr: '' }
           : { code: 3, stdout: 'inactive\n', stderr: '' };
+      } else if (args.includes('/Query')) {
+        return active
+          ? { code: 0, stdout: 'TaskName: \\ExtaliaBridge\nStatus: Running\n', stderr: '' }
+          : { code: 0, stdout: 'TaskName: \\ExtaliaBridge\nStatus: Ready\n', stderr: '' };
       }
       return { code: 0, stdout: '', stderr: '' };
     };
@@ -94,7 +98,8 @@ describe('Host Gateway Reviewed OS Auto-Start Service RPCs', () => {
     expect(installPreview.diff).toContain('gateway');
     expect(installPreview.commands).toEqual([]);
     expect(installPreview.warnings.some(w => w.includes('single-owner lock'))).toBe(true);
-    expect(installPreview.targetPath.startsWith(homeDir)).toBe(true);
+    const expectedBase = process.platform === 'win32' ? extaliaHome : homeDir;
+    expect(installPreview.targetPath.startsWith(expectedBase)).toBe(true);
     expect(await exists(installPreview.targetPath)).toBe(false);
     expect(calls).toHaveLength(0);
 
@@ -112,7 +117,7 @@ describe('Host Gateway Reviewed OS Auto-Start Service RPCs', () => {
     expect(afterInstall.installed).toBe(true);
     expect(afterInstall.serviceMode).toBe('gateway-only');
     expect(afterInstall.osServiceState).toBe('stopped');
-    expect(calls.some(c => c.args.includes('bootstrap') || c.args.includes('enable'))).toBe(false);
+    expect(calls.some(c => c.args.includes('bootstrap') || c.args.includes('enable') || c.args.includes('/Create'))).toBe(false);
     expect(await exists(installPreview.targetPath)).toBe(true);
     const writtenContent = await readFile(installPreview.targetPath, 'utf8');
     expect(writtenContent).toContain('gateway');
@@ -160,6 +165,7 @@ describe('Host Gateway Reviewed OS Auto-Start Service RPCs', () => {
           if (args.includes('bootstrap') || args.includes('enable') || args.includes('/Create')) active = true;
           if (args.includes('print')) return active ? { code: 0, stdout: 'state = running', stderr: '' } : { code: 1, stdout: '', stderr: '' };
           if (args.includes('is-active')) return active ? { code: 0, stdout: 'active\n', stderr: '' } : { code: 3, stdout: 'inactive\n', stderr: '' };
+          if (args.includes('/Query')) return active ? { code: 0, stdout: 'Status: Running\n', stderr: '' } : { code: 0, stdout: 'Status: Ready\n', stderr: '' };
           return { code: 0, stdout: '', stderr: '' };
         },
       },
