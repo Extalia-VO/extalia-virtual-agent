@@ -4648,7 +4648,7 @@
     {
       "path": "apps/web/src/office/OfficePromptDock.tsx",
       "category": "ui",
-      "runtimeSignature": "9440fa6ac99a34fd69897fcecbccee94683f7656c54c2d4c6cfe9a3272cf4176"
+      "runtimeSignature": "be628840d164f825d7a8f4cf6b5d30642e2591e379b8e66953439cb47224e333"
     },
     {
       "path": "apps/web/src/office/OfficeTopbarControls.tsx",
@@ -6383,7 +6383,7 @@
     {
       "path": "apps/web/src/pages/OfficePage.tsx",
       "category": "ui",
-      "runtimeSignature": "9facea78e511c535471b264a225cbd1ee496d81362d66857b2dcbe57baa9e7c2"
+      "runtimeSignature": "de67ae35fb60dc2f4d241f4c69bdd8f0513e70a548efd06d1cc7e4bcd7fdb289"
     },
     {
       "path": "apps/web/src/pages/PageLoadBoundary.tsx",

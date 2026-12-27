@@ -110,6 +110,15 @@ and [delegation configuration source](https://github.com/NousResearch/hermes-age
 
 ## Roster, queue and Office presence
 
+In **3D Office**, choose **Show offline characters (N)** in the agent panel.
+This also works when the panel is collapsed. Hiding the list keeps the team
+intact. Opening it shows the roster without starting a model request.
+
+On a host with workspace teams, choose **Team** in the panel, check the
+workspace or session in the dialog, then choose **Add member** and **Save team**.
+Send a message from the Office or open Chat to start work. The lead assigns
+tasks to members as needed. For an observed session, resume work in its source app.
+
 A 32-member roster makes roles available; the lead only invokes the members it
 needs. A member that has never been invoked stays offline and is not drawn in
 the Office. If the lead submits 32 eligible Native jobs together, eight can run

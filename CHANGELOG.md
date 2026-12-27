@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.372] - 2026-12-27
+
+- Make offline characters easier to find in the Office ([discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166)). Reopen the list from a collapsed panel, open the team editor directly on supported hosts, and start a conversation from the board. Keep 2D controls reachable on narrow screens.
+
 ## [0.4.371] - 2026-11-28
 
 - Fix **Atomic Schedule Execution Commits & Windows CI Write Amplification (`ScheduleStore`, `GeneralScheduleManager`)**: add re-entrant `ScheduleStore.runAtomic()` and single-row `upsertScheduleState()` in [scheduleStore.ts](packages/host/src/scheduleStore.ts), combine `executeSchedule()` admission and settlement catalog updates with run-ledger transitions inside single `PRAGMA synchronous = FULL` transactions in [schedules.ts](packages/host/src/schedules.ts), add rollback atomicity test coverage in [scheduleLedger.test.ts](packages/host/test/scheduleLedger.test.ts), and adjust Windows soak timeout headroom in [scheduleSoakAndFaultMatrix.test.ts](packages/host/test/scheduleSoakAndFaultMatrix.test.ts).

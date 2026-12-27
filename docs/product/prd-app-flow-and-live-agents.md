@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- [x] 2026-12-27 · v0.4.372 · [Discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166) — OfficePage and OfficePromptDock expose offline recovery, Chat and supported team editing. The 2D fallback separates narrow-screen controls. Verified keyboard recovery, a synthetic Team dialog and no-WebGL navigation in Chromium at phone and desktop widths. Full FR-013 and accessibility certification remain open under #47 and #57.
+
 ### Universal Gateway v2 M4 & M5 foundation (2026-11-27, v0.4.362)
 
 - **Implemented and verified locally** (synthetic fixtures and loopback HTTP tests; live Meta WABA, Discord, and Telegram platform acceptance remain separate):
