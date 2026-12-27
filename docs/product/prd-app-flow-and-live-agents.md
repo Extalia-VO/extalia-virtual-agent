@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Design drafted (2026-12-28) · #182 and #183 · [Smart Knowledge and addressed Mission replies](prd-smart-knowledge-and-agent-coordination.md). Next steps are synthetic replay and authorization tests. Existing scheduling and delivery remain unchanged.
+
 ### Universal Gateway v2 M4 & M5 foundation (2026-11-27, v0.4.362)
 
 - **Implemented and verified locally** (synthetic fixtures and loopback HTTP tests; live Meta WABA, Discord, and Telegram platform acceptance remain separate):
