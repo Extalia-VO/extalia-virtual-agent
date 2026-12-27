@@ -17,6 +17,23 @@ resulting revision. The reader can answer a schema question. Only the user can
 expand write access. The final response links the revision, test evidence,
 unresolved concerns and an optional Knowledge proposal.
 
+## Prompt pinning pilot (#174)
+
+In Observe, choose a watched conversation in a linked workspace and use
+**Pin prompt here**. Inside that workspace the main composer and its prompt
+queue stay with the named conversation while you inspect another transcript.
+Input requests and inspector controls still belong to the inspected session.
+Use **Open pinned session** to read the reply. **Unpin** restores the selected
+conversation’s composer and its own draft.
+
+The client remembers the pin in memory for the current host, profile and
+workspace. Reloading or opening a separate tab starts without that preference.
+A paused, missing or changed owner blocks the pinned composer until the same
+identity is available again or the user unpins it. Host queue checks still
+determine whether a message can be sent. The pin confers no additional access.
+Durable cross-tab supervisor ownership, handoff and autonomous dispatch remain
+separate work under #172.
+
 ## Ownership and admission
 
 Follow [Observe v1](prd-observed-agent-control.md) and

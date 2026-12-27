@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- #174 · 2026-12-27 · [Observe composer pinning](prd-observe-supervisor.md#prompt-pinning-pilot-174) implemented in ObserverPage and observePromptPin. Desktop EN and mobile ID mock-host probes verified draft, attachment and destination isolation. The pin is local to the current client. Durable supervisor authority and cross-runtime dispatch remain open under #172.
+
 ### Observe supervisor and worker ownership (#171)
 
 - Implemented on the feature branch. [Supervisor roadmap](prd-observe-supervisor.md) (#172) tracks later stages. Team decoding, generated plans, team edits and direct delegation reject unsupported execution targets before Native work. Legacy teams remain compatible.

@@ -592,6 +592,14 @@ const en = {
     subagentNotReported: 'The source has not reported this subagent’s messages or activity yet.',
     activityUnavailable: 'Live activity could not be refreshed. The visible history may be incomplete.',
     readOnly: 'This source has no available message channel. Open Conversation tools to inspect its capabilities.',
+    promptPinLabel: 'Prompt destination',
+    pinPrompt: 'Pin prompt here',
+    unpinPrompt: 'Unpin',
+    jumpToPinned: 'Open pinned session',
+    pinnedTo: (title: string, source: string, workspace: string) => `Prompts go to ${title} (${source} · ${workspace})`,
+    pinnedDifferentHint: 'Transcript and inspector show the selected session.',
+    pinUnavailable: (source: string, workspace: string) => `Pinned prompt target is unavailable (${source} · ${workspace}). Resume or recover it, or unpin to send elsewhere.`,
+    inspectedApprovals: (title: string) => `Input requests for the selected session: ${title}`,
   },
   /* v0.0.37 observe-ui: where observed agents come from, their model, and folders the Office ignores. */
   // v0.0.48: how much of the lead's context window is in use.
@@ -4216,6 +4224,14 @@ const id: Messages = {
     subagentNotReported: 'Sumber belum melaporkan pesan atau aktivitas subagent ini.',
     activityUnavailable: 'Aktivitas langsung belum dapat diperbarui. Riwayat yang terlihat mungkin belum lengkap.',
     readOnly: 'Sumber ini belum memiliki saluran pesan. Buka Alat percakapan untuk memeriksa kemampuannya.',
+    promptPinLabel: 'Tujuan prompt',
+    pinPrompt: 'Sematkan prompt di sini',
+    unpinPrompt: 'Lepas sematan',
+    jumpToPinned: 'Buka sesi tersemat',
+    pinnedTo: (title: string, source: string, workspace: string) => `Prompt dikirim ke ${title} (${source} · ${workspace})`,
+    pinnedDifferentHint: 'Transkrip dan panel menampilkan sesi yang dipilih.',
+    pinUnavailable: (source: string, workspace: string) => `Tujuan prompt yang disematkan tidak tersedia (${source} · ${workspace}). Lanjutkan atau pulihkan, atau lepas sematan untuk mengirim ke sesi lain.`,
+    inspectedApprovals: (title: string) => `Permintaan input untuk sesi yang dipilih: ${title}`,
   },
   // v0.0.48: how much of the lead's context window is in use.
   context: {
