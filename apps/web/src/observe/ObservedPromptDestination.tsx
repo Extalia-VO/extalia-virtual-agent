@@ -54,7 +54,7 @@ export function ObservedPromptDestination({
   const { promptPins, promptPin, activePin, promptTarget, pinnedDifferent } = useObservedPromptPin(agents, state, session);
   const input = useObservedInputs()?.view.entries[session.id];
   const hasInput = !!input && input.phase !== 'loading' && (input.phase !== 'ready' || input.requests.length > 0);
-  if (session.control !== 'observed') return null;
+  if (session.control !== 'observed' || !state.profile?.id?.trim()) return null;
 
   const pinnedWorkspaceId = activePin?.workspaceId ?? promptTarget?.workspaceId;
   const pinnedWorkspaceName = state.workspaces.find(workspace => workspace.id === pinnedWorkspaceId)?.name || pinnedWorkspaceId || t.observer.unlinkedWorkspace;

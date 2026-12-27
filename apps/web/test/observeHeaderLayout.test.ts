@@ -11,6 +11,8 @@ const state = { workflow: 'observe', sessions: [observed], workspaces: [{ id: 'w
 
 it.each(['en', 'id'] as const)('keeps navigation in one page toolbar and puts source status beside the title metadata (%s)', language => {
   const html = renderToStaticMarkup(createElement(ObserverPage, { t: MESSAGES[language], language, state, agents: {} as AgentHostApi, onState: vi.fn(), onContinued: vi.fn(), onOpenSettings: vi.fn() }));
+  // This partial snapshot has no active profile to own a draft.
+  expect(html).not.toContain('class="observed-codex-prompt');
   const toolbar = html.slice(html.indexOf('<header class="observe-page-header"'), html.indexOf('</header>'));
   expect(toolbar).toContain('class="observe-page-heading"');
   expect(toolbar).toContain('class="observe-tabs"');
