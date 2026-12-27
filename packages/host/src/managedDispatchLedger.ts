@@ -1,4 +1,6 @@
 /** Durable node:sqlite ledger for managed worker dispatch intents (no raw prompt content). */
+import { createHash } from 'node:crypto';
+import { parseMissionMessage, type MissionMessage } from './missionMessage.js';
 import { parseManagedDispatchIntent, type ManagedDispatchIntent } from '@extalia/protocol';
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
@@ -42,8 +44,40 @@ const SCHEMA: readonly string[] = [
     BEGIN SELECT RAISE(ABORT, 'Managed dispatch records cannot be deleted.'); END`,
 ];
 
+// v1 receipts have no route binding and can never establish a parent question.
+const MESSAGE_SCHEMA = [
+  `CREATE TABLE managed_message_bindings (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES managed_dispatches(idempotency_key),
+    envelope_digest TEXT NOT NULL CHECK (length(envelope_digest) = 64),
+    answer_to TEXT REFERENCES managed_message_bindings(message_id)
+  ) STRICT`,
+  'CREATE INDEX managed_message_answers ON managed_message_bindings(answer_to) WHERE answer_to IS NOT NULL',
+  `CREATE TRIGGER managed_message_no_update BEFORE UPDATE ON managed_message_bindings
+    BEGIN SELECT RAISE(ABORT, 'Managed message bindings are immutable.'); END`,
+  `CREATE TRIGGER managed_message_no_delete BEFORE DELETE ON managed_message_bindings
+    BEGIN SELECT RAISE(ABORT, 'Managed message bindings cannot be deleted.'); END`,
+];
+
+function binding(intent: ManagedDispatchIntent, message: MissionMessage) {
+  const parsed = parseMissionMessage(message);
+  if (!parsed.ok || parsed.value.messageId !== intent.idempotencyKey || parsed.value.recipientSessionId !== intent.sessionId) {
+    throw new Error('Invalid managed message binding.');
+  }
+  // The parser reconstructs a canonical, closed record without retaining prompt content.
+  return {
+    digest: createHash('sha256').update(JSON.stringify(parsed.value)).digest('hex'),
+    answerTo: parsed.value.kind === 'answer' ? parsed.value.parentMessageId! : null,
+  };
+}
+
 const normalizeSql = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
-const EXPECTED_SCHEMA = new Set(SCHEMA.map(normalizeSql));
+function verifySchema(db: DatabaseSync, version: number): void {
+  const expected = new Set((version === 1 ? SCHEMA : [...SCHEMA, ...MESSAGE_SCHEMA]).map(normalizeSql));
+  const objects = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
+  if (objects.length !== expected.size || objects.some(row => typeof row.sql !== 'string' || !expected.has(normalizeSql(row.sql)))) {
+    throw new Error('Corrupted managed dispatch schema.');
+  }
+}
 const sameIntent = (a: ManagedDispatchIntent, b: ManagedDispatchIntent): boolean => JSON.stringify(a) === JSON.stringify(b);
 function parseIntent(raw: unknown): ManagedDispatchIntent {
   const parsed = parseManagedDispatchIntent(raw);
@@ -129,11 +163,21 @@ export class ManagedDispatchLedger {
     } catch (error) { try { db?.close(); } catch { /* Preserve failure. */ } throw error; }
   }
   close(): void { if (!this.closed) { this.closed = true; this.db.close(); } }
-  reserve(raw: ManagedDispatchIntent): ManagedDispatchReservation {
+  reserve(raw: ManagedDispatchIntent, message?: MissionMessage): ManagedDispatchReservation {
     const intent = parseIntent(raw);
+    const route = message === undefined ? undefined : binding(intent, message);
     return this.transaction(() => {
       const existing = this.readExact(intent);
-      if (existing !== undefined) return existing;
+      if (existing !== undefined) {
+        this.assertBinding(intent, route);
+        return existing;
+      }
+      if (route?.answerTo) {
+        const prior = this.db.prepare(`SELECT 1 FROM managed_message_bindings b
+          JOIN managed_dispatches d ON d.idempotency_key = b.message_id
+          WHERE b.answer_to = ? AND d.state != 'rejected' LIMIT 1`).get(route.answerTo);
+        if (prior) throw new Error('Question already has an accepted or unresolved answer.');
+      }
       if (this.db.prepare('SELECT 1 AS found FROM managed_dispatches WHERE turn_id = ? OR attempt_id = ? OR grant_id = ? LIMIT 1')
         .get(intent.turnId, intent.attemptId, intent.grantId)) throw new Error('Managed dispatch turnId, attemptId, or grantId reuse.');
       const scope = this.db.prepare(
@@ -154,6 +198,8 @@ export class ManagedDispatchLedger {
         intent.missionId, intent.taskId, intent.attemptId, intent.runtimeInstanceId, intent.sessionId,
         intent.turnId, intent.grantId, intent.leaseGeneration, intent.workerId, intent.payloadDigest,
       );
+      if (route) this.db.prepare('INSERT INTO managed_message_bindings(message_id, envelope_digest, answer_to) VALUES (?, ?, ?)')
+        .run(intent.idempotencyKey, route.digest, route.answerTo);
       return 'reserved';
     });
   }
@@ -174,6 +220,19 @@ export class ManagedDispatchLedger {
     const intent = parseIntent(raw);
     this.assertOpen();
     return this.readExact(intent);
+  }
+  lookupMessage(raw: ManagedDispatchIntent, message: MissionMessage): ManagedDispatchReceipt | undefined {
+    const intent = parseIntent(raw);
+    const receipt = this.lookup(intent);
+    if (receipt !== undefined) this.assertBinding(intent, binding(intent, message));
+    return receipt;
+  }
+  private assertBinding(intent: ManagedDispatchIntent, route?: ReturnType<typeof binding>): void {
+    const row = this.db.prepare('SELECT envelope_digest, answer_to FROM managed_message_bindings WHERE message_id = ?')
+      .get(intent.idempotencyKey);
+    if (route ? row?.envelope_digest !== route.digest || row?.answer_to !== route.answerTo : row !== undefined) {
+      throw new Error('Managed message binding conflict.');
+    }
   }
   private assertOpen(): void {
     if (this.closed) throw new Error('Managed dispatch ledger is closed.');
@@ -198,17 +257,22 @@ export class ManagedDispatchLedger {
   private initialize(created: boolean): void {
     this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     const initialVersion = this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if (initialVersion !== 1 && !(created && initialVersion === 0)) throw new Error('Unsupported managed dispatch schema version.');
-    if (initialVersion === 0) {
+    if (initialVersion !== 2 && initialVersion !== 1 && !(created && initialVersion === 0)) throw new Error('Unsupported managed dispatch schema version.');
+    if (initialVersion !== 2) {
       this.transaction(() => {
         const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-        const objects = this.db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
-        if (version === 0 && objects.length === 0) { for (const sql of SCHEMA) this.db.exec(sql); this.db.exec('PRAGMA user_version = 1'); }
-        else if (version !== 1) throw new Error('Unsupported managed dispatch schema version.');
+        if (version === 2) return; // Another opener completed the migration.
+        if (version === 0 && created && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").get()) {
+          for (const sql of SCHEMA) this.db.exec(sql);
+        } else if (version === 1) {
+          verifySchema(this.db, 1);
+        } else throw new Error('Unsupported managed dispatch schema version.');
+        for (const sql of MESSAGE_SCHEMA) this.db.exec(sql);
+        verifySchema(this.db, 2);
+        this.db.exec('PRAGMA user_version = 2');
       });
     }
-    const objects = this.db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
-    if (objects.length !== SCHEMA.length || objects.some(row => typeof row.sql !== 'string' || !EXPECTED_SCHEMA.has(normalizeSql(row.sql)))) throw new Error('Corrupted managed dispatch schema.');
+    verifySchema(this.db, 2);
     const integrity = this.db.prepare('PRAGMA integrity_check').all();
     if (integrity.length !== 1 || Object.values(integrity[0]!)[0] !== 'ok' || this.db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Corrupted managed dispatch database.');
     // In descending order only the first row of each scope can be unresolved.

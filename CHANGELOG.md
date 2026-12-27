@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.376] - 2026-12-27
+
+- Add host authorization checks for addressed Mission messages (#188). Only a managed worker with a matching grant can receive a message. Reading a shared discussion does not start another worker.
+
 ## [0.4.375] - 2026-12-27
 
 - Keep the Observe prompt recipient and unsent attachments when inspecting observed conversations in Office and Chat. Keep approvals with the inspected session and block sending if the pinned recipient is unavailable (#181).
