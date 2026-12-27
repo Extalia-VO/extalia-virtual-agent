@@ -1441,9 +1441,9 @@
     {
       "path": "packages/host/src/index.ts",
       "category": "legacy-backend",
-      "sha256": "1bba9dbe573d78a6ef0452de104b8c6008eba61625cf64be58ce4468fca06301",
-      "loc": 67,
-      "bytes": 4605,
+      "sha256": "2a28dee4dfdd164fca9f943f5f8e07268adb03f0021dcc02d7f622e4df0225d1",
+      "loc": 69,
+      "bytes": 4687,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -1564,6 +1564,28 @@
       "sha256": "ad2490d531e591f9b132ff9a9c6c07eb89bf800bf7173aa31ae0b34a310c1121",
       "loc": 95,
       "bytes": 3978,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/managedDispatch.ts",
+      "category": "legacy-backend",
+      "sha256": "94f6f6920c4583e42cf0bdc5b9e19223c2d2e09a8ab3a65578868995bf8c6bb4",
+      "loc": 111,
+      "bytes": 5651,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/managedDispatchLedger.ts",
+      "category": "legacy-backend",
+      "sha256": "439874b24952c8c96969fd3a5130a5ff7192a18db4fb5705e973810b493f2f63",
+      "loc": 228,
+      "bytes": 14302,
       "effectKinds": [
         "node-builtin"
       ],
@@ -3191,9 +3213,9 @@
     {
       "path": "packages/protocol/src/index.ts",
       "category": "shared-backend-review",
-      "sha256": "45c0f336cbc71b3cccf70fd9e4f90ce928818c0137f09d3b377ff4b19c5e431d",
-      "loc": 62,
-      "bytes": 3180,
+      "sha256": "10350d8cd6c962c5c75596804f0ca328d9b610637733ff57d51fa7652f3aac32",
+      "loc": 63,
+      "bytes": 3218,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3203,6 +3225,15 @@
       "sha256": "58ebfa55c2c052930d48a20f820001eab3001de54705da8fe8f961a20a51b6a7",
       "loc": 22,
       "bytes": 1445,
+      "effectKinds": [],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/protocol/src/managedDispatch.ts",
+      "category": "shared-backend-review",
+      "sha256": "371caa5e139ac4d0410e5a23004ed780aacc2694c0d40461c9749eadc8af60b1",
+      "loc": 86,
+      "bytes": 3305,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3236,9 +3267,9 @@
     {
       "path": "packages/protocol/src/protocolSchemas.ts",
       "category": "shared-backend-review",
-      "sha256": "66b3aa0112c264b2434c9e08d4aa876a82b4133f7156a2517356797d9fd0faa9",
-      "loc": 75,
-      "bytes": 6831,
+      "sha256": "f6e4b03030671c25e196272ff0c2e31a17c18b8e371c9b522653361160452612",
+      "loc": 77,
+      "bytes": 7256,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },

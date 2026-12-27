@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:extalia:protocol:managed-dispatch-intent:v1",
+  "title": "Managed dispatch intent v1 (no authority)",
+  "description": "Generated from @extalia/protocol by tooling/generate-schemas.mjs; do not edit. The TypeScript validators remain the reference. Validator-only checks: own enumerable data properties only (no symbols, accessors, non-enumerable or inherited fields); parsing grants no dispatch authority, lease ownership or runtime permission.",
+  "$ref": "#/$defs/ManagedDispatchIntent",
+  "$defs": {
+    "ManagedDispatchIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "operation",
+        "profileId",
+        "workspaceId",
+        "missionId",
+        "taskId",
+        "attemptId",
+        "runtimeInstanceId",
+        "sessionId",
+        "turnId",
+        "grantId",
+        "idempotencyKey",
+        "leaseGeneration",
+        "workerId",
+        "payloadDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "operation": {
+          "const": "sendPrompt"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "missionId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "attemptId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runtimeInstanceId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "grantId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "idempotencyKey": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "workerId": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "claude-code",
+            "opencode",
+            "kiro",
+            "google"
+          ]
+        },
+        "payloadDigest": {
+          "$ref": "#/$defs/Sha256Digest"
+        }
+      }
+    },
+    "Sha256Digest": {
+      "type": "string",
+      "description": "Lowercase hexadecimal SHA-256 digest.",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "Uuid": {
+      "type": "string",
+      "description": "Lowercase RFC 9562 UUID, versions 1-8.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

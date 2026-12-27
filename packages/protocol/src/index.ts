@@ -24,6 +24,7 @@ export * from './controlDelegation.js';
 export * from './controlTask.js';
 export * from './controlIdentity.js';
 export * from './controlValidate.js';
+export * from './managedDispatch.js';
 
 export function classifyTool(name: string): { kind: ActivityKind; label: string } {
   const lower = name.toLowerCase();
