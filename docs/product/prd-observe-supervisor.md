@@ -51,6 +51,27 @@ Do not enable new targets until every path that reads, edits, exports or restore
 a team preserves the binding. Older clients may discard unknown fields. Negotiate
 support before sharing a non-Native roster with any client.
 
+## Managed send boundary (#177)
+
+The [dispatch intent](../../packages/protocol/schemas/managed-dispatch-intent.schema.json)
+identifies one prompt, attempt and target using canonical IDs. Use an explicit
+identity mapping for existing host or vendor IDs. A valid intent alone has no
+authority. The host must supply a managed worker binding, a current grant for
+the exact intent, the matching policy and configuration, a ready transport and
+an active worker lease for the same mission, task and session.
+
+The host checks the payload digest and records an unknown receipt before
+calling the driver. It checks authority again after that commit. If permission
+was revoked, the driver receives nothing. If the driver loses its response,
+the lease expires or the binding changes while sending, the receipt remains
+unknown. Reopening the ledger must never resend it. A positive acknowledgment
+only confirms handoff. Task completion still needs independent evidence.
+
+This is a host API for managed adapters. No Bridge endpoint, renderer action
+or observed conversation is authorized to mint grants. Keep external team
+targets disabled pending Mission integration, provider-specific reconciliation
+and conformance testing. In particular, the composer pin cannot confer a lease.
+
 ## Delivery and acceptance
 
 Each row is independently reviewable. Only the first row is in scope for #171.

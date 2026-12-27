@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.374] - 2026-12-27
+
+- Add a managed worker send contract and host dispatch ledger. Verify the exact grant and active lease before handoff, and prevent automatic retries after an uncertain result (#177). Live provider dispatch remains disabled.
+
 ## [0.4.373] - 2026-12-27
 
 - Pin the Observe prompt recipient in a linked workspace while browsing other sessions. Keep input requests with the inspected session and block sending if the pinned identity becomes unavailable (#174).
