@@ -10,7 +10,7 @@
 .office-follow-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office-follow-status .icon-button { flex: none; width: 28px; height: 28px; border-radius: 7px; }
 .office-render-recovery {
-  position: absolute; inset: 0; z-index: 27; display: grid; place-items: center;
+  position: absolute; inset: 0; z-index: 31; display: grid; place-items: center;
   padding: 16px; border-radius: inherit; color: var(--text);
   pointer-events: none;
 }
@@ -22,4 +22,4 @@
   pointer-events: auto;
 }
 .office-render-recovery-card p, .office-scene-error-card p { margin: 10px 0; line-height: 1.5; overflow-wrap: anywhere; }
-.office-scene-error-card .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.office-render-recovery-card .actions, .office-scene-error-card .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

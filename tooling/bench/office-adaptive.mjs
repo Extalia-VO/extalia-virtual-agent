@@ -16,7 +16,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
+import { openMockOffice, officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const args = process.argv.slice(2);
@@ -118,6 +118,7 @@ try {
     };
   });
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+  await openMockOffice(page);
   phase('navigated');
   await page.waitForFunction(() => typeof window.__EXTALIA_SET_RENDER_BUDGET__ === 'function'
     && window.__EXTALIA_BENCH__?.renderer && document.querySelector('canvas[data-engine]'), null, { timeout: 120_000 });

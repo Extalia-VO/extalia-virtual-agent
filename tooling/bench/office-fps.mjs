@@ -29,19 +29,19 @@
  * windows are measured continuously and the worst window is reported next to the median.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
+import { openMockOffice, officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const web = path.join(root, 'apps/web');
 const args = process.argv.slice(2);
 const flag = name => args.includes(`--${name}`);
 const option = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 && args[i + 1] ? args[i + 1] : fallback; };
-const outDir = option('out', path.join(os.tmpdir(), 'extalia-office-bench-dist'));
+const outDir = option('out', path.join(realpathSync(os.tmpdir()), 'extalia-office-bench-dist'));
 const tier = option('tier', '0');
 const seconds = Number(option('seconds', '6'));
 const port = Number(option('port', '5399'));
@@ -57,7 +57,7 @@ const officeLoad = option('office-load', '');
 if (officeLoad && (!/^\d+$/.test(officeLoad) || Number(officeLoad) < 1 || Number(officeLoad) > 48)) throw new Error('--office-load must be 1–48.');
 const browserArgs = officeBrowserArgs(process.platform, gpuPolicy);
 
-if (flag('build') || !existsSync(path.join(outDir, 'index.html'))) {
+if (flag('build') || !reuse && !existsSync(path.join(outDir, 'index.html'))) {
   const built = spawnSync('npx', ['vite', 'build', '--mode', 'development', '--outDir', outDir, '--emptyOutDir', '--logLevel', 'warn'], { cwd: web, stdio: 'inherit' });
   if (built.status !== 0) process.exit(built.status ?? 1);
 }
@@ -107,6 +107,7 @@ const fixtureUrl = new URL(base);
 fixtureUrl.searchParams.set('mock', 'ready'); fixtureUrl.searchParams.set('carSeed', '20261030');
 if (officeLoad) fixtureUrl.searchParams.set('officeLoad', officeLoad);
 await page.goto(fixtureUrl.href, { waitUntil: 'domcontentloaded' });
+await openMockOffice(page);
 await page.waitForFunction(() => typeof window.__EXTALIA_BENCH__ === 'object' && typeof window.__EXTALIA_TRAFFIC_PIN__ === 'function'
   && typeof window.__EXTALIA_SOLAR_PREVIEW__ === 'function' && typeof window.__EXTALIA_SET_RENDER_BUDGET__ === 'function', null, { timeout: 120_000 });
 await sleep(8000);
