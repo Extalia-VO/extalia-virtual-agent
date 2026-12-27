@@ -62,6 +62,8 @@ export interface OfficeCanvasProps {
   onContextState?(state: OfficeContextState): void;
   /** Explicitly rebuild only the Office view if the graphics device cannot recover. */
   onRetryScene?(): void;
+  /** Switch directly to the 2D view from the renderer recovery card. */
+  onSwitchTo2D?(): void;
   /** Increment to explicitly frame the selected character. */
   focusRequest?: number;
   /** Receipt for an entered explicit character focus; false means camera input or another request canceled it. */
@@ -107,7 +109,7 @@ function SceneReadiness({ onScene, onReady }: Pick<OfficeCanvasProps, 'onScene' 
 }
 const initialCamera = { position: [-32, 22, -82] as [number, number, number], zoom: 9, near: 0.1, far: 600 };
 /** Shared Web/Desktop renderer: furnished geometry and characters consume the same host state. */
-export default function OfficeCanvas({ automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
+export default function OfficeCanvas({ automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, onSwitchTo2D, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
   const ownAllocations = useOfficeAllocations(agents);
   const allocations = givenAllocations ?? ownAllocations;
   const director = useMovementDirector();
@@ -130,7 +132,7 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
   }, [onContextState]);
   const dpr = useBudgetPixelRatio(canvas);
   const text = MESSAGES[language].officeUx;
-  return <div style={{ position: 'relative', width: '100%', height: '100%' }}><Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
+  return <div style={{ position: 'relative', width: '100%', height: '100%' }}><Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows="percentage" gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
     <OfficeContextLifecycle onState={contextChanged} />
     <CanvasContinuity />
     <HiddenSceneTransforms />
@@ -175,7 +177,10 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
       <div className="office-render-recovery-card">
         <h3>{context === 'restoring' ? text.restoringRenderer : text.rendererLost}</h3>
         <p>{text.rendererLostDetail}</p>
-        {onRetryScene && <button type="button" className="button" onClick={onRetryScene}>{text.retryRenderer}</button>}
+        {(onRetryScene || onSwitchTo2D) && <div className="actions">
+          {onRetryScene && <button type="button" className="button" onClick={onRetryScene}>{text.retryRenderer}</button>}
+          {onSwitchTo2D && <button type="button" className="button" onClick={onSwitchTo2D}>{MESSAGES[language].office.viewMode.switchTo2d}</button>}
+        </div>}
       </div>
     </div>}
   </div>;

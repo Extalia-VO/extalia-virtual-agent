@@ -172,10 +172,25 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   const effectiveDisplayMode = resolveOfficeDisplayMode(displayMode, renderFailed);
   const [dockRevealed, setDockRevealed] = useState(false);
   const [contextState, setContextState] = useState<OfficeContextState>('ready');
+  const viewModeToggleRef = useRef<HTMLButtonElement>(null);
   const retryScene = useCallback(() => {
     setRenderFailed(false); setLoadStage('engine'); setContextState('ready');
     setSceneAttempt(current => ({ id: current.id + 1, Canvas: createSceneAttempt(loadOfficeCanvas) }));
   }, []);
+  const switchTo2D = useCallback(() => {
+    setDisplayMode('2d');
+    viewModeToggleRef.current?.focus();
+  }, []);
+  const switchTo3D = useCallback(() => {
+    setDisplayMode('3d');
+    viewModeToggleRef.current?.focus();
+    if (renderFailed) {
+      retryScene();
+      return;
+    }
+    setContextState('ready');
+    setLoadStage('engine');
+  }, [renderFailed, retryScene]);
   const markScene = useCallback(() => setLoadStage('scene'), []);
   const markReady = useCallback(() => { setLoadStage('ready'); setDockRevealed(true); }, []);
   const markFailed = useCallback(() => { setRenderFailed(true); setDockRevealed(true); }, []);
@@ -582,10 +597,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
         onChange={id => { setDockTarget({}); onWorkspace(id === 'all' ? undefined : id); }} />
       <Select id={sourceFilterId} aria-label={t.office.sourceFilter.label} value={sourceFilter} options={OFFICE_SOURCE_FILTERS.map(value => ({ value, label: t.office.sourceFilter[value] }))}
         onChange={setSourceFilter} />
-      <button type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => {
-        if (renderFailed) { setDisplayMode('3d'); retryScene(); }
-        else setDisplayMode(current => current === '2d' ? '3d' : '2d');
-      }}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
+      <button ref={viewModeToggleRef} type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => effectiveDisplayMode === '2d' ? switchTo3D() : switchTo2D()}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
       <OfficeTools t={t} source={overlay.source} rooms={overlay.rooms} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
         onAgent={findAgent} onRoom={focusRoom} onToggleBoard={() => setBoardOpen(value => !value)} />
       {agents && <button type="button" className="office-tool-button" title={t.agentApps.title} onClick={onOpenAgentSettings ?? onOpenSettings}>
@@ -593,11 +605,12 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       </button>}
       <span className="office-live" role="status" title={hostDisconnected ? t.hostConnection.title : agents ? t.office.connected : t.office.disconnected}><span className={agents && !hostDisconnected ? 'pulse' : ''} aria-hidden="true" /><span className="office-live-text">{hostDisconnected ? t.hostConnection.title : agents ? t.office.connected : t.office.disconnected}</span></span>
     </div>
-    <div ref={setOfficeViewport} className={`office-stage ${showDock ? 'has-dock' : ''} ${showLeadBar ? 'has-lead-bar' : ''} ${boardOpen ? 'has-board' : ''}`} aria-label={t.office.title}>
+    <div ref={setOfficeViewport} data-render-state={effectiveDisplayMode === '2d' ? '2d' : contextState === 'ready' ? loadStage : contextState}
+      className={`office-stage ${showDock ? 'has-dock' : ''} ${showLeadBar ? 'has-lead-bar' : ''} ${boardOpen ? 'has-board' : ''}`} aria-label={t.office.title}>
       {effectiveDisplayMode === '3d' ? <>
         <SceneBoundary key={`scene-${attempt}`} fallback={failed} onFailure={markFailed}>
           <Suspense fallback={null}>
-            <OfficeCanvas automaticShot={automaticShot} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={followFloor} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
+            <OfficeCanvas automaticShot={automaticShot} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={followFloor} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
           </Suspense>
         </SceneBoundary>
         {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
@@ -625,7 +638,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           chatLabel={observeOnly ? t.nav.observe : hasWorkspace ? t.office.fallback2d.openChat : t.office.configure}
           onOpenChat={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}
           onOpenMissions={onOpenMissions ? () => onOpenMissions() : undefined}
-          onSwitchTo3D={() => { setDisplayMode('3d'); if (renderFailed) retryScene(); }}
+          onSwitchTo3D={switchTo3D}
         />
       )}
       {boardOpen && <ActivityBoard t={t} id={boardId} items={overlay.model.board} names={overlay.names} now={overlay.now} onSelect={locateAgent} onClose={() => setBoardOpen(false)} onOpenMissions={onOpenMissions && (() => onOpenMissions())} approvalFor={characterId => approvalById(officeAgents.find(agent => agent.id === characterId)?.pendingApprovalId)} />}

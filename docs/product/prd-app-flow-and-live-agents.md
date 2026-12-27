@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- [x] #169 · v0.4.374 · 2026-12-27 — OfficePage resets camera readiness on returning from 2D. OfficeCanvas offers a keyboard escape during WebGL loss. On a development-mode preview with a two-lead mock host, `node tooling/bench/office-recovery.mjs 5197` forced two context losses with Chrome 159 on macOS. The 1280×820 and 390×844 returns preserved focus, draft and source filter and submitted 35 and 37 frames in 600 ms. A separate 1600×1000 daytime campus sample (`office-fps.mjs --url http://127.0.0.1:5197 --only '^overview-day$' --seconds 2 --windows 1 --idle-wait 0 --office-load 2`) measured 49.8 rendered FPS. This verifies the browser probe only. Whole-app performance and full AR-19 acceptance remain open.
+
 - [x] 2026-12-27 · v0.4.373 · #168 / AR-19 — OfficePage and OfficeFallback2D distinguish an empty source filter from offline characters, restore focus and respect Observe navigation. Verified in Chromium with English 3D and Indonesian no-WebGL sessions. #47 remains open for the full provider-free workflow.
 
 - [x] 2026-12-27 · v0.4.372 · [Discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166) — OfficePage and OfficePromptDock expose offline recovery, Chat and supported team editing. The 2D fallback separates narrow-screen controls. Verified keyboard recovery, a synthetic Team dialog and no-WebGL navigation in Chromium at phone and desktop widths. Full FR-013 and accessibility certification remain open under #47 and #57.

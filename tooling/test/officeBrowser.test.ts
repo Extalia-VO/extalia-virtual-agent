@@ -1,9 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { officeBrowserArgs, officeRendererInfo } from '../bench/office-browser.mjs';
+import { openMockOffice, officeBrowserArgs, officeRendererInfo } from '../bench/office-browser.mjs';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Office benchmark browser policy', () => {
+  it.each([true, false])('enters the mock Office from Chat only when needed (already open: %s)', async active => {
+    const steps: string[] = [];
+    const page = { locator: (selector: string) => ({
+      waitFor: async () => { steps.push('wait ' + selector); },
+      isVisible: async () => !active,
+      getAttribute: async () => active ? 'page' : null,
+      click: async () => { steps.push('click ' + selector); },
+    }) };
+    await openMockOffice(page);
+    expect(steps).toEqual([
+      'wait .nav-item[data-page="office"]',
+      ...active ? [] : ['click .approval-inbox button[data-autofocus]', 'click .nav-item[data-page="office"]'],
+      'wait .office-stage',
+    ]);
+  });
+
   it('uses Metal only on macOS and preserves the native blocklist by default', () => {
     expect(officeBrowserArgs('darwin')).toContain('--use-angle=metal');
     for (const platform of ['win32', 'linux']) expect(officeBrowserArgs(platform)).not.toContain('--use-angle=metal');

@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.374] - 2026-12-27
+
+- Recover Office camera controls when returning from 2D after WebGL context loss. The recovery notice now offers a keyboard-accessible 2D option while preserving the current session, filters and unsent draft. Office benchmarks now open the Office from Chat before measuring (#169).
+
 ## [0.4.373] - 2026-12-27
 
 - Restore sessions hidden by a source filter in 3D and 2D Office, show offline characters from the no-WebGL view, and direct Observe users to the appropriate workflow (#168).

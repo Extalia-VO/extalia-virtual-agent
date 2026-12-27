@@ -29,3 +29,13 @@ export function officeRendererInfo() {
     contextAttributes: gl.getContextAttributes(),
   };
 }
+
+/** The ready mock opens Chat. Enter Office before waiting for its lazy scene hooks. */
+export async function openMockOffice(page) {
+  const office = page.locator('.nav-item[data-page="office"]');
+  await office.waitFor();
+  const inbox = page.locator('.approval-inbox button[data-autofocus]');
+  if (await inbox.isVisible()) await inbox.click();
+  if (await office.getAttribute('aria-current') !== 'page') await office.click();
+  await page.locator('.office-stage').waitFor();
+}
