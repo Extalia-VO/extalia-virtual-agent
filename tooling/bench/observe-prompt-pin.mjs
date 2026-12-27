@@ -52,6 +52,27 @@ try {
     await pin.getByText(new RegExp(source)).waitFor();
     if (language === 'id') await page.setViewportSize({ width: 390, height: 844 });
     await choose(worker);
+    if (language === 'en') {
+      await page.addLocatorHandler(page.locator('.approval-inbox button[data-autofocus]'), async button => button.click());
+      const verifyComposer = async region => {
+        await region.locator('.composer-chip').waitFor();
+        assert.equal(await region.locator('.observed-codex-prompt textarea').inputValue(), text);
+        assert.ok((await region.locator('.observe-prompt-pin').innerText()).includes(source));
+        assert.equal(await region.locator('.composer-chip').count(), 1);
+      };
+      await page.locator('button[data-page=office]').first().click();
+      const row = page.locator('.office-agent-row').filter({ has: page.locator('button.office-agent[title*="Polish the conversation view"]') }).first();
+      await row.waitFor();
+      await page.locator('.office-loading').waitFor({ state: 'detached', timeout: 120000 });
+      await row.locator('.office-agent-toggle').click();
+      await row.locator('button[data-focus-key^="rowopen:"]').click();
+      await verifyComposer(page.locator('.session-dialog'));
+      await page.locator('.session-dialog-close').click();
+      await page.locator('button[data-page=chat]').first().click();
+      await verifyComposer(page.locator('.chat'));
+      await page.locator('button[data-page=observe]').first().click();
+      await choose(worker);
+    }
     assert.equal(await draft.inputValue(), text);
     assert.ok((await pin.innerText()).includes(source));
     assert.ok(await footer.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

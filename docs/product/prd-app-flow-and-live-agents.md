@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented on the feature branch (GPT and Gemini, 2026-12-28) · #181 · Observe, observed Office conversations and Chat share the pinned recipient. Chrome mock verified the desktop round trip with a text draft and attachment, delivery only to the pinned transcript, and narrow Indonesian recipient switching. Files stay in page memory only. Live runtime acceptance and merge remain pending.
+
 - #177 · 2026-12-27 · [Managed send boundary](prd-observe-supervisor.md#managed-send-boundary-177) implemented in protocol and host. Tests cover revocation, concurrent attempts and recovery. A separate process exited after a simulated handoff, then a fresh process read an unknown receipt without repeating it. Mission grant issuance, live adapters and provider reconciliation remain open under #172.
 
 - #174 · 2026-12-27 · [Observe composer pinning](prd-observe-supervisor.md#prompt-pinning-pilot-174) implemented in ObserverPage and observePromptPin. Desktop EN and mobile ID mock-host probes verified draft, attachment and destination isolation. The pin is local to the current client. Durable supervisor authority and cross-runtime dispatch remain open under #172.

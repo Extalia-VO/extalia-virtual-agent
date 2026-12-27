@@ -82,17 +82,6 @@
 .observe-composer-region .observed-codex-prompt { margin: 0; }
 .observe-composer-region .observed-codex-prompt textarea { min-height: 48px; }
 .observe-composer-region .prompt-suggestions { margin-top: 0; }
-.observe-prompt-pin { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); font-size: .73rem; line-height: 1.35; }
-.observe-prompt-pin.pinned { border-color: var(--accent); }
-.observe-prompt-pin.unavailable { border-color: var(--warn); }
-.observe-prompt-pin-info { display: flex; flex: 1 1 180px; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
-.observe-prompt-pin-info > .icon { flex: none; width: 14px; height: 14px; color: var(--muted); }
-.observe-prompt-pin.pinned .observe-prompt-pin-info > .icon { color: var(--accent); }
-.observe-prompt-pin.unavailable .observe-prompt-pin-info > .icon { color: var(--warn); }
-.observe-prompt-pin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.observe-prompt-pin-actions .button { display: inline-flex; align-items: center; gap: 4px; }
-.observe-prompt-pin-actions .button > .icon { width: 12px; height: 12px; }
-.observe-input-scope-label { margin: 0; font-size: .7rem; overflow-wrap: anywhere; }
 .observe-empty { display: grid; gap: 12px; place-content: center; justify-items: center; flex: 1; padding: 32px; text-align: center; }
 .observe-empty > .icon { width: 32px; height: 32px; color: var(--muted); }
 .observe-empty h2 { font-size: 1rem; }

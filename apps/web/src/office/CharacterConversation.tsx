@@ -1,10 +1,9 @@
-import { ObservedInputCards } from '../observe/ObservedInputCards';
 import { SessionHandoverDialog } from '../chat/SessionHandoverDialog';
 import { ObservedWorkspaceLinkButton } from '../observe/ObservedWorkspaceLinkDialog';
 import { useObservedInputs } from '../observe/ObservedInputProvider';
 import { ObservedCodexControls } from '../observe/ObservedCodexControls';
 import { ObservedCodexQueueControls } from '../observe/ObservedCodexQueueControls';
-import { ObservedCodexPromptComposer } from '../observe/ObservedCodexPromptComposer';
+import { ObservedPromptDestination } from '../observe/ObservedPromptDestination';
 import { supportsObservedPromptQueue } from '../observe/observedCodexPromptModel';
 import { ObservedCodexNativeQueue } from '../observe/ObservedCodexNativeQueue';
 import { ObservedCodexPermissionControls } from '../observe/ObservedCodexPermissionControls';
@@ -19,7 +18,6 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
 import { Composer, type ComposerSend } from '../chat/Composer';
-import { PromptSuggestions } from '../chat/PromptSuggestions';
 import { attachmentPreviewLoader, sendPromptWithAttachments, uploadAttachments } from '../chat/attachments';
 import { projectActivity } from '../chat/transcript';
 import { characterTranscript } from './characterHistory';
@@ -282,7 +280,6 @@ export function CharacterConversation({ t, language, agents, state, session, age
         </MessageFileProvider>
       </div>
       <footer className="chat-footer">
-        {!isWorker && !readOnlyReason && session.control === 'observed' && <ObservedInputCards t={t} sessionId={session.id} />}
         <p className={`chat-status ${running ? 'busy' : ''} ${waiting ? 'waiting' : ''}`} role="status" aria-live="polite">
           {running && !waiting && <span className="pulse" aria-hidden="true" />}{waiting && <Icon name="shield" />}{status}
         </p>
@@ -291,15 +288,21 @@ export function CharacterConversation({ t, language, agents, state, session, age
           requestAnimationFrame(() => scroller.current?.closest('.character-conversation')?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')?.focus());
         }} />}
         {error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}
-        {!isWorker && !readOnlyReason && session.control === 'observed' && supportsObservedPromptQueue(session.observation?.sourceId) &&
-          <ObservedCodexPromptComposer key={session.id} t={t} agents={agents} session={session} showNativeQueue={false} />}
-        {!isWorker && !readOnlyReason && session.control === 'observed' && !supportsObservedPromptQueue(session.observation?.sourceId) && controlHub &&
-          <ObservedSessionControl key={`control:${session.id}`} t={t} agents={agents} session={session} compact onOpenTools={() => setToolsChoice({ wide, open: true })} />}
+        {!isWorker && !readOnlyReason && session.control === 'observed' && (
+          <ObservedPromptDestination
+            t={t}
+            agents={agents}
+            state={state}
+            session={session}
+            showCopySuggestions
+            renderFreeFallback={controlHub
+              ? () => <ObservedSessionControl key={`control:${session.id}`} t={t} agents={agents} session={session} compact onOpenTools={() => setToolsChoice({ wide, open: true })} />
+              : undefined}
+          />
+        )}
         {!readOnly && <Composer t={t} agents={agents} session={session} workspaceId={session.workspaceId ?? ''}
           hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={modelChoicesKey(state, workspace, session)} running={running} waiting={waiting} readOnly={false} stopping={activity.stopping} sendBlocked={workspaceReview.required}
           onSend={send} onStop={() => { void guard(async () => { await agents.cancel(session.id); refreshState(); }); }} onSessionChanged={refreshState} />}
-        {!isWorker && !readOnlyReason && session.control === 'observed' && !supportsObservedPromptQueue(session.observation?.sourceId) &&
-          <PromptSuggestions t={t} agents={agents} session={session} copyOnly />}
 
       </footer>
       </div>
