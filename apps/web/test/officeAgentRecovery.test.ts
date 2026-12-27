@@ -36,6 +36,12 @@ describe('Office agent recovery', () => {
     expect(html).not.toContain(MESSAGES.en.office.openChat);
   });
 
+  it('directs an empty Observe office to the external app workflow', () => {
+    const html = board('id', 'observe', true);
+    expect(html).toContain(MESSAGES.id.office.sourceFilter.observeEmpty);
+    expect(html).not.toContain(MESSAGES.id.office.startSession);
+  });
+
   it('does not imply that an empty office has hidden characters', () => {
     const html = board('id', 'managed', true);
     expect(html).not.toContain(MESSAGES.id.officeUx.composer.offlineFoldNote);

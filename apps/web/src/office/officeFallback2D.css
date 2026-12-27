@@ -138,6 +138,8 @@
 
 .office-fallback-2d-empty {
   display: grid;
+  align-content: center;
+  gap: 12px;
   place-items: center;
   flex: 1;
   min-height: 160px;

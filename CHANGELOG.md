@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.373] - 2026-12-27
+
+- Restore sessions hidden by a source filter in 3D and 2D Office, show offline characters from the no-WebGL view, and direct Observe users to the appropriate workflow (#168).
+
 ## [0.4.372] - 2026-12-27
 
 - Make offline characters easier to find in the Office ([discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166)). Reopen the list from a collapsed panel, open the team editor directly on supported hosts, and start a conversation from the board. Keep 2D controls reachable on narrow screens.

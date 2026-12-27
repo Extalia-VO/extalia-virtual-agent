@@ -1416,6 +1416,9 @@ const en = {
     closeConversation: 'Close character conversation',
     sourceFilter: {
       label: 'Agent source filter',
+      noMatches: 'This source filter hides all available sessions.',
+      reset: 'Show all sources',
+      observeEmpty: 'Open Observe to connect or resume an external session.',
       all: 'All sources',
       native: 'Extalia Native',
       hermes: 'Hermes Agent',
@@ -5038,6 +5041,9 @@ const id: Messages = {
     closeConversation: 'Tutup percakapan karakter',
     sourceFilter: {
       label: 'Filter sumber agen',
+      noMatches: 'Filter sumber ini menyembunyikan semua sesi yang tersedia.',
+      reset: 'Tampilkan semua sumber',
+      observeEmpty: 'Buka Pantau untuk menghubungkan atau melanjutkan sesi dari aplikasi lain.',
       all: 'Semua sumber',
       native: 'Extalia Native',
       hermes: 'Hermes Agent',

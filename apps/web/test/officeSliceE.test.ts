@@ -232,12 +232,12 @@ describe('OfficeFallback2D (AC-22 & AC-24)', () => {
     expect(markup).not.toContain(t.office.fallback2d.retry3d);
   });
 
-  it('renders empty notice when no agents match', () => {
-    const t = MESSAGES.en;
-    const markup = renderToStaticMarkup(
+  it.each(['en', 'id'] as const)('renders empty notice and optional emptyAction when no agents match (%s)', lang => {
+    const t = MESSAGES[lang];
+    const absentMarkup = renderToStaticMarkup(
       createElement(OfficeFallback2D, {
         t,
-        language: 'en',
+        language: lang,
         reason: 'manual-2d',
         agents: [],
         sessions: [],
@@ -245,7 +245,59 @@ describe('OfficeFallback2D (AC-22 & AC-24)', () => {
       }),
     );
 
-    expect(markup).toContain(t.office.fallback2d.empty);
-    expect(markup).toContain(t.office.fallback2d.agentCount(0));
+    expect(absentMarkup).toContain(t.office.fallback2d.empty);
+    expect(absentMarkup).toContain(t.office.fallback2d.agentCount(0));
+    expect(absentMarkup).not.toContain('<button');
+
+    const emptyMessage = t.office.sourceFilter.noMatches;
+    const actionLabel = t.office.sourceFilter.reset;
+    const chatLabel = t.nav.observe;
+    const actionMarkup = renderToStaticMarkup(
+      createElement(OfficeFallback2D, {
+        t,
+        language: lang,
+        reason: 'manual-2d',
+        agents: [],
+        sessions: [],
+        workspaces: [],
+        emptyMessage,
+        emptyAction: { label: actionLabel, onClick: vi.fn() },
+        onOpenChat: vi.fn(),
+        chatLabel,
+      }),
+    );
+
+    expect(actionMarkup).toContain(emptyMessage);
+    expect(actionMarkup).not.toContain(t.office.fallback2d.empty);
+    expect(actionMarkup).toContain(actionLabel);
+    expect(actionMarkup).toContain(chatLabel);
+    expect(actionMarkup).not.toContain(t.office.fallback2d.openChat);
+  });
+
+  it.each(['en', 'id'] as const)('suppresses emptyAction and emptyMessage when agents are present (%s)', lang => {
+    const t = MESSAGES[lang];
+    const emptyMessage = t.office.sourceFilter.noMatches;
+    const actionLabel = t.office.sourceFilter.reset;
+    const chatLabel = t.nav.observe;
+    const markup = renderToStaticMarkup(
+      createElement(OfficeFallback2D, {
+        t,
+        language: lang,
+        reason: 'manual-2d',
+        agents: [nativeLead],
+        sessions,
+        workspaces,
+        emptyMessage,
+        emptyAction: { label: actionLabel, onClick: vi.fn() },
+        onOpenChat: vi.fn(),
+        chatLabel,
+      }),
+    );
+
+    expect(markup).toContain('Native Lead');
+    expect(markup).not.toContain(emptyMessage);
+    expect(markup).not.toContain(actionLabel);
+    expect(markup).toContain(chatLabel);
+    expect(markup).not.toContain(t.office.fallback2d.openChat);
   });
 });

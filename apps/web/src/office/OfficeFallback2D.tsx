@@ -21,6 +21,9 @@ export interface OfficeFallback2DProps {
   renderApprovalActions?: (approval: PendingApproval) => ReactNode;
   onOpenSession?: (agent: OfficeAgent) => void;
   onOpenChat?: () => void;
+  chatLabel?: string | undefined;
+  emptyMessage?: string | undefined;
+  emptyAction?: { label: string; onClick: () => void } | undefined;
   onOpenMissions?: () => void;
   onSwitchTo3D?: () => void;
 }
@@ -63,6 +66,9 @@ export function OfficeFallback2D({
   renderApprovalActions,
   onOpenSession,
   onOpenChat,
+  chatLabel,
+  emptyMessage,
+  emptyAction,
   onOpenMissions,
   onSwitchTo3D,
 }: OfficeFallback2DProps) {
@@ -93,7 +99,7 @@ export function OfficeFallback2D({
           {onOpenChat && (
             <button type="button" className="button small" onClick={onOpenChat}>
               <Icon name="chat" />
-              <span>{f.openChat}</span>
+              <span>{chatLabel ?? f.openChat}</span>
             </button>
           )}
           {onOpenMissions && (
@@ -111,7 +117,12 @@ export function OfficeFallback2D({
 
       {agents.length === 0 ? (
         <div className="office-fallback-2d-empty">
-          <p>{f.empty}</p>
+          <p>{emptyMessage ?? f.empty}</p>
+          {emptyAction && (
+            <button type="button" className="button primary small" onClick={emptyAction.onClick}>
+              <span>{emptyAction.label}</span>
+            </button>
+          )}
         </div>
       ) : (
         <ul className="office-fallback-2d-grid">
