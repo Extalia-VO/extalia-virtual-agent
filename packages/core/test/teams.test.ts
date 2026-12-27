@@ -1,11 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_TEAM_MEMBERS, MAX_TEAM_MODELS, decodeAgentTeam, generateMemberNames, modelStrength, modelUsage, parseTeamPlan, parseTeamPlanResult, pickTeamModels, planGoal, planModelOrder, planTeamHeuristic,
+  MAX_TEAM_MEMBERS, MAX_TEAM_MODELS, decodeAgentTeam, parseTeamMemberExecutionTarget, generateMemberNames, modelStrength, modelUsage, parseTeamPlan, parseTeamPlanResult, pickTeamModels, planGoal, planModelOrder, planTeamHeuristic,
   roleSoul, roleStrength, rotatedModels, suitedModels, teamPlanPrompt, type TeamMember,
 } from '../src/index.js';
 
 const member = (id: string, name: string, models: string[] = ['model-a']): TeamMember => ({ id, name, role: 'Researcher', task: 'Look things up', models });
 const team = (overrides: Record<string, unknown> = {}) => ({ enabled: true, allowedModels: ['model-a', 'model-b'], members: [member('m-1', 'Ava')], ...overrides });
+
+describe('planned worker targets', () => {
+  it.each([
+    { kind: 'managed-runtime', runtimeId: 'rt-1' },
+    { kind: 'observed-session', sessionId: 'sess-1' },
+  ])('recognizes $kind without authorizing dispatch', target => {
+    expect(parseTeamMemberExecutionTarget(target)).toEqual({ ok: true, value: target });
+  });
+
+  it.each([
+    { kind: 'managed-runtime', runtimeId: ' ' },
+    { kind: 'observed-session', sessionId: 's', runtimeId: 'r' },
+    { kind: 'observed-session', sessionId: 's\0' },
+  ])('rejects invalid or ambiguous references', target => {
+    expect(parseTeamMemberExecutionTarget(target).ok).toBe(false);
+  });
+});
 
 describe('decodeAgentTeam', () => {
   it('accepts a valid team and trims names, roles and tasks', () => {
@@ -82,6 +99,36 @@ describe('decodeAgentTeam', () => {
 
   it('allows members without models (they use the lead chain)', () => {
     expect(decodeAgentTeam({ enabled: false, allowedModels: [], members: [member('m-1', 'Ava', [])] }).ok).toBe(true);
+  });
+
+  it('preserves explicit native executionTarget and absent legacy executionTarget', () => {
+    const withNative = decodeAgentTeam(team({
+      members: [{ ...member('m-1', 'Ava'), executionTarget: { kind: 'native' } }],
+    }));
+    expect(withNative.ok).toBe(true);
+    if (withNative.ok) expect(withNative.value.members[0]?.executionTarget).toEqual({ kind: 'native' });
+
+    const legacy = decodeAgentTeam(team({ members: [member('m-1', 'Ava')] }));
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect('executionTarget' in legacy.value.members[0]!).toBe(false);
+  });
+
+  it.each([
+    ['managed-runtime target', { kind: 'managed-runtime', runtimeId: 'rt-1' }],
+    ['observed-session target', { kind: 'observed-session', sessionId: 'sess-1' }],
+    ['null target', null],
+    ['non-object target', 'native'],
+    ['empty object target', {}],
+    ['unknown kind', { kind: 'other' }],
+    ['native target with extra field', { kind: 'native', runtimeId: 'rt-1' }],
+    ['managed-runtime target with extra field', { kind: 'managed-runtime', runtimeId: 'rt-1', extra: true }],
+    ['managed-runtime target with empty runtimeId', { kind: 'managed-runtime', runtimeId: '' }],
+    ['observed-session target with extra field', { kind: 'observed-session', sessionId: 'sess-1', extra: true }],
+    ['observed-session target with empty sessionId', { kind: 'observed-session', sessionId: '' }],
+  ])('rejects member with unsupported or malformed executionTarget: %s', (_label, executionTarget) => {
+    const decoded = decodeAgentTeam(team({ members: [{ ...member('m-1', 'Ava'), executionTarget }] }));
+    expect(decoded.ok).toBe(false);
+    if (!decoded.ok) expect(decoded.errors.length).toBeGreaterThan(0);
   });
 });
 
@@ -164,6 +211,19 @@ describe('parseTeamPlan', () => {
     ['missing task', '{"members":[{"role":"A","model":"opus"},{"role":"B","task":"t","model":"opus"}]}'],
   ])('rejects a reply with %s', (_label, reply) => {
     expect(() => parseTeamPlan(reply, request, ids)).toThrow();
+  });
+
+  it('prevents a generated plan from rerouting an existing external member to Native', () => {
+    const kept: TeamMember = { ...member('m-1', 'Reader', ['opus']), executionTarget: { kind: 'managed-runtime', runtimeId: 'r1' } };
+    const reply = JSON.stringify({ members: [{ ...kept, task: 'Inspect', executionTarget: { kind: 'native' } }] });
+    expect(() => parseTeamPlan(reply, { ...request, count: 1, members: [kept] }, ids)).toThrow(/executionTarget/);
+  });
+
+  it('rejects a generated member with an explicit observed executionTarget', () => {
+    const reply = JSON.stringify({
+      members: [{ role: 'Analyst', task: 'Inspect state', model: 'opus', executionTarget: { kind: 'observed-session', sessionId: 'sess-1' } }],
+    });
+    expect(() => parseTeamPlan(reply, { ...request, count: 1 }, ids)).toThrow(/executionTarget/);
   });
 });
 

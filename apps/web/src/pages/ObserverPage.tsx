@@ -1,5 +1,4 @@
 import { sourceLabel, type PortableSession } from '@extalia/core';
-import { ObservedInputCards } from '../observe/ObservedInputCards';
 import { useObservedInputs } from '../observe/ObservedInputProvider';
 import { useObservedRead } from '../observe/useObservedRead';
 import { useObserveScroll } from '../observe/useObserveScroll';
@@ -22,7 +21,6 @@ import { LIVE_SELECTION_LIMIT, nativeSelectableIds, useNativeDiscovery, useOpera
 import { Icon } from '../ui/Icon';
 import { MessageFileProvider } from '../chat/MessageFilePreview';
 import { useSessionEvents } from '../chat/useSessionEvents';
-import { PromptSuggestions } from '../chat/PromptSuggestions';
 import { projectTranscript, type WorkerItem } from '../chat/transcript';
 import { ObservedSubagentList, ObservedSubagentPreview, observedSubagentRows } from '../observe/ObservedSubagents';
 import { TranscriptView } from '../chat/TranscriptView';
@@ -33,8 +31,7 @@ import { attachmentPreviewLoader } from '../chat/attachments';
 import './observer.css';
 import { ObservedCodexControls } from '../observe/ObservedCodexControls';
 import { ObservedCodexQueueControls } from '../observe/ObservedCodexQueueControls';
-import { ObservedCodexPromptComposer } from '../observe/ObservedCodexPromptComposer';
-import { supportsObservedPromptQueue } from '../observe/observedCodexPromptModel';
+import { ObservedPromptDestination } from '../observe/ObservedPromptDestination';
 import { ObservedCodexPermissionControls } from '../observe/ObservedCodexPermissionControls';
 import { ManualReplyControls, ObservedReplyControls } from '../observe/ObservedReplyControls';
 import { ObservedMemoryPanel } from '../observe/ObservedMemoryPanel';
@@ -127,9 +124,10 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
     setSection(next);
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[OBSERVE_SECTIONS.indexOf(next)]?.focus();
   };
-  const [chosen, setChosen] = useState<string | undefined>(initialSessionId);
-  const selected = sessions.find(item => item.id === chosen) ?? sessions[0];
-  // Adopt the fallback once; activity sorting must not select a different conversation.
+  const [chosen, setChosen] = useState(() => sessions.find(item => item.id === initialSessionId)?.id);
+  // Only auto-select on entry. Losing a conversation must never switch the
+  // composer to another workspace just because its session is sorted first.
+  const selected = chosen === undefined ? sessions[0] : sessions.find(item => item.id === chosen);
   if (selected && chosen !== selected.id) setChosen(selected.id);
   const selectedId = selected ? String(selected.id) : undefined;
   const inspectorState = inspector?.scope === scope && inspector.sessionId === selectedId ? inspector : undefined;
@@ -290,10 +288,19 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
             <div className="observe-transcript-region" ref={transcriptRegion}>{eventError && <p className="observe-activity-error note small" role="alert">{t.observer.activityUnavailable}</p>}{conversation}{jumpSession === selected.id && <button type="button" className="button small observe-jump-latest" onClick={() => { viewport.jumpToLatest(); followScroll.current.pinned = true; setJumpSession(undefined); }}>{t.observer.latestMessages}<Icon name="chevron" /></button>}</div>
             <footer className="observe-composer-region">
               {observation?.error && <p role="alert" className="form-error">{observation.error}</p>}
-              <ObservedInputCards t={t} sessionId={selected.id} />
-              {supportsObservedPromptQueue(selected.observation?.sourceId) ? <ObservedCodexPromptComposer key={`codex-prompt:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} showNativeQueue={false} />
-                : controlHub ? <ObservedSessionControl key={`control:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} compact onOpenTools={openTools} /> : <p className="muted small">{t.observer.readOnly}</p>}
-              {!supportsObservedPromptQueue(selected.observation?.sourceId) && <PromptSuggestions t={t} agents={agents} session={selected} disabled={busy} copyOnly />}
+              <ObservedPromptDestination
+                t={t}
+                agents={agents}
+                state={state}
+                session={selected}
+                disabled={busy}
+                allowPin
+                onJump={choose}
+                showCopySuggestions
+                renderFreeFallback={() => controlHub
+                  ? <ObservedSessionControl key={`control:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} compact onOpenTools={openTools} />
+                  : <p className="muted small">{t.observer.readOnly}</p>}
+              />
             </footer>
           </>}
         </section>

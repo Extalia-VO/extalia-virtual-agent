@@ -16,6 +16,7 @@ import controlManifestSchema from '../schemas/control-capability-manifest.schema
 import identityMapSchema from '../schemas/control-identity-map.schema.json' with { type: 'json' };
 import controlTaskSchema from '../schemas/control-task-snapshot.schema.json' with { type: 'json' };
 import controlDelegationSchema from '../schemas/control-delegation-envelope.schema.json' with { type: 'json' };
+import managedDispatchIntentSchema from '../schemas/managed-dispatch-intent.schema.json' with { type: 'json' };
 import agentEventFixtures from './fixtures/orchestration/agent-event.json' with { type: 'json' };
 import approvalFixtures from './fixtures/orchestration/approval.json' with { type: 'json' };
 import missionFixtures from './fixtures/orchestration/mission.json' with { type: 'json' };
@@ -30,6 +31,7 @@ interface Case { name: string; valid: boolean; value: unknown; schemaGap?: strin
 const DAEMON_CASES: Case[] = [...frameFixtures.cases, ...candidateFixtures.cases];
 /** Committed files, read as the Rust daemon and `cargo test` will read them. */
 const COMMITTED: Record<string, JsonSchema> = {
+  'managed-dispatch-intent.schema.json': managedDispatchIntentSchema,
   'worker-bundle-manifest.schema.json': workerBundleSchema,
   'python-worker-frame.schema.json': workerFrameSchema,
   'control-delegation-envelope.schema.json': controlDelegationSchema,

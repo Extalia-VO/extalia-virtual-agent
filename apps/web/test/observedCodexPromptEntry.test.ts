@@ -1,3 +1,4 @@
+import { observePromptPins } from '../src/observe/observePromptPin';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
@@ -153,4 +154,31 @@ it('shows source-reported Hermes settings without offering an unsupported native
   const html = renderToStaticMarkup(createElement(ObservedHermesControls, { t: MESSAGES.en, agents: {} as AgentHostApi, session: active }));
   expect(html).toContain('<strong>example-hermes-model</strong>'); expect(html).toContain('<strong>High</strong>');
   expect(html).toContain(MESSAGES.en.observedCodexPrompt.settingsReadOnly);
+});
+
+it.each(['en', 'id'] as const)('keeps the inspected conversation separate from a pinned composer and refuses fallback (%s)', language => {
+  const t = MESSAGES[language];
+  const host = { promptQueueStatus: vi.fn(), changePromptQueue: vi.fn() } as unknown as AgentHostApi;
+  const worker = {
+    ...session, id: 'worker', title: 'Inspect this conversation',
+    observation: { ...session.observation!, sourceId: 'claude-code', nativeSessionId: 'worker-thread' },
+  } as SessionSummary;
+  const snapshot = { ...state, sessions: [session, worker] };
+  const pins = observePromptPins(host);
+  expect(pins.pin(snapshot, session)).toBe(true);
+  const render = (sessions: SessionSummary[]) => renderToStaticMarkup(createElement(ObserverPage, {
+    ...callbacks, onContinued: vi.fn(), t, language, agents: host, initialSessionId: worker.id, state: { ...snapshot, sessions },
+  }));
+  const markup = render(snapshot.sessions);
+  expect(markup).toContain(worker.title);
+  expect(markup).toContain(t.observer.pinnedTo(session.title, 'Codex', 'Example'));
+  expect(markup).toContain(t.observedCodexPrompt.placeholder);
+  expect(markup.match(/composer observed-codex-prompt/g)).toHaveLength(1);
+  const unavailable = render([worker]);
+  expect(unavailable).toContain(t.observer.pinUnavailable('Codex', 'Example'));
+  expect(unavailable).not.toContain('composer observed-codex-prompt');
+  expect(unavailable).toContain(t.observer.unpinPrompt);
+  pins.unpin(snapshot, 'workspace');
+  expect(render([worker])).toContain(t.observedControl.placeholder);
+  expect(host.changePromptQueue).not.toHaveBeenCalled();
 });

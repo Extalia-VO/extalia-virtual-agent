@@ -16,6 +16,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.378] - 2026-12-27
+
+- Keep the Observe prompt recipient and unsent attachments when inspecting observed conversations in Office and Chat. Keep approvals with the inspected session and block sending if the pinned recipient is unavailable (#181).
+
+## [0.4.377] - 2026-12-27
+
+- Add a managed worker send contract and host dispatch ledger. Verify the exact grant and active lease before handoff, and prevent automatic retries after an uncertain result (#177). Live provider dispatch remains disabled.
+
+## [0.4.376] - 2026-12-27
+
+- Pin the Observe prompt recipient in a linked workspace while browsing other sessions. Keep input requests with the inspected session and block sending if the pinned identity becomes unavailable (#174).
+
+## [0.4.375] - 2026-12-27
+
+- Reject unsupported or malformed team execution targets before Native delegation. Preserve legacy teams and explicit Native members (#171).
+
 ## [0.4.374] - 2026-12-27
 
 - Recover Office camera controls when returning from 2D after WebGL context loss. The recovery notice now offers a keyboard-accessible 2D option while preserving the current session, filters and unsent draft. Office benchmarks now open the Office from Chat before measuring (#169).

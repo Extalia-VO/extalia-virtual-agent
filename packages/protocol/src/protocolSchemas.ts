@@ -5,6 +5,7 @@ import { controlJsonSchemaDefs } from './controlValidate.js';
 import { controlIdentityJsonSchemaDefs } from './controlIdentity.js';
 import { controlTaskJsonSchemaDefs } from './controlTask.js';
 import { controlDelegationJsonSchemaDefs } from './controlDelegation.js';
+import { managedDispatchJsonSchemaDefs } from './managedDispatch.js';
 import { JSON_SCHEMA_DIALECT, type JsonSchema } from './jsonSchema.js';
 import { orchestrationJsonSchemaDefs } from './orchestrationValidate.js';
 import { PRIMITIVE_SCHEMA_DEFS } from './rules.js';
@@ -15,6 +16,7 @@ const REFERENCE = 'Generated from @extalia/protocol by tooling/generate-schemas.
 const LENGTHS = 'string lengths in UTF-16 code units (maxLength here counts code points)';
 /** Contract files emitted to `packages/protocol/schemas/`: root `$defs` entry and the validator-only checks receivers must add. */
 const FILES: Record<string, { root: string; title: string; validatorOnly: string }> = {
+  'managed-dispatch-intent.schema.json': { root: 'ManagedDispatchIntent', title: 'Managed dispatch intent v1 (no authority)', validatorOnly: 'own enumerable data properties only (no symbols, accessors, non-enumerable or inherited fields); parsing grants no dispatch authority, lease ownership or runtime permission' },
   'worker-bundle-manifest.schema.json': { root: 'WorkerBundleManifest', title: 'Health-only worker bundle manifest v1', validatorOnly: 'sorted unique case-folded paths without file/directory collisions, exact role/reference correspondence, nonempty interpreter/script and aggregate byte limit; raw byte limits, duplicate JSON members, independently trusted digest and actual filesystem observations are separate receiver checks; no launch authority' },
   'python-worker-frame.schema.json': { root: 'PythonWorkerFrame', title: 'Probe-only Python worker NDJSON frame v1', validatorOnly: 'UTF-8 byte/NDJSON limits, direction, handshake and request correlation, deadlines and stream lifetime are enforced by the receiver; health success is not scanner readiness or process settlement' },
   'control-delegation-envelope.schema.json': { root: 'ControlDelegationEnvelope', title: 'Delegation intent v1 (unresolved authority)', validatorOnly: `expiry after issue; root/source/parent correspondence and unique acyclic task lineage; ${LENGTHS}` },
@@ -40,7 +42,7 @@ function references(schema: unknown, found: Set<string>): void {
 
 /** Self-contained JSON Schema documents by file name, with only the `$defs` each one reaches. */
 export function protocolJsonSchemas(): Record<string, JsonSchema> {
-  const defs: Record<string, JsonSchema> = { ...PRIMITIVE_SCHEMA_DEFS, ...controlJsonSchemaDefs(), ...controlIdentityJsonSchemaDefs(), ...controlTaskJsonSchemaDefs(), ...controlDelegationJsonSchemaDefs(), ...orchestrationJsonSchemaDefs(), ...daemonJsonSchemaDefs(), ...workerJsonSchemaDefs(), ...workerBundleJsonSchemaDefs() };
+  const defs: Record<string, JsonSchema> = { ...PRIMITIVE_SCHEMA_DEFS, ...controlJsonSchemaDefs(), ...controlIdentityJsonSchemaDefs(), ...controlTaskJsonSchemaDefs(), ...controlDelegationJsonSchemaDefs(), ...managedDispatchJsonSchemaDefs(), ...orchestrationJsonSchemaDefs(), ...daemonJsonSchemaDefs(), ...workerJsonSchemaDefs(), ...workerBundleJsonSchemaDefs() };
   return Object.fromEntries(Object.entries(FILES).map(([file, { root, title, validatorOnly }]) => {
     const reached = new Set([root]), queue = [root];
     while (queue.length) {
