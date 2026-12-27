@@ -19,6 +19,14 @@ and editor state. Finish an open draft before changing folders. A saved folder i
 separate from a successful index sync; check the status and choose **Sync now**
 when needed.
 
+## Edits from Obsidian and other editors
+
+While the Knowledge service is active, Extalia listens for changes to visible
+Markdown notes. On macOS and Windows, automatic watching also checks file
+names, sizes and modification times about once a minute in case the system
+missed an edit. The check skips hidden entries and symbolic links. If a scan
+exceeds 200,000 entries, or you need a change immediately, use **Sync now**.
+
 ## Where the vault lives
 
 Each profile has its own vault folder, `vaults/<profile>`, inside your Extalia

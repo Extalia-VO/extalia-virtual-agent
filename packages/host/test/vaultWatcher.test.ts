@@ -1,4 +1,6 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import type { FSWatcher, WatchEventType, WatchListener } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +22,22 @@ async function vault(): Promise<string> {
 
 function report(patch: Partial<KnowledgeSyncReport> = {}): KnowledgeSyncReport {
   return { mode: 'incremental', at: new Date().toISOString(), generation: 1, notes: 1, added: 0, updated: 1, removed: 0, unchanged: 0, unresolvedLinks: 0, renamed: [], renamedTotal: 0, skipped: [], skippedTotal: 0, vaultCreated: false, ...patch };
+}
+
+function fakeWatch() {
+  const watchers: Array<{ emitter: FSWatcher; close: ReturnType<typeof vi.fn>; emitChange: (eventType: WatchEventType, filename: string | null) => void }> = [];
+  const watch = ((_root: string, _options: unknown, listener?: WatchListener<string | Buffer>) => {
+    const emitter = new EventEmitter() as FSWatcher;
+    const close = vi.fn();
+    emitter.close = close;
+    watchers.push({
+      emitter,
+      close,
+      emitChange: (eventType, filename) => { listener?.(eventType, filename); },
+    });
+    return emitter;
+  }) as unknown as NonNullable<VaultWatcherOptions['watch']>;
+  return { watch, watchers };
 }
 
 function harness(root: string | undefined, patch: Partial<VaultWatcherOptions> = {}) {
@@ -155,7 +173,7 @@ describe('vault watcher on a real folder', () => {
   it.runIf(process.platform === 'darwin' || process.platform === 'win32')('watches recursively on macOS and Windows', async () => {
     const root = await vault();
     await mkdir(path.join(root, 'Notes'));
-    const { watcher, calls } = harness(root, { mode: 'auto', quietMs: 50, maxWaitMs: 200 });
+    const { watcher, calls } = harness(root, { mode: 'auto', pollMs: 1_000, quietMs: 50, maxWaitMs: 200 });
     watcher.start();
     await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
     // FSEvents may replay the folder's creation just after the watch starts: let that settle first.
@@ -181,5 +199,190 @@ describe('vault watcher on a real folder', () => {
     await other.watcher.refresh();
     expect(other.watcher.state()).toBe('off');
     setActive(false);
+  });
+});
+
+describe('vault watcher native reconciliation', () => {
+  it('reconciles silent nested edits in auto mode, ignores hidden paths and symlinks, and avoids redundant sync after fast native events', async () => {
+    const root = await vault();
+    const outside = await vault();
+    await mkdir(path.join(root, 'Notes'), { recursive: true });
+    await writeFile(path.join(root, 'Notes', 'Initial.md'), '# Initial');
+    await writeFile(path.join(outside, 'Linked.md'), '# Linked');
+    const injected = fakeWatch();
+    const { watcher, calls } = harness(root, {
+      mode: 'auto',
+      platform: 'darwin',
+      pollMs: 1_000,
+      quietMs: 50,
+      maxWaitMs: 200,
+      watch: injected.watch,
+    });
+    watcher.start();
+    await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
+    // Let the initial metadata baseline scan finish before creating files.
+    await new Promise(resolve => setTimeout(resolve, 150));
+
+    // Hidden paths and symlinks must not trigger reconciliation.
+    await mkdir(path.join(root, '.obsidian'), { recursive: true });
+    await writeFile(path.join(root, '.obsidian', 'workspace.json'), '{}');
+    await writeFile(path.join(root, 'Notes', '.draft.md'), '# Hidden');
+    if (process.platform !== 'win32') {
+      await symlink(path.join(outside, 'Linked.md'), path.join(root, 'Notes', 'Linked.md'));
+      await symlink(outside, path.join(root, 'External'));
+    }
+    await new Promise(resolve => setTimeout(resolve, 1_200));
+    expect(calls).toHaveLength(0);
+
+    // Silent nested edit (native watcher emits nothing) is caught by reconciliation.
+    await writeFile(path.join(root, 'Notes', 'Silent.md'), '# Silent');
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 3_000, interval: 50 });
+
+    // Fast native event with a duplicate: single fast sync, no redundant reconcile sync after pollMs.
+    await writeFile(path.join(root, 'Notes', 'Fast.md'), '# Fast');
+    injected.watchers[0]!.emitChange('rename', 'Notes/Fast.md');
+    injected.watchers[0]!.emitChange('change', 'Notes/Fast.md');
+    await vi.waitFor(() => expect(calls).toHaveLength(2), { timeout: 500, interval: 25 });
+    await new Promise(resolve => setTimeout(resolve, 1_250));
+    expect(calls).toHaveLength(2);
+
+    // A silent edit after a successful native event must NOT be swallowed.
+    await writeFile(path.join(root, 'Notes', 'SilentAfterFast.md'), '# SilentAfterFast');
+    await vi.waitFor(() => expect(calls).toHaveLength(3), { timeout: 3_000, interval: 50 });
+  }, 10_000);
+
+  it('defaults native auto reconciliation to 60 seconds when pollMs is omitted', async () => {
+    const root = await vault();
+    await mkdir(path.join(root, 'Notes'), { recursive: true });
+    await writeFile(path.join(root, 'Notes', 'Initial.md'), '# Initial');
+    const injected = fakeWatch();
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const { watcher } = harness(root, {
+        mode: 'auto',
+        platform: 'darwin',
+        pollMs: undefined,
+        quietMs: 50,
+        maxWaitMs: 200,
+        tickMs: 120_000,
+        watch: injected.watch,
+      });
+      watcher.start();
+      await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
+      await vi.waitFor(() => expect(timeoutSpy.mock.calls.some(call => call[1] === 60_000)).toBe(true), { timeout: 2_000, interval: 25 });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('delivers fast native events independently in watch mode', async () => {
+    const root = await vault();
+    await mkdir(path.join(root, 'Notes'), { recursive: true });
+    const injected = fakeWatch();
+    const { watcher, calls } = harness(root, {
+      mode: 'watch',
+      platform: 'darwin',
+      pollMs: 1_000,
+      quietMs: 50,
+      maxWaitMs: 200,
+      watch: injected.watch,
+    });
+    watcher.start();
+    await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
+    injected.watchers[0]!.emitChange('change', 'Notes/Fast.md');
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 500, interval: 25 });
+  });
+
+  it('closes native watcher and reconciler on root switch, daemon down, and stop', async () => {
+    const first = await vault();
+    const second = await vault();
+    await mkdir(path.join(first, 'Notes'), { recursive: true });
+    await mkdir(path.join(second, 'Notes'), { recursive: true });
+    let currentRoot: string | undefined = first;
+    let active = true;
+    const calls: number[] = [];
+    const injected = fakeWatch();
+    const watcher = new VaultWatcher({
+      root: () => currentRoot,
+      active: () => active,
+      mode: 'auto',
+      platform: 'darwin',
+      pollMs: 1_000,
+      tickMs: 60_000,
+      quietMs: 50,
+      maxWaitMs: 200,
+      watch: injected.watch,
+      sync: async () => { calls.push(Date.now()); return report(); },
+    });
+    watchers.push(watcher);
+    watcher.start();
+    await vi.waitFor(() => expect(injected.watchers).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    // Root switch closes old watcher and ignores edits in the old root.
+    currentRoot = second;
+    await watcher.refresh();
+    expect(injected.watchers[0]!.close).toHaveBeenCalledTimes(1);
+    expect(injected.watchers).toHaveLength(2);
+    await writeFile(path.join(first, 'Notes', 'OldRoot.md'), '# Old');
+    await new Promise(resolve => setTimeout(resolve, 1_150));
+    expect(calls).toHaveLength(0);
+
+    // Daemon down closes watcher and ignores edits.
+    active = false;
+    await watcher.refresh();
+    expect(injected.watchers[1]!.close).toHaveBeenCalledTimes(1);
+    expect(watcher.state()).toBe('off');
+    await writeFile(path.join(second, 'Notes', 'WhileDown.md'), '# Down');
+    await new Promise(resolve => setTimeout(resolve, 1_150));
+    expect(calls).toHaveLength(0);
+
+    // Stop closes reopened watcher and prevents further syncs.
+    active = true;
+    await watcher.refresh();
+    expect(injected.watchers).toHaveLength(3);
+    watcher.stop();
+    expect(injected.watchers[2]!.close).toHaveBeenCalledTimes(1);
+    expect(watcher.state()).toBe('off');
+    await writeFile(path.join(second, 'Notes', 'AfterStop.md'), '# Stopped');
+    await new Promise(resolve => setTimeout(resolve, 1_150));
+    expect(calls).toHaveLength(0);
+  }, 10_000);
+
+  it('does not sync the new root from a queued event or old listener after root switch', async () => {
+    const first = await vault();
+    const second = await vault();
+    await mkdir(path.join(first, 'Notes'), { recursive: true });
+    await mkdir(path.join(second, 'Notes'), { recursive: true });
+    let currentRoot: string | undefined = first;
+    const calls: string[] = [];
+    const injected = fakeWatch();
+    const watcher = new VaultWatcher({
+      root: () => currentRoot,
+      active: () => true,
+      mode: 'auto',
+      platform: 'darwin',
+      pollMs: 60_000,
+      tickMs: 60_000,
+      quietMs: 150,
+      maxWaitMs: 500,
+      watch: injected.watch,
+      sync: async () => { calls.push(currentRoot ?? 'none'); return report(); },
+    });
+    watchers.push(watcher);
+    watcher.start();
+    await vi.waitFor(() => expect(injected.watchers).toHaveLength(1));
+
+    // Queue an event on the old root, then switch roots before the debounce fires.
+    injected.watchers[0]!.emitChange('change', 'Notes/Queued.md');
+    currentRoot = second;
+    await watcher.refresh();
+    expect(injected.watchers[0]!.close).toHaveBeenCalledTimes(1);
+    expect(injected.watchers).toHaveLength(2);
+
+    // Late event from the closed old listener must also be ignored.
+    injected.watchers[0]!.emitChange('change', 'Notes/Stale.md');
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(calls).toHaveLength(0);
   });
 });

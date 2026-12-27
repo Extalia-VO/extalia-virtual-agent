@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- #179 · Knowledge vault recovery implemented in VaultWatcher. Native auto mode checks bounded metadata snapshots every minute by default. Tests cover silent edits, native notification bursts, shutdown and folder switches. Manual Sync now remains available for oversized vaults.
+
 - Implemented on the feature branch (GPT and Gemini, 2026-12-28) · #181 · Observe, observed Office conversations and Chat share the pinned recipient. Chrome mock verified the desktop round trip with a text draft and attachment, delivery only to the pinned transcript, and narrow Indonesian recipient switching. Files stay in page memory only. Live runtime acceptance and merge remain pending.
 
 - #177 · 2026-12-27 · [Managed send boundary](prd-observe-supervisor.md#managed-send-boundary-177) implemented in protocol and host. Tests cover revocation, concurrent attempts and recovery. A separate process exited after a simulated handoff, then a fresh process read an unknown receipt without repeating it. Mission grant issuance, live adapters and provider reconciliation remain open under #172.

@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.379] - 2026-12-27
+
+- Recover missed Markdown edits in Knowledge on macOS and Windows. Ignore stale events from a previous vault after switching folders (#179).
+
 ## [0.4.378] - 2026-12-27
 
 - Keep the Observe prompt recipient and unsent attachments when inspecting observed conversations in Office and Chat. Keep approvals with the inspected session and block sending if the pinned recipient is unavailable (#181).

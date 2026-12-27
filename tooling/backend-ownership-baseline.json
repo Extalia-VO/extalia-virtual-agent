@@ -2494,9 +2494,9 @@
     {
       "path": "packages/host/src/vaultWatcher.ts",
       "category": "legacy-backend",
-      "sha256": "051aa766ed696e557dc3baa8e726424af7657c2ec103324eceb00a8374996fd5",
-      "loc": 245,
-      "bytes": 11311,
+      "sha256": "0cc513b01e36f5f297b934002601d5aed6e516558913a272bde9688959011c43",
+      "loc": 300,
+      "bytes": 13639,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
