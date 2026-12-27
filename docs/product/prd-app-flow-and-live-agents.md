@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented in Rust core (GPT and Gemini, 2026-12-28) · #186 under #182 · [Economy admission](../modules/knowledge-memory.md#smart-knowledge-verification) passed 15 focused tests, including competing connections and restart recovery. Host grants, live budgets, review controls and provider integration remain pending.
+
 - Design drafted (2026-12-28) · #182 and #183 · [Smart Knowledge and addressed Mission replies](prd-smart-knowledge-and-agent-coordination.md). Next steps are synthetic replay and authorization tests. Existing scheduling and delivery remain unchanged.
 
 - #179 · Knowledge vault recovery implemented in VaultWatcher. Native auto mode checks bounded metadata snapshots every minute by default. Tests cover silent edits, native notification bursts, shutdown and folder switches. Manual Sync now remains available for oversized vaults.
