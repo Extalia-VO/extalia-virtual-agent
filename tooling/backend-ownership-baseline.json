@@ -4476,6 +4476,11 @@
       "runtimeSignature": "2f6a65cc0f13cd2f2affeca23628effd53673fd52d60d97cdb12e292ccf41680"
     },
     {
+      "path": "apps/web/src/observe/observePromptPin.ts",
+      "category": "ui",
+      "runtimeSignature": "de228fdafc5267568a856f140c0da79a2fd4a95d07e31599b6000c3abf197d08"
+    },
+    {
       "path": "apps/web/src/observe/observerTabs.ts",
       "category": "ui",
       "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
@@ -6378,7 +6383,7 @@
     {
       "path": "apps/web/src/pages/ObserverPage.tsx",
       "category": "ui",
-      "runtimeSignature": "97e9a21eded78a2bfdd0e20cfa17b77e1503ad52305034e3c9541f500fe693ae"
+      "runtimeSignature": "36d638320f9342f09d42be85aa0f269e29935b9b865b9809a31ad45e31625f5e"
     },
     {
       "path": "apps/web/src/pages/OfficePage.tsx",

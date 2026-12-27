@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.373] - 2026-12-27
+
+- Pin the Observe prompt recipient in a linked workspace while browsing other sessions. Keep input requests with the inspected session and block sending if the pinned identity becomes unavailable (#174).
+
 ## [0.4.372] - 2026-12-27
 
 - Reject unsupported or malformed team execution targets before Native delegation. Preserve legacy teams and explicit Native members (#171).

@@ -42,6 +42,7 @@ import { ObservedAntigravityRecovery } from '../observe/ObservedAntigravityRecov
 import { ObservedHermesControls } from '../observe/ObservedHermesControls';
 import { ObservedSessionControl, ObservedSessionTools, ManualObservedInboxControls } from '../observe/ObservedSessionControl';
 import { observedSessionControlFor, type ObservedSessionControlView } from '../observe/observedSessionControlModel';
+import { observePromptPins } from '../observe/observePromptPin';
 import { OBSERVE_SECTIONS, observeTabForKey, type ObserveSection } from '../observe/observerTabs';
 
 const noSubscription = () => () => undefined;
@@ -104,6 +105,8 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   onOpenImport?: () => void;
 }) {
   const scope = useOperationScope(agents);
+  const promptPins = useMemo(() => observePromptPins(agents), [agents]);
+  useSyncExternalStore(promptPins.subscribe, promptPins.getSnapshot, promptPins.getSnapshot);
   const inspectorWide = useSyncExternalStore(subscribeInspectorWidth, inspectorWideSnapshot, inspectorServerSnapshot);
   const sessions = state.sessions.filter(item => item.control === 'observed');
   const inputContext = useObservedInputs();
@@ -127,9 +130,10 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
     setSection(next);
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[OBSERVE_SECTIONS.indexOf(next)]?.focus();
   };
-  const [chosen, setChosen] = useState<string | undefined>(initialSessionId);
-  const selected = sessions.find(item => item.id === chosen) ?? sessions[0];
-  // Adopt the fallback once; activity sorting must not select a different conversation.
+  const [chosen, setChosen] = useState(() => sessions.find(item => item.id === initialSessionId)?.id);
+  // Only auto-select on entry. Losing a conversation must never switch the
+  // composer to another workspace just because its session is sorted first.
+  const selected = chosen === undefined ? sessions[0] : sessions.find(item => item.id === chosen);
   if (selected && chosen !== selected.id) setChosen(selected.id);
   const selectedId = selected ? String(selected.id) : undefined;
   const inspectorState = inspector?.scope === scope && inspector.sessionId === selectedId ? inspector : undefined;
@@ -180,6 +184,16 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   const browserAttentionIds = useMemo(() => [...attentionIds], [attentionIds]);
   const browserRefresh = JSON.stringify(sessions.map(item => [item.id, item.title, item.lastActiveAt, item.running, item.pendingApprovalId, item.observation?.watching, item.observation?.outputRevision, item.observation?.unreadOutput]));
   const project = selected ? observeProject(selected, state.workspaces) : undefined;
+  const promptPin = promptPins.resolve(state, selected);
+  const activePin = promptPin.pin;
+  const promptTarget = promptPin.status === 'pinned' ? promptPin.target : promptPin.status === 'free' ? selected : undefined;
+  const pinnedDifferent = promptPin.status === 'pinned' && !!promptTarget && promptTarget.id !== selected?.id;
+  const pinnedWorkspaceId = activePin?.workspaceId ?? promptTarget?.workspaceId;
+  const pinnedWorkspaceName = state.workspaces.find(workspace => workspace.id === pinnedWorkspaceId)?.name || pinnedWorkspaceId || t.observer.unlinkedWorkspace;
+  const pinnedSourceLabel = sourceLabel(activePin?.sourceId ?? promptTarget?.observation?.sourceId ?? '');
+  const selectedInput = selected ? inputContext?.view.entries[selected.id] : undefined;
+  const hasSelectedInput = !!selectedInput && selectedInput.phase !== 'loading' && (selectedInput.phase !== 'ready' || selectedInput.requests.length > 0);
+  const promptQueueTarget = promptTarget && supportsObservedPromptQueue(promptTarget.observation?.sourceId) ? promptTarget : undefined;
   const memoryWorkspace = selected ? state.workspaces.find(workspace => workspace.id === selected.workspaceId) : undefined;
   const memoryScopeKey = JSON.stringify([state.profile?.id, memoryWorkspace?.profileId, memoryWorkspace?.projectLocation, memoryWorkspace?.additionalProjectLocations, memoryWorkspace?.permissions, memoryWorkspace?.crossWorkspaceAccess]);
   useLayoutEffect(() => { followScroll.current = { sessionId: selectedId ?? '', pinned: true }; }, [agents, selectedId]);
@@ -290,10 +304,50 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
             <div className="observe-transcript-region" ref={transcriptRegion}>{eventError && <p className="observe-activity-error note small" role="alert">{t.observer.activityUnavailable}</p>}{conversation}{jumpSession === selected.id && <button type="button" className="button small observe-jump-latest" onClick={() => { viewport.jumpToLatest(); followScroll.current.pinned = true; setJumpSession(undefined); }}>{t.observer.latestMessages}<Icon name="chevron" /></button>}</div>
             <footer className="observe-composer-region">
               {observation?.error && <p role="alert" className="form-error">{observation.error}</p>}
+              {pinnedDifferent && hasSelectedInput && <p className="observe-input-scope-label muted small">{t.observer.inspectedApprovals(selected.title || t.chat.untitled)}</p>}
               <ObservedInputCards t={t} sessionId={selected.id} />
-              {supportsObservedPromptQueue(selected.observation?.sourceId) ? <ObservedCodexPromptComposer key={`codex-prompt:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} showNativeQueue={false} />
-                : controlHub ? <ObservedSessionControl key={`control:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} compact onOpenTools={openTools} /> : <p className="muted small">{t.observer.readOnly}</p>}
-              {!supportsObservedPromptQueue(selected.observation?.sourceId) && <PromptSuggestions t={t} agents={agents} session={selected} disabled={busy} copyOnly />}
+              {(promptPin.status === 'pinned' || promptPin.status === 'unavailable' || promptPin.canPin) && (
+                <div className={`observe-prompt-pin${promptPin.status === 'pinned' ? ' pinned' : promptPin.status === 'unavailable' ? ' unavailable' : ''}`} role="region" aria-label={t.observer.promptPinLabel}>
+                  <div className="observe-prompt-pin-info">
+                    <Icon name={promptPin.status === 'unavailable' ? 'alert' : 'pin'} />
+                    {promptPin.status === 'pinned' && promptTarget ? (
+                      <span>
+                        <strong>{t.observer.pinnedTo(promptTarget.title || t.chat.untitled, pinnedSourceLabel, pinnedWorkspaceName)}</strong>
+                        {pinnedDifferent && <span className="muted"> · {t.observer.pinnedDifferentHint}</span>}
+                      </span>
+                    ) : promptPin.status === 'unavailable' && activePin ? (
+                      <span role="status">{t.observer.pinUnavailable(pinnedSourceLabel, pinnedWorkspaceName)}</span>
+                    ) : (
+                      <span className="muted">{t.observer.promptPinLabel}</span>
+                    )}
+                  </div>
+                  <div className="observe-prompt-pin-actions">
+                    {promptPin.status === 'free' && promptPin.canPin && (
+                      <button type="button" className="button small" disabled={busy} onClick={() => { promptPins.pin(state, selected); }}>
+                        <Icon name="pin" />{t.observer.pinPrompt}
+                      </button>
+                    )}
+                    {pinnedDifferent && promptTarget && (
+                      <button type="button" className="button small" onClick={() => choose(promptTarget.id)}>
+                        <Icon name="external" />{t.observer.jumpToPinned}
+                      </button>
+                    )}
+                    {(promptPin.status === 'pinned' || promptPin.status === 'unavailable') && activePin && (
+                      <button type="button" className="button small" onClick={() => { promptPins.unpin(state, activePin.workspaceId); }}>
+                        <Icon name="close" />{t.observer.unpinPrompt}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {promptQueueTarget ? (
+                <ObservedCodexPromptComposer key={`codex-prompt:${promptQueueTarget.id}`} t={t} agents={agents} session={promptQueueTarget} disabled={busy} showNativeQueue={false} />
+              ) : promptPin.status === 'free' && (
+                <>
+                  {controlHub ? <ObservedSessionControl key={`control:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} compact onOpenTools={openTools} /> : <p className="muted small">{t.observer.readOnly}</p>}
+                  <PromptSuggestions t={t} agents={agents} session={selected} disabled={busy} copyOnly />
+                </>
+              )}
             </footer>
           </>}
         </section>
