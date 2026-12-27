@@ -111,6 +111,47 @@ describe('ManagedDispatchLedger', () => {
     await done;
   });
 
+  it('migrates a v1 ledger without treating old sends as questions or replaying uncertain sends', async () => {
+    const dir = await temp('extalia-dispatch-');
+    const original = await openLedger(dir);
+    const accepted = makeIntent(), pending = makeIntent();
+    original.reserve(accepted);
+    original.settle(accepted, 'accepted');
+    original.reserve(pending);
+    original.close();
+    // Remove only the v2 extension to recreate a populated, schema-checked v1 database.
+    const file = path.join(dir, 'state', 'managed-dispatch.sqlite');
+    const db = new DatabaseSync(file);
+    try { db.exec('DROP TABLE managed_message_bindings; PRAGMA user_version = 1'); }
+    finally { db.close(); }
+    const migrated = await openLedger(dir);
+    expect(migrated.reserve(accepted)).toBe('accepted');
+    expect(migrated.reserve(pending)).toBe('unknown');
+    const message = {
+      messageId: accepted.idempotencyKey, projectId: randomUUID(), missionGeneration: 1, kind: 'question' as const,
+      senderSessionId: randomUUID(), recipientSessionId: accepted.sessionId, deadlineAtMs: Date.now() + 60_000,
+    };
+    expect(() => migrated.lookupMessage(accepted, message)).toThrow(/binding conflict/);
+    expect(() => migrated.reserve(accepted, message)).toThrow(/binding conflict/);
+    migrated.close();
+    expect((await openLedger(dir)).lookup(pending)).toBe('unknown');
+  });
+
+  it('does not migrate an unrecognized v1 schema', async () => {
+    const dir = await temp('extalia-dispatch-');
+    const file = path.join(dir, 'state', 'managed-dispatch.sqlite');
+    (await openLedger(dir)).close();
+    const db = new DatabaseSync(file);
+    try { db.exec('DROP TABLE managed_message_bindings; DROP TRIGGER managed_dispatches_no_delete; PRAGMA user_version = 1'); }
+    finally { db.close(); }
+    await expect(ManagedDispatchLedger.open(dir)).rejects.toThrow(/schema/);
+    const check = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
+      expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'managed_message_bindings'").get()).toBeUndefined();
+    } finally { check.close(); }
+  });
+
   it('rejects bad paths, symlinks, hardlinks, non-regular files, zero-byte/corrupt DBs, and future schema versions', async () => {
     for (const badPath of ['', ':memory:', '.', 'relative/dispatch', path.parse(process.cwd()).root]) {
       await expect(ManagedDispatchLedger.open(badPath)).rejects.toThrow();
@@ -146,7 +187,7 @@ describe('ManagedDispatchLedger', () => {
     const corrupt = await mk(); await writeFile(path.join(corrupt, 'state', 'managed-dispatch.sqlite'), 'not-a-sqlite-database');
     const future = await mk();
     const fdb = new DatabaseSync(path.join(future, 'state', 'managed-dispatch.sqlite'));
-    fdb.exec('PRAGMA user_version = 2'); fdb.close();
+    fdb.exec('PRAGMA user_version = 3'); fdb.close();
     badDirs.push(zeroByte, dirFile, corrupt, future);
     for (const badDir of badDirs) await expect(ManagedDispatchLedger.open(badDir)).rejects.toThrow();
   });

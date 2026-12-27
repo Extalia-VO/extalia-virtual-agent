@@ -1572,9 +1572,9 @@
     {
       "path": "packages/host/src/managedDispatch.ts",
       "category": "legacy-backend",
-      "sha256": "94f6f6920c4583e42cf0bdc5b9e19223c2d2e09a8ab3a65578868995bf8c6bb4",
-      "loc": 111,
-      "bytes": 5651,
+      "sha256": "9871901d41a276ab64c232dde5c8f7f5e2a688a52042eef07448328caea6d66f",
+      "loc": 157,
+      "bytes": 9293,
       "effectKinds": [
         "node-builtin"
       ],
@@ -1583,9 +1583,9 @@
     {
       "path": "packages/host/src/managedDispatchLedger.ts",
       "category": "legacy-backend",
-      "sha256": "439874b24952c8c96969fd3a5130a5ff7192a18db4fb5705e973810b493f2f63",
-      "loc": 228,
-      "bytes": 14302,
+      "sha256": "85934999e58c049cacbb84e84062a7b432545167427ad00ab4a0c45cf42d1d25",
+      "loc": 292,
+      "bytes": 17689,
       "effectKinds": [
         "node-builtin"
       ],
@@ -1653,6 +1653,15 @@
       "effectKinds": [
         "node-builtin"
       ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/missionMessage.ts",
+      "category": "legacy-backend",
+      "sha256": "aca422397ed08bba2c203e6a9097f58c4c703d24f8f8dfaee2bc38a38d22f934",
+      "loc": 155,
+      "bytes": 11875,
+      "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
     {

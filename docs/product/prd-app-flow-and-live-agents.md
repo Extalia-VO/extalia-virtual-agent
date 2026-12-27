@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Host implementation (GPT and Gemini, 2026-12-28) · #188 under #183 · [Addressed messages](prd-observe-supervisor.md#addressed-mission-messages-188) passed 38 dispatch and ledger tests. Integrate trusted sender identity, live budget reservations and supervisor presentation before enabling provider delivery.
+
 - Implemented in Rust core (GPT and Gemini, 2026-12-28) · #186 under #182 · [Economy admission](../modules/knowledge-memory.md#smart-knowledge-verification) passed 15 focused tests, including competing connections and restart recovery. Host grants, live budgets, review controls and provider integration remain pending.
 
 - Design drafted (2026-12-28) · #182 and #183 · [Smart Knowledge and addressed Mission replies](prd-smart-knowledge-and-agent-coordination.md). Next steps are synthetic replay and authorization tests. Existing scheduling and delivery remain unchanged.

@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.381] - 2026-12-27
+
+- Add host authorization checks for addressed Mission messages (#188). Only a managed worker with a matching grant can receive a message. Reading a shared discussion does not start another worker.
+
 ## [0.4.380] - 2026-12-27
 
 - Add a Rust admission policy and durable project reservations for the Smart Knowledge experiment (#186). The host still uses its existing learning schedule. This change starts no automatic model calls and writes no vault notes.
