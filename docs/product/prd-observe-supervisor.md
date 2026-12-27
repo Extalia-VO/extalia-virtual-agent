@@ -86,6 +86,39 @@ or observed conversation is authorized to mint grants. Keep external team
 targets disabled pending Mission integration, provider-specific reconciliation
 and conformance testing. In particular, the composer pin cannot confer a lease.
 
+### Addressed Mission messages (#188)
+
+The host can bind an assignment, question, answer or review to a single
+managed dispatch grant. The message ID is the dispatch idempotency key.
+The recipient is the exact session in that intent. An assignment must
+come from the current supervisor. Messages between two other members
+require a directional route. Viewing the discussion or mentioning an
+agent in text does not authorize a send.
+
+The host supplies current membership, generation, source access, an
+unexpired grant, a turn/time/cost reservation and the unresolved question
+limit. The dispatcher checks that authority before and after reserving
+and again before confirming a handoff. Withdrawal after a possible send
+leaves the result unknown. The trusted caller must authenticate the sender,
+reserve actual funds and turns, and keep the question state current.
+
+An answer requires an open, unexpired question with an accepted handoff.
+Check the two sessions in reverse order within the same profile, workspace,
+project, Mission generation and task. Each reply needs a new attempt, grant,
+turn and lease generation. A rejected answer can be replaced. A possible
+or accepted answer blocks a second delivery.
+
+The host ledger upgrades schema 1 to 2 in a transaction. It stores the
+digest of the canonical message metadata and the parent ID for answers
+alongside the dispatch receipt, without storing conversation text.
+Legacy send receipts remain valid for deduplication. They cannot establish
+a question. Earlier binaries cannot read schema 2. Preserve the ledger on
+rollback and reconcile outstanding sends before changing versions.
+
+This host API does not start workers, add an external endpoint or turn
+observed sessions into managed sessions. Live provider acceptance, user
+visibility and supervisor summaries remain open under #183.
+
 ## Delivery and acceptance
 
 Each row is independently reviewable. Only the first row is in scope for #171.

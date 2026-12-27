@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Host implementation (GPT and Gemini, 2026-12-28) · #188 under #183 · [Addressed messages](prd-observe-supervisor.md#addressed-mission-messages-188) passed 38 dispatch and ledger tests. Integrate trusted sender identity, live budget reservations and supervisor presentation before enabling provider delivery.
+
 - Implemented on the feature branch (GPT and Gemini, 2026-12-28) · #181 · Observe, observed Office conversations and Chat share the pinned recipient. Chrome mock verified the desktop round trip with a text draft and attachment, delivery only to the pinned transcript, and narrow Indonesian recipient switching. Files stay in page memory only. Live runtime acceptance and merge remain pending.
 
 - #177 · 2026-12-27 · [Managed send boundary](prd-observe-supervisor.md#managed-send-boundary-177) implemented in protocol and host. Tests cover revocation, concurrent attempts and recovery. A separate process exited after a simulated handoff, then a fresh process read an unknown receipt without repeating it. Mission grant issuance, live adapters and provider reconciliation remain open under #172.
