@@ -3684,7 +3684,7 @@
     {
       "path": "apps/web/src/chat/ChatPage.tsx",
       "category": "ui",
-      "runtimeSignature": "09e8b8c20a348aefb18db39739bf539c629a0953687ef65d1366bdd4a69a64ea"
+      "runtimeSignature": "4b9f0abf62599eec62001c51fe3d3e46c9f0c0544902ed0cfe1a5130e6113932"
     },
     {
       "path": "apps/web/src/chat/ChatSessionInfo.tsx",
@@ -3904,7 +3904,7 @@
     {
       "path": "apps/web/src/chat/useComposerDraftWarning.ts",
       "category": "ui",
-      "runtimeSignature": "571b2bc9b1b818b12fa8a14175582f64a08942e0a82a10e99cf0cd962c47b5d0"
+      "runtimeSignature": "96e0f9228dc2e5f50385db67b9532572a0c05a7b64e06de3a6b723f17036c9b7"
     },
     {
       "path": "apps/web/src/chat/usePromptQueue.ts",
@@ -4387,6 +4387,11 @@
       "runtimeSignature": "0e46f63c0cf15d4cddf31deb8cac7832c0f46ad07a529657aa9bd66c5c5c5687"
     },
     {
+      "path": "apps/web/src/observe/observedAttachmentDrafts.ts",
+      "category": "ui",
+      "runtimeSignature": "df22b15daca21d5c0da2c6e9cd0948639635c78c77981c6e12c2cc8fce77ce9a"
+    },
+    {
       "path": "apps/web/src/observe/ObservedCliResumeSetup.tsx",
       "category": "ui",
       "runtimeSignature": "225eb740d637855b6f219a092313a591402e0f88e4f4100485a84791822b82b5"
@@ -4419,7 +4424,7 @@
     {
       "path": "apps/web/src/observe/ObservedCodexPromptComposer.tsx",
       "category": "ui",
-      "runtimeSignature": "2b2edcbd15d657d0e980a9a7cb60d663d1543d1d70a5bf41ac0748f9a2f285a0"
+      "runtimeSignature": "8e1f0e1610604fcf0b6645c0d18775f5877bf94a705240bbb4f370b99194e079"
     },
     {
       "path": "apps/web/src/observe/observedCodexPromptModel.ts",
@@ -4470,6 +4475,11 @@
       "path": "apps/web/src/observe/observedModelChoices.ts",
       "category": "ui",
       "runtimeSignature": "35acbfb06c17a69a7f9f200e011e10e7e2873744460abe23a24ceb1d2b8009a6"
+    },
+    {
+      "path": "apps/web/src/observe/ObservedPromptDestination.tsx",
+      "category": "ui",
+      "runtimeSignature": "1bc14f88e2f6044ce31150b59fc4c76e6ae164800f9d78130a503b130aedcb18"
     },
     {
       "path": "apps/web/src/observe/observedRead.ts",
@@ -4589,7 +4599,7 @@
     {
       "path": "apps/web/src/office/CharacterConversation.tsx",
       "category": "ui",
-      "runtimeSignature": "687945b6b7db9a44632273c06ca8defb5d83cd8cf54f97ed098ed4e392bc4cb2"
+      "runtimeSignature": "e9ecef631319fa62ac04b33364bf86b790b3024b5e917520778fc1467a6f956b"
     },
     {
       "path": "apps/web/src/office/characterHistory.ts",
@@ -6414,7 +6424,7 @@
     {
       "path": "apps/web/src/pages/ObserverPage.tsx",
       "category": "ui",
-      "runtimeSignature": "36d638320f9342f09d42be85aa0f269e29935b9b865b9809a31ad45e31625f5e"
+      "runtimeSignature": "e50821fabc738de2209c0d348e561a45485cb89d9cab86252e7d61b6d4627e0c"
     },
     {
       "path": "apps/web/src/pages/OfficePage.tsx",

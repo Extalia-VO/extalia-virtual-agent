@@ -1,3 +1,8 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MESSAGES } from '../src/i18n';
+import { composerDraftKey, composerDraftStore } from '../src/chat/composerDrafts';
+import { ObservedPromptDestination } from '../src/observe/ObservedPromptDestination';
 import type { Workspace } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { describe, expect, it, vi } from 'vitest';
@@ -199,5 +204,39 @@ describe('observePromptPins', () => {
     expect(store.pin(makeState([recovered, bystander]), recovered)).toBe(true);
     (host as { changePromptQueue?: AgentHostApi['changePromptQueue'] }).changePromptQueue = undefined;
     expect(store.resolve(makeState([recovered, bystander]), bystander)).toEqual({ status: 'unavailable', canPin: false, pin });
+  });
+});
+
+describe('shared observed prompt destination', () => {
+  it.each(['en', 'id'] as const)('keeps the recipient draft isolated across views and blocks unavailable pins (%s)', language => {
+    const agents = makeHost(), pins = observePromptPins(agents), drafts = composerDraftStore(agents);
+    const recipient = makeSession('recipient'), worker = makeSession('worker');
+    const other = makeSession('other', { workspaceId: 'w2' });
+    const state = makeState([recipient, worker, other]);
+    const fallback = vi.fn(() => 'direct-control');
+    const t = MESSAGES[language];
+    const render = (session: SessionSummary, snapshot = state, showNativeQueue = false) =>
+      renderToStaticMarkup(createElement(ObservedPromptDestination, {
+        t, agents, state: snapshot, session, showNativeQueue, renderFreeFallback: fallback,
+      }));
+    for (const session of state.sessions) drafts.entry(composerDraftKey(session)).setText('draft-' + session.id);
+    expect(render(worker)).not.toContain(t.observer.pinPrompt);
+    expect(pins.pin(state, recipient)).toBe(true);
+    for (const native of [false, true]) {
+      const html = render(worker, state, native);
+      expect(html).toContain(t.observer.unpinPrompt);
+      expect(html).toContain('draft-recipient');
+      expect(html).not.toContain('draft-worker');
+      expect(html.match(/<textarea/g)).toHaveLength(1);
+      const blocked = render(worker, makeState([worker, other]), native);
+      expect(blocked).toContain(t.observer.unpinPrompt);
+      expect(blocked).not.toContain('<textarea');
+      expect(blocked).not.toContain('draft-');
+    }
+    expect(fallback).not.toHaveBeenCalled();
+    expect(render(other)).toContain('draft-other');
+    pins.unpin(state, 'w1');
+    expect(render(worker)).toContain('draft-worker');
+    expect(render(recipient)).toContain('draft-recipient');
   });
 });

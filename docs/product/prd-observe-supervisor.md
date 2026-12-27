@@ -26,6 +26,20 @@ Input requests and inspector controls still belong to the inspected session.
 Use **Open pinned session** to read the reply. **Unpin** restores the selected
 conversation’s composer and its own draft.
 
+### Office and Chat continuity (#181)
+
+Opening an observed lead in the Office session dialog or inspecting an observed
+session in Chat uses the same project pin. The banner names the recipient.
+The transcript, native queue, approval cards and inspector remain with the
+inspected session. The managed Office dock and managed Chat sessions continue
+to use their own targets. Selecting a different project never changes its pin.
+
+Use **Unpin** to return to the inspected conversation. A missing pinned
+recipient suppresses the primary composer until recovery or explicit unpin.
+Queued attachment drafts stay in memory for their original recipient when
+switching pages. Acknowledged sends clear only the submitted files. Closing
+the client discards unsent files.
+
 The client remembers the pin in memory for the current host, profile and
 workspace. Reloading or opening a separate tab starts without that preference.
 A paused, missing or changed owner blocks the pinned composer until the same

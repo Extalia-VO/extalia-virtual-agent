@@ -1,4 +1,3 @@
-import { ObservedInputCards } from '../observe/ObservedInputCards';
 import { sourceLabel } from '@extalia/core';
 import type { AgentHostApi, ApprovalDecisionInput, FileSystemCapability, HostState, ProjectProvisionMode, SessionSummary, WorkspaceSystemReport } from '@extalia/platform';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -6,8 +5,7 @@ import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
 import { Composer, type ComposerSend } from './Composer';
-import { ObservedCodexPromptComposer } from '../observe/ObservedCodexPromptComposer';
-import { supportsObservedPromptQueue } from '../observe/observedCodexPromptModel';
+import { ObservedPromptDestination } from '../observe/ObservedPromptDestination';
 import { ObservedSessionControl } from '../observe/ObservedSessionControl';
 import { ObservedHermesControls } from '../observe/ObservedHermesControls';
 import { attachmentPreviewLoader, sendPromptWithAttachments, uploadAttachments } from './attachments';
@@ -239,6 +237,14 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
     })),
   ];
 
+  const defaultComposer = () => (
+    <Composer t={t} agents={agents} session={session} workspaceId={workspace?.id ?? null} connectionId={!workspace && !session ? selectedConnectionId : undefined}
+      hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={modelChoicesKey(state, workspace, session, selectedConnectionId)}
+      running={running} waiting={waiting} readOnly={readOnly} stopping={activity.stopping} sendBlocked={workspaceReview.required}
+      onOpenContext={memoryScope ? openMemoryContext : undefined} contextPanelId={memoryScope ? memoryDetailsId : undefined}
+      onSend={send} onStop={() => { if (session) void guard(() => agents.cancel(session.id)); }} onSessionChanged={refreshState} />
+  );
+
   return (
     <div className={`chat chat-session-page ${listOpen ? 'list-open' : ''} ${drawerOpen ? 'inspector-open' : ''}`}>
       <aside className="chat-side" id="chat-sessions" aria-label={t.chat.sessions} inert={drawerOpen || undefined}>
@@ -376,19 +382,21 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
             workspaceReview.clear(); setError(null); onState(next); focusComposer();
           }} />
           {error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}
-          {session?.control === 'observed' && <ObservedInputCards t={t} sessionId={session.id} />}
 
           <div className="chat-learning-slot" ref={onLearningTarget} />
 
-          {session?.control === 'observed' && supportsObservedPromptQueue(session.observation?.sourceId)
-            ? <ObservedCodexPromptComposer key={session.id} t={t} agents={agents} session={session} />
-            : session?.control === 'observed' && agents.observedControlStatus && agents.dispatchObservedControl
-              ? <ObservedSessionControl key={session.id} t={t} agents={agents} session={session} />
-              : <Composer t={t} agents={agents} session={session} workspaceId={workspace?.id ?? null} connectionId={!workspace && !session ? selectedConnectionId : undefined}
-            hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={modelChoicesKey(state, workspace, session, selectedConnectionId)}
-            running={running} waiting={waiting} readOnly={readOnly} stopping={activity.stopping} sendBlocked={workspaceReview.required}
-            onOpenContext={memoryScope ? openMemoryContext : undefined} contextPanelId={memoryScope ? memoryDetailsId : undefined}
-            onSend={send} onStop={() => { if (session) void guard(() => agents.cancel(session.id)); }} onSessionChanged={refreshState} />}
+          {session?.control === 'observed' ? (
+            <ObservedPromptDestination
+              t={t}
+              agents={agents}
+              state={state}
+              session={session}
+              showNativeQueue
+              renderFreeFallback={() => agents.observedControlStatus && agents.dispatchObservedControl
+                ? <ObservedSessionControl key={session.id} t={t} agents={agents} session={session} />
+                : defaultComposer()}
+            />
+          ) : defaultComposer()}
         </div>
         </div>
         {drawerOpen && <button type="button" className="chat-inspector-backdrop" aria-label={t.observer.closeInspector} tabIndex={-1} onClick={closeInspector} />}
