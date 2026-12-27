@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.372] - 2026-12-27
+
+- Add a Rust admission policy and durable project reservations for the Smart Knowledge experiment (#186). The host still uses its existing learning schedule. This change starts no automatic model calls and writes no vault notes.
+
 ## [0.4.371] - 2026-11-28
 
 - Fix **Atomic Schedule Execution Commits & Windows CI Write Amplification (`ScheduleStore`, `GeneralScheduleManager`)**: add re-entrant `ScheduleStore.runAtomic()` and single-row `upsertScheduleState()` in [scheduleStore.ts](packages/host/src/scheduleStore.ts), combine `executeSchedule()` admission and settlement catalog updates with run-ledger transitions inside single `PRAGMA synchronous = FULL` transactions in [schedules.ts](packages/host/src/schedules.ts), add rollback atomicity test coverage in [scheduleLedger.test.ts](packages/host/test/scheduleLedger.test.ts), and adjust Windows soak timeout headroom in [scheduleSoakAndFaultMatrix.test.ts](packages/host/test/scheduleSoakAndFaultMatrix.test.ts).

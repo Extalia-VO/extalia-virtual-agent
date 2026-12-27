@@ -40,6 +40,7 @@
 
 mod candidate;
 mod capture;
+pub mod economy;
 #[cfg(test)]
 mod tests;
 

@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented in Rust core (GPT and Gemini, 2026-12-28) · #186 under #182 · [Economy admission](../modules/knowledge-memory.md#smart-knowledge-verification) passed 15 focused tests, including competing connections and restart recovery. Host grants, live budgets, review controls and provider integration remain pending.
+
 ### Universal Gateway v2 M4 & M5 foundation (2026-11-27, v0.4.362)
 
 - **Implemented and verified locally** (synthetic fixtures and loopback HTTP tests; live Meta WABA, Discord, and Telegram platform acceptance remain separate):
