@@ -596,9 +596,9 @@
     {
       "path": "packages/core/src/teams.ts",
       "category": "shared-backend-review",
-      "sha256": "0073b8ebe1f2a8af42d471663ebfb4cb553c0cd7ad343d63d3ea4364adf7ed64",
-      "loc": 724,
-      "bytes": 46191,
+      "sha256": "9fd2b9ac428b6159d86dfe6bb0ed4c353e53ab927cc483ac026d8f6f2c2e915e",
+      "loc": 795,
+      "bytes": 50277,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3344,9 +3344,9 @@
     {
       "path": "packages/runtime/src/delegation.ts",
       "category": "legacy-backend",
-      "sha256": "4c377d13e03f64291378e309e8a89d17fc48aad9e7b12e03160978fd2cf648c0",
-      "loc": 338,
-      "bytes": 22985,
+      "sha256": "5979e19c525f15d6e40c3251752d50c19cf6ffa7a4510e7aa932e39139312062",
+      "loc": 346,
+      "bytes": 23616,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3510,9 +3510,9 @@
     {
       "path": "packages/runtime/src/teamTool.ts",
       "category": "legacy-backend",
-      "sha256": "bac8054d23725f7016c269efd2b877f0b79290fd4139dae85a6dd843815dfefa",
-      "loc": 160,
-      "bytes": 10702,
+      "sha256": "9d4513486e230aaeca50f20394eb70e2ca59c73a2228470efb8db3e2bba98200",
+      "loc": 161,
+      "bytes": 10815,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },

@@ -1,7 +1,7 @@
 import { modelSelectionGuidePrompt, type ModelSelectionGuide, type ModelPlanningBasis } from './modelGuide.js';
 import { generateFullName, MEMBER_GENDERS, type MemberGender } from './names.js';
 import { assertNoCredentialFields } from './privacy.js';
-import { decode, object, oneOf, optionalText, text, timestamp, type DecodeResult } from './validation.js';
+import { decode, entityId, object, oneOf, optionalText, text, timestamp, type DecodeResult } from './validation.js';
 
 export type { MemberGender };
 
@@ -32,10 +32,21 @@ export interface TeamMember {
   scope?: string[];
   /** Workspace-relative paths the member must never edit; they win over `scope`. */
   forbidden?: string[];
+  /** Optional execution target; absent or `{ kind: 'native' }` runs as a Native worker. */
+  executionTarget?: TeamMemberExecutionTarget;
 }
 
 export type MemberAccess = 'read' | 'write';
 export const MEMBER_ACCESS: readonly MemberAccess[] = ['read', 'write'];
+
+export const TEAM_MEMBER_EXECUTION_TARGET_KINDS = ['native', 'managed-runtime', 'observed-session'] as const;
+export type TeamMemberExecutionTargetKind = (typeof TEAM_MEMBER_EXECUTION_TARGET_KINDS)[number];
+
+/** Additive execution target for a team member; non-native kinds are parsed strictly but not yet executable. */
+export type TeamMemberExecutionTarget =
+  | { kind: 'native' }
+  | { kind: 'managed-runtime'; runtimeId: string }
+  | { kind: 'observed-session'; sessionId: string };
 
 /** User-approved model access on an additional saved connection. */
 export interface TeamConnection {
@@ -160,6 +171,62 @@ function connectionList(raw: unknown): TeamConnection[] | undefined {
   });
 }
 
+function assertExactKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.includes(key)) throw new Error(`${field}: unexpected field "${String(key)}".`);
+  }
+}
+
+function executionTargetId(raw: unknown, field: string): string {
+  const id = entityId(raw, field);
+  if (id.includes('\0')) throw new Error(`${field}: must be plain text.`);
+  return id;
+}
+
+function readExecutionTarget(raw: unknown, field: string): TeamMemberExecutionTarget {
+  const value = object(raw, field);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error(`${field}: expected a plain object.`);
+  const kind = oneOf(value.kind, TEAM_MEMBER_EXECUTION_TARGET_KINDS, `${field}.kind`);
+  switch (kind) {
+    case 'native':
+      assertExactKeys(value, ['kind'], field);
+      return { kind: 'native' };
+    case 'managed-runtime':
+      assertExactKeys(value, ['kind', 'runtimeId'], field);
+      return { kind: 'managed-runtime', runtimeId: executionTargetId(value.runtimeId, `${field}.runtimeId`) };
+    case 'observed-session':
+      assertExactKeys(value, ['kind', 'sessionId'], field);
+      return { kind: 'observed-session', sessionId: executionTargetId(value.sessionId, `${field}.sessionId`) };
+  }
+}
+
+/** Strict pure parser for planned member execution targets. Parsing a target does not imply runtime support. */
+export function parseTeamMemberExecutionTarget(raw: unknown, field = 'executionTarget'): DecodeResult<TeamMemberExecutionTarget> {
+  return decode(() => readExecutionTarget(raw, field));
+}
+
+/** Refusal reason when a member's executionTarget is malformed or not supported by Native delegation; undefined when absent or native. */
+export function memberExecutionTargetRefusal(member: Pick<TeamMember, 'name' | 'executionTarget'>): string | undefined {
+  if (member.executionTarget === undefined) return undefined;
+  const parsed = parseTeamMemberExecutionTarget(member.executionTarget, 'executionTarget');
+  const label = member.name || 'this member';
+  if (!parsed.ok) return `Cannot delegate to ${label}: invalid executionTarget (${parsed.errors.join(' ')}). Only native execution targets are supported.`;
+  if (parsed.value.kind !== 'native') {
+    return `Cannot delegate to ${label}: executionTarget "${parsed.value.kind}" is not supported yet; only native execution targets are supported.`;
+  }
+  return undefined;
+}
+
+function readSupportedExecutionTarget(raw: unknown, field: string): TeamMemberExecutionTarget | undefined {
+  if (raw === undefined) return undefined;
+  const executionTarget = readExecutionTarget(raw, field);
+  if (executionTarget.kind !== 'native') {
+    throw new Error(`${field}: "${executionTarget.kind}" targets are not supported yet; only "native" is supported.`);
+  }
+  return executionTarget;
+}
+
 function decodeMember(raw: unknown, index: number, allowed: ReadonlySet<string>, connections: readonly TeamConnection[]): TeamMember {
   const field = `members[${index}]`;
   const value = object(raw, field);
@@ -179,9 +246,11 @@ function decodeMember(raw: unknown, index: number, allowed: ReadonlySet<string>,
   const access = value.access === undefined ? undefined : oneOf(value.access, MEMBER_ACCESS, `${field}.access`);
   const scope = pathList(value.scope, `${field}.scope`);
   const forbidden = pathList(value.forbidden, `${field}.forbidden`);
+  const executionTarget = readSupportedExecutionTarget(value.executionTarget, `${field}.executionTarget`);
   return {
     id, name, ...(gender ? { gender } : {}), role, ...(task ? { task } : {}), models, ...(connectionId ? { connectionId } : {}),
     ...(soul ? { soul } : {}), ...(access ? { access } : {}), ...(scope?.length ? { scope } : {}), ...(forbidden?.length ? { forbidden } : {}),
+    ...(executionTarget ? { executionTarget } : {}),
   };
 }
 
@@ -691,7 +760,9 @@ export function parseTeamPlanResult(reply: string, request: TeamPlanRequest, new
     const models = preserved ? [...previous.models] : [...new Set(listed.filter((model): model is string => typeof model === 'string').map(model => model.trim()))]
       .filter(model => pool.models.includes(model)).slice(0, MAX_MEMBER_MODELS);
     if (!preserved && pool.models.length && !models.length) throw new Error(`${field}.models: no allowed model.`);
-    return { role, task, soul, why, models };
+    if (previous) readSupportedExecutionTarget(previous.executionTarget, `members[${index}].executionTarget`);
+    const executionTarget = readSupportedExecutionTarget(entry.executionTarget, `${field}.executionTarget`);
+    return { role, task, soul, why, models, ...(executionTarget ? { executionTarget } : {}) };
   });
   let allowed = request.allowedModels;
   if (pool.choosing) {
@@ -701,12 +772,12 @@ export function parseTeamPlanResult(reply: string, request: TeamPlanRequest, new
     allowed = listed.length === used.length && used.every(model => listed.includes(model)) ? listed : used;
   }
   const reasons: Record<string, string> = {};
-  const members = entries.map(({ role, task, soul, why, models }, index): TeamMember => {
+  const members = entries.map(({ role, task, soul, why, models, executionTarget }, index): TeamMember => {
     const previous = kept[index];
     const identity = previous ? undefined : identities[index - kept.length]!;
     const member: TeamMember = previous
-      ? { ...keptFields(previous), role, task, models, soul }
-      : { id: newId(), name: identity!.name, gender: identity!.gender, role, task, models, soul };
+      ? { ...keptFields(previous), role, task, models, soul, ...(executionTarget ? { executionTarget } : {}) }
+      : { id: newId(), name: identity!.name, gender: identity!.gender, role, task, models, soul, ...(executionTarget ? { executionTarget } : {}) };
     if (why) reasons[member.id] = why;
     return member;
   });

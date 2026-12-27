@@ -91,6 +91,7 @@ export function createManageTeamTool(options: ManageTeamOptions): ToolDefinition
       target: 'team',
     }),
     async run(input) {
+      if ('executionTarget' in input) return { ok: false, output: 'manage_team cannot set execution targets.' };
       const current = options.getTeam();
       if (input.action === 'list') return { ok: true, output: describeTeam(current) };
       const members: TeamMember[] = (current?.members ?? []).map(member => ({ ...member }));

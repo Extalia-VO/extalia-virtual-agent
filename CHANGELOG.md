@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.372] - 2026-12-27
+
+- Reject unsupported or malformed team execution targets before Native delegation. Preserve legacy teams and explicit Native members (#171).
+
 ## [0.4.371] - 2026-11-28
 
 - Fix **Atomic Schedule Execution Commits & Windows CI Write Amplification (`ScheduleStore`, `GeneralScheduleManager`)**: add re-entrant `ScheduleStore.runAtomic()` and single-row `upsertScheduleState()` in [scheduleStore.ts](packages/host/src/scheduleStore.ts), combine `executeSchedule()` admission and settlement catalog updates with run-ledger transitions inside single `PRAGMA synchronous = FULL` transactions in [schedules.ts](packages/host/src/schedules.ts), add rollback atomicity test coverage in [scheduleLedger.test.ts](packages/host/test/scheduleLedger.test.ts), and adjust Windows soak timeout headroom in [scheduleSoakAndFaultMatrix.test.ts](packages/host/test/scheduleSoakAndFaultMatrix.test.ts).

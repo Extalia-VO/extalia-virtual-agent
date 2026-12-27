@@ -1,4 +1,4 @@
-import { MAX_NATIVE_TEAM_CONCURRENT, TASK_TIERS, type TaskTier, type TeamMember, type WorkspacePermissions } from '@extalia/core';
+import { MAX_NATIVE_TEAM_CONCURRENT, TASK_TIERS, memberExecutionTargetRefusal, type TaskTier, type TeamMember, type WorkspacePermissions } from '@extalia/core';
 import type { EventBody } from '@extalia/protocol';
 import { createFallbackProvider, modelChain } from './fallback.js';
 import type { SessionPermissionMode } from '@extalia/core';
@@ -215,12 +215,20 @@ export function createDelegationTool(options: DelegationOptions): ToolDefinition
       const member = input.member ? findTeamMember(members(), input.member) : undefined;
       return { label: `Delegating${member ? ` to ${member.name}` : ''}: ${task.length > 60 ? `${task.slice(0, 59)}…` : task}`, target: member?.name ?? input.tier ?? 'standard' };
     },
+    precheck: input => {
+      if ('executionTarget' in input) return 'delegate_task cannot override the configured executionTarget.';
+      const member = input.member?.trim() ? findTeamMember(members(), input.member) : undefined;
+      return member ? memberExecutionTargetRefusal(member) : undefined;
+    },
     async run(input, context) {
+      if ('executionTarget' in input) return { ok: false, output: 'delegate_task cannot override the configured executionTarget.' };
       if (options.requireMember && !input.member?.trim()) return { ok: false, output: 'Choose a configured team member for delegation. Anonymous workers are unavailable in this session.' };
       const member = input.member?.trim() ? findTeamMember(members(), input.member) : undefined;
       if (input.member?.trim() && !member) {
         return { ok: false, output: members().length ? `There is no team member "${input.member}". Members: ${roster()}.` : 'This session has no subagent team; leave out member.' };
       }
+      const targetRefusal = member ? memberExecutionTargetRefusal(member) : undefined;
+      if (targetRefusal) return { ok: false, output: targetRefusal };
       if (used >= limit()) {
         return { ok: false, output: `The delegation limit for this turn (${limit()}) is reached. Do the remaining work yourself.` };
       }

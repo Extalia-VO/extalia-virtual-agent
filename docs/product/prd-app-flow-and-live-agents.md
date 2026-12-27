@@ -393,6 +393,11 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+### Observe supervisor and worker ownership (#171)
+
+- Implemented on the feature branch. [Supervisor roadmap](prd-observe-supervisor.md) (#172) tracks later stages. Team decoding, generated plans, team edits and direct delegation reject unsupported execution targets before Native work. Legacy teams remain compatible.
+- Verified 724 Core and Runtime tests across 51 files. Cross-runtime dispatch, supervisor selection and reviewed Obsidian writes remain future work. See #171 for integration checks.
+
 ### Universal Gateway v2 M4 & M5 foundation (2026-11-27, v0.4.362)
 
 - **Implemented and verified locally** (synthetic fixtures and loopback HTTP tests; live Meta WABA, Discord, and Telegram platform acceptance remain separate):
