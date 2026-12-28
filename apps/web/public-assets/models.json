@@ -277,8 +277,8 @@
     },
     {
       "path": "avatars/outfits/female/outfit-source-jumper-skirt.glb",
-      "sha256": "ffd0aef0ba29673be840a362bbf02291e202843299f5854ee7e1960dfc2d2b06",
-      "bytes": 1254336,
+      "sha256": "6f8ae005c01ef28bb0ad0bc0e180c4d3d5c51467fca63da950feaa793e9bb929",
+      "bytes": 1254340,
       "license": "CC-BY-4.0",
       "provenance": {
         "kind": "third-party-derived",
@@ -343,8 +343,8 @@
     },
     {
       "path": "avatars/outfits/male/outfit-prom-suit.glb",
-      "sha256": "2892297b04557203a611ca1243f0d95bae5394426461bc6b2ee58b2f06452657",
-      "bytes": 878416,
+      "sha256": "9a1e16a4d53fb00e28999bb2565535a80a19ed27e0602bea1dd92193260d7fcb",
+      "bytes": 878412,
       "license": "CC-BY-4.0",
       "provenance": {
         "kind": "third-party-derived",
@@ -431,7 +431,7 @@
     },
     {
       "path": "avatars/wardrobe/female/outer/cloth-jacket.glb",
-      "sha256": "2da744810c1a614beeddffb72fe1ed1b3e44871c8f2cefd0c9d5f14cafeddd1d",
+      "sha256": "98e21f243abd50a27d857051f2037461c7c419671e3e0634b92315324162d794",
       "bytes": 384048,
       "license": "CC-BY-4.0",
       "provenance": {

@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.4.388] - 2026-12-28
 
-- Lower the formal suit and jumper collars, tailor the pink jacket and its undershirt, and smooth the green jumper waist. Keep the bodice from pulling on the sleeves as arms move.
+- Tailor the suit shoulders and collar, fit the pink jacket over its shirt, and smooth the green jumper waist. The new Office models keep the sleeves clear of the bodice and drape the skirt over the knees when seated.
 
 ## [0.4.387] - 2026-12-28
 

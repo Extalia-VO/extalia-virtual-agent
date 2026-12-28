@@ -393,7 +393,7 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
-- Implemented locally (GPT and Gemini, 2026-12-28) · Refined neckline clearance, jacket and undershirt fit, jumper sleeve binding and waist continuity. Reviewed the production avatar components from three angles and in walking, sitting and typing poses. The existing seated skirt hem still needs a separate drape pass.
+- Implemented locally (GPT and Gemini, 2026-12-28) · Tailored the three published Office garments in Blender with Astra review. The GLBs contain the collar, lining, waist, sleeve weights and seated skirt shapes. Only the shared neck edge and undershirt need runtime fitting. Reviewed the production avatar components from front, side and back, including walking, typing and sitting at several heights.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · #193 and #194. Observe Team records quota handoffs for supervisor review. Office corrects garment binding and covered accessories. Verify cross-platform builds before release.
 

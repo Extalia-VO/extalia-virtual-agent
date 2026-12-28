@@ -5122,16 +5122,6 @@
       "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },
     {
-      "path": "apps/web/src/office/scene/avatars/refineJacket.ts",
-      "category": "ui",
-      "runtimeSignature": "84c76dc549d4b6c9d35b2e4ff48b47eb93d4a7ca5f808e178755a95b7d64f7d3"
-    },
-    {
-      "path": "apps/web/src/office/scene/avatars/refineJumper.ts",
-      "category": "ui",
-      "runtimeSignature": "84c76dc549d4b6c9d35b2e4ff48b47eb93d4a7ca5f808e178755a95b7d64f7d3"
-    },
-    {
       "path": "apps/web/src/office/scene/avatars/reviewedSourceGarments.ts",
       "category": "ui",
       "runtimeSignature": "734ebf0b095afba20cfee776606b96909bed64e4ccc8e440584fca7225a4a8aa"
@@ -5184,7 +5174,7 @@
     {
       "path": "apps/web/src/office/scene/avatars/sourceGarmentFit.ts",
       "category": "ui",
-      "runtimeSignature": "3a62f58292693d2d4c4055d99116e3afa8ac2989291d30d8026f52ddfb235fca"
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },
     {
       "path": "apps/web/src/office/scene/avatars/sourceGarmentWeights.ts",
