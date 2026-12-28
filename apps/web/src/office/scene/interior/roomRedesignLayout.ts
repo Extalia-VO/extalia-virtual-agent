@@ -76,7 +76,7 @@ function meetingLayout(roomId: MeetingRoomId) {
     ...blueprint,
     roomSize: [16, 14] as const,
     chairs: meetingSeatLayout(blueprint.seats, blueprint.tableLength, blueprint.tableWidth).slice(0, blueprint.seats),
-    rug: { position: [0.55, 0.105, 0.25] as const, size: [blueprint.tableLength + 2.1, 5.5] as const },
+    rug: { position: [0.55, 0.0009, 0.25] as const, size: [blueprint.tableLength + 2.1, 5.5] as const },
     // Furniture below is room-local; presentation targets remain furniture-local.
     credenza: { position: [4.9, 0, 5.9] as const, rotationY: Math.PI, size: [3.6, 0.65] as const },
     planters: [[6.95, 0, -5.8], [-6.95, 0, 5.8]] as const,

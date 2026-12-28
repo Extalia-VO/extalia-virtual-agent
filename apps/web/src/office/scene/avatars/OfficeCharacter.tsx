@@ -1,4 +1,6 @@
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { MeetingContext, MeetingAtTable, meetingTableContact } from './MeetingAtTable';
+import { writeMeetingHands, meetingRole } from './meetingActivity';
+import { Suspense, useContext, useEffect, useMemo, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { Matrix4, Quaternion, Vector3 } from 'three';
@@ -75,6 +77,7 @@ function CharacterMesh({ visual, seated, typing, reducedMotion, motion, desk, re
   resourceId?: string | undefined; visual: AvatarVisualConfig; seated: boolean; typing: boolean; reducedMotion: boolean; seatHeight?: number | undefined; seatFront?: number | undefined; motion?: CharacterMotion | undefined; desk?: DeskReach | undefined;
   expressionId?: string | undefined; expressionState?: CharacterExpressionState | undefined;
 }) {
+  const meeting = useContext(MeetingContext);
   const rig = useMemo(() => characterRig(visual), [visual]);
   const facialPose = useMemo(() => createFacialPose(), []);
   const gait = useMemo(() => gaitParameters({ gait: visual.gait, ...(visual.heightMeters ? { heightCm: visual.heightMeters * 100 } : {}) }), [visual.gait, visual.heightMeters]);
@@ -146,6 +149,7 @@ function CharacterMesh({ visual, seated, typing, reducedMotion, motion, desk, re
     // Hand goals at the desk (wrist targets and IK strength), glided between clips.
     const goals = handGoals.current ??= { shown: createHandGoals(), target: createHandGoals() };
     writeHandGoals(goals.target, clip, time, 0, reach, rig.motion.gestureAmount, sit, walk, seatHeight, motion?.carry ?? 0);
+    if (meeting) writeMeetingHands(goals.target, meeting, time, clip === 'chat-talk');
     if (atFitness && sit > 0.95 && (clip === "cycle" || resourceId === FITNESS_BLUEPRINT.cableRow.id)) {
       for (const index of [0, 1] as const) {
         const goal = fitnessHandGoal(resourceId, index ? 1 : -1, equipment);
@@ -352,9 +356,14 @@ export function OfficeCharacter({ agent, position, rotationY = 0, seated = false
   const typing = seated && !agent.meeting && (agent.control === 'managed' || Boolean(agent.live)) && agent.running && agent.status === 'working';
   const expressionState = expressionStateForAgent(agent);
   useEffect(() => bindCharacterExpression(agent.id, { state: expressionState, motion }), [agent.id, expressionState, motion]);
+  const contact = seated && agent.meeting ? meetingTableContact(resourceId) : undefined;
+  const role = contact && agent.meeting ? meetingRole(agent.meeting, agent.agentId) : undefined;
+  const body = <CharacterBody id={lookSeed(agent.id, agent.look)} appearance={appearance} presentation={agent.look?.presentation} seated={seated} typing={typing} seatHeight={seatHeight} seatFront={seatFront} reducedMotion={reducedMotion} motion={motion} desk={desk} resourceId={resourceId} expressionId={agent.id} expressionState={expressionState} />;
   const pick = (event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onSelect(agent.id); };
   return <group position={position} rotation={[0, rotationY, 0]} onClick={pick} raycast={visibleCharacterRaycast}>
-    <CharacterBody id={lookSeed(agent.id, agent.look)} appearance={appearance} presentation={agent.look?.presentation} seated={seated} typing={typing} seatHeight={seatHeight} seatFront={seatFront} reducedMotion={reducedMotion} motion={motion} desk={desk} resourceId={resourceId} expressionId={agent.id} expressionState={expressionState} />
+    {role && contact && agent.meeting
+      ? <MeetingAtTable key={agent.meeting.meetingId} role={role} contact={contact} motion={motion} reducedMotion={reducedMotion}>{body}</MeetingAtTable>
+      : body}
     {/* Invisible pick volume: clicks select, and R3F's own pointer raycast reveals the tag on hover (frontmost character only). */}
     <mesh position={[0, seated ? 0.7 : 0.9, seated ? 0.16 : 0]}
       onPointerOver={onHoverStart && (event => { event.stopPropagation(); onHoverStart(); })}

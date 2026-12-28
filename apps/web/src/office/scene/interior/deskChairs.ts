@@ -15,10 +15,11 @@ export const CHAIR_TURN = 0.5;
 export const CHAIR_RATE = 16;
 
 const DESK_CHAIRS: ReadonlySet<string> = new Set(OFFICE_RESOURCES
-  .filter(resource => resource.kind === 'workstation' && resource.interaction.seatStyle === 'office' && !FACILITY_RESERVED_RESOURCE_IDS.has(resource.id))
+  .filter(resource => resource.kind === 'meeting-seat' ||
+    (resource.kind === 'workstation' && resource.interaction.seatStyle === 'office' && !FACILITY_RESERVED_RESOURCE_IDS.has(resource.id)))
   .map(resource => resource.id));
 
-/** A workstation chair (never sofas, lounge chairs, stools or staff stations). */
+/** A workstation or meeting chair (never sofas, lounge chairs, stools or staff stations). */
 export function isDeskChair(resourceId: string | undefined): boolean {
   return resourceId !== undefined && DESK_CHAIRS.has(resourceId);
 }

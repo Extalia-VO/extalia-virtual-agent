@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.389] - 2026-12-28
+
+- Align the carpet with the floor in meeting rooms A and B and roll the chairs as participants sit down and stand up. Give each meeting a consistent mix of a facilitator, note-takers, listeners and laptop users. Participants pull a closed laptop from under the table before opening it and lighting the screen.
+
 ## [0.4.388] - 2026-12-28
 
 - Keep suit trousers attached to the hips when typing, smooth the casual trouser seat and cuffs, and cover the soles of the shoes.

@@ -1,5 +1,6 @@
- 
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { MeetingContext } from './MeetingAtTable';
+import { writeMeetingHands } from './meetingActivity';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import type { Group, Material, Mesh, Object3D } from 'three';
@@ -138,6 +139,7 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
   /** Desk the character sits at (the single desk without one). */
   desk?: DeskReach | undefined;
 }) {
+  const meeting = useContext(MeetingContext);
   const hostScene = useThree(state => state.scene);
   const female = presentationPreset(visual.presentation) === 'feminine';
   // Source packs are uncompressed: avoid Draco network downloads and an unused WebAssembly decoder.
@@ -535,6 +537,7 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
     const actTime = time * rig.motion.tempo + rig.motion.phaseOffset;
     const goals = goalsRef.current ??= { shown: createHandGoals(), target: createHandGoals() };
     writeHandGoals(goals.target, clip, actTime, 0, reach, rig.motion.gestureAmount, sit, walk, seatHeight, motion?.carry ?? 0);
+    if (meeting) writeMeetingHands(goals.target, meeting, time, clip === 'chat-talk');
     if (atFitness && sit > 0.95 && (clip === "cycle" || resourceId === FITNESS_BLUEPRINT.cableRow.id)) {
       for (const index of [0, 1] as const) {
         const goal = fitnessHandGoal(resourceId, index ? 1 : -1, equipment);

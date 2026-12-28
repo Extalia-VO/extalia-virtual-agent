@@ -5102,9 +5102,29 @@
       "runtimeSignature": "78e18d65b193624b8872ff8aff19b416bdaab595f3c66772a9fd9d7f1bf2451e"
     },
     {
+      "path": "apps/web/src/office/scene/avatars/meetingActivity.ts",
+      "category": "ui",
+      "runtimeSignature": "9ee47a26c38c58fa1b011b5636b242adf37be0f411f68d269a2ad0a5e7d3e794"
+    },
+    {
+      "path": "apps/web/src/office/scene/avatars/MeetingAtTable.tsx",
+      "category": "ui",
+      "runtimeSignature": "a33e8a9be3667db2f66d2040f093878b1336876b3dbccb41943548395d967df8"
+    },
+    {
+      "path": "apps/web/src/office/scene/avatars/meetingPropPose.ts",
+      "category": "ui",
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
+    },
+    {
+      "path": "apps/web/src/office/scene/avatars/MeetingProps.tsx",
+      "category": "ui",
+      "runtimeSignature": "b1754ed74b065dee6a211c44c2f79ab70b41f6783b5c4272e77db8b700cf4620"
+    },
+    {
       "path": "apps/web/src/office/scene/avatars/OfficeCharacter.tsx",
       "category": "ui",
-      "runtimeSignature": "9427c9ae6e4876b37664c0c55a6120c5c8f4acc530fa8a02c5389f8a2b8c65b7"
+      "runtimeSignature": "94711f251ab7205f7f33c3e76a413462b7beb7cfff76f6095e5c7e2ffa78f56a"
     },
     {
       "path": "apps/web/src/office/scene/avatars/outfitCatalog.ts",
@@ -5189,7 +5209,7 @@
     {
       "path": "apps/web/src/office/scene/avatars/SourceHumanoid.tsx",
       "category": "ui",
-      "runtimeSignature": "2f83364e5eb5db2651d9ac8d30fe1f12be8efe7f23c48bd10581ebadd5aaad04"
+      "runtimeSignature": "f3c24f6ba23d051847dcb22d72de458726ad6435de0dfedc13d664e9828eac44"
     },
     {
       "path": "apps/web/src/office/scene/avatars/sourceLimbWeights.ts",

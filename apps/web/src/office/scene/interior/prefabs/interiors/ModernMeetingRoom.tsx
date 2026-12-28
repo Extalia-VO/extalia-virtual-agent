@@ -14,8 +14,11 @@ export function ModernMeetingRoom({ roomId, screenData }: {
   const presentationX = layout.furnitureLocal[0] + layout.presentationWall.position[0] + 0.085;
 
   return <group name={`${roomId}-contemporary-interior`}>
-    <ZonedRug {...layout.rug} cool={cool} />
-    <MeetingRoomFurniture position={[layout.furnitureLocal[0], 0, layout.furnitureLocal[1]]}
+    {/* Inlaid carpet shares the chair and shoe plane. Keep only a thin finish above the floor. */}
+    <group position={[...layout.rug.position]} scale={[1, .05, 1]}>
+      <ZonedRug position={[0, 0, 0]} size={layout.rug.size} cool={cool} />
+    </group>
+    <MeetingRoomFurniture roomId={roomId} position={[layout.furnitureLocal[0], 0, layout.furnitureLocal[1]]}
       blueprint={layout} screenData={screenData} />
 
     {/* Presentation-wall ribs stop short of both the display controls and whiteboard. */}

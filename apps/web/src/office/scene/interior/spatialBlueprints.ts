@@ -339,6 +339,8 @@ export const MEETING_INTERACTION_TARGETS = Object.freeze({
 });
 
 /** Seat centers are local to MeetingRoomFurniture; +Z is the entrance-side axis. */
+// With the chair tucked in, leave room for the armrests and keep the keyboard within reach.
+const MEETING_CHAIR_GAP = .43;
 export function meetingSeatLayout(seats: number, tableLength: number, tableWidth = 1.65) {
   const perSide = Math.max(2, Math.ceil((seats - 2) / 2));
   const sideXs = Array.from({ length: perSide }).map((_, i) =>
@@ -346,11 +348,11 @@ export function meetingSeatLayout(seats: number, tableLength: number, tableWidth
   );
   return [
     ...sideXs.flatMap((x) => [
-      { position: [x, 0, tableWidth / 2 + 0.725] as [number, number, number], rotationY: Math.PI },
-      { position: [x, 0, -tableWidth / 2 - 0.725] as [number, number, number], rotationY: 0 }
+      { position: [x, 0, tableWidth / 2 + MEETING_CHAIR_GAP] as [number, number, number], rotationY: Math.PI },
+      { position: [x, 0, -tableWidth / 2 - MEETING_CHAIR_GAP] as [number, number, number], rotationY: 0 }
     ]),
-    { position: [-tableLength / 2 - 0.75, 0, 0] as [number, number, number], rotationY: Math.PI / 2 },
-    { position: [tableLength / 2 + 0.75, 0, 0] as [number, number, number], rotationY: -Math.PI / 2 }
+    { position: [-tableLength / 2 - MEETING_CHAIR_GAP, 0, 0] as [number, number, number], rotationY: Math.PI / 2 },
+    { position: [tableLength / 2 + MEETING_CHAIR_GAP, 0, 0] as [number, number, number], rotationY: -Math.PI / 2 }
   ];
 }
 

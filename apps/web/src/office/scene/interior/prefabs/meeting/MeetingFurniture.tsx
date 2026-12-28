@@ -1,3 +1,4 @@
+import type { MeetingRoomId } from "../../roomRedesignLayout";
 import type { SmartScreenData } from "../../screenData";
 import { useSolarEnvironment } from "../../../Environment";
 import { FixtureSpotLight } from "../architecture/FixtureSpotLight";
@@ -112,11 +113,13 @@ export function MeetingTable({
  * `roomSize` is required so the display can hug the actual room wall.
  */
 export function MeetingRoomFurniture({
+  roomId,
   position = [0, 0, 0],
   blueprint,
   screenData
 }: {
   position?: [number, number, number];
+  roomId: MeetingRoomId;
   blueprint: MeetingRoomBlueprint;
   screenData: SmartScreenData;
 }) {
@@ -127,7 +130,7 @@ export function MeetingRoomFurniture({
       <MeetingTable length={blueprint.tableLength} width={blueprint.tableWidth} />
 
       {chairPositions.map((chair, i) => (
-        <OfficeChair key={`chair-${i}`} {...chair} />
+        <OfficeChair key={`chair-${i}`} resourceId={`${roomId}.seat-${i + 1}`} {...chair} />
       ))}
 
       {/*
