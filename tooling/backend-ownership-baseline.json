@@ -700,9 +700,9 @@
     {
       "path": "packages/host/src/builtinSkills.ts",
       "category": "legacy-backend",
-      "sha256": "8143c4365aa7841e0e5135a4f8f7a9595c8727a55ff4542510b88757c7bd2735",
-      "loc": 189,
-      "bytes": 17116,
+      "sha256": "5eab1f92adaae09f837e79c74e380378b280f18b65150d7d2010e23577e465c6",
+      "loc": 192,
+      "bytes": 17544,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -1825,6 +1825,18 @@
       "unresolvedRuntimeImports": 0
     },
     {
+      "path": "packages/host/src/observeCodexQuota.ts",
+      "category": "legacy-backend",
+      "sha256": "426c0817e5dd0532a6a6dc71ea5d97259f2f09218c77a994c334bb0fdeefb1d1",
+      "loc": 391,
+      "bytes": 11719,
+      "effectKinds": [
+        "node-builtin",
+        "runtime-call"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
       "path": "packages/host/src/observedAntigravityNativeQueue.ts",
       "category": "legacy-backend",
       "sha256": "275c384b4a99a41e1b99de8c103b5aaa23e47309a3852701521c9b2800fd0f9d",
@@ -2054,9 +2066,9 @@
     {
       "path": "packages/host/src/observeTeam.ts",
       "category": "legacy-backend",
-      "sha256": "8da1d85eccde32b8c6584ad27d216a336c090c4f8afbb4d2c46e5b9557a5036b",
-      "loc": 267,
-      "bytes": 15276,
+      "sha256": "699ff7fa5a68b1e29f2ecc143508f9a1fc6e699d7bfdabf7d5f2b6d05690b1cf",
+      "loc": 281,
+      "bytes": 16174,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2065,18 +2077,18 @@
     {
       "path": "packages/host/src/observeTeamAdapters.ts",
       "category": "legacy-backend",
-      "sha256": "3984179be0b09731c85b082f29bd9efff64c0ff6e0efd9d754200ad8669bf685",
-      "loc": 43,
-      "bytes": 2328,
+      "sha256": "ca71ea3fa4c7165ed3fbaa22a01ecaaea8334e514d0340120f2e3f0fd48e9e8d",
+      "loc": 46,
+      "bytes": 2619,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
     {
       "path": "packages/host/src/observeTeamCli.ts",
       "category": "legacy-backend",
-      "sha256": "fffb6f5cfe934d355ac4f07474b40346b6573a6f16e641a87cc9225a67e1a086",
-      "loc": 1165,
-      "bytes": 45469,
+      "sha256": "e9e33a9b4323db200ed6e7b8e8cc23399d270ba31cf631d7abe7ee1310262ae3",
+      "loc": 1193,
+      "bytes": 47188,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2929,6 +2941,15 @@
       "sha256": "2dbd2954c15c0c0ca4690b1ed453cc34e9f71375b56139081c75b4b4cb96d069",
       "loc": 32,
       "bytes": 1734,
+      "effectKinds": [],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/platform/src/observeTeam.ts",
+      "category": "shared-backend-review",
+      "sha256": "02005e1b194dc894b970a7a71fcbae725dce08923fbe545aa3d828013f649299",
+      "loc": 57,
+      "bytes": 1825,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -4618,7 +4639,7 @@
     {
       "path": "apps/web/src/observe/ObserveTeam.tsx",
       "category": "ui",
-      "runtimeSignature": "2cf98dc18027d5a87503cc8644aaee01ca3d662f91f3b147bcb5eebe0211e8ca"
+      "runtimeSignature": "d097cd2c18fa50f212f138ef43cfe0bde0f250a80a1d4472697384e636ae0e16"
     },
     {
       "path": "apps/web/src/observe/useObservedRead.ts",
@@ -5151,6 +5172,11 @@
       "runtimeSignature": "84c76dc549d4b6c9d35b2e4ff48b47eb93d4a7ca5f808e178755a95b7d64f7d3"
     },
     {
+      "path": "apps/web/src/office/scene/avatars/sourceGarmentFit.ts",
+      "category": "ui",
+      "runtimeSignature": "7ef799aeacdb3e3903f719ca18ae2fcbbcc72fe5d9a1230c4ddee73f9011ea25"
+    },
+    {
       "path": "apps/web/src/office/scene/avatars/sourceGarmentWeights.ts",
       "category": "ui",
       "runtimeSignature": "84c76dc549d4b6c9d35b2e4ff48b47eb93d4a7ca5f808e178755a95b7d64f7d3"
@@ -5163,7 +5189,7 @@
     {
       "path": "apps/web/src/office/scene/avatars/SourceHumanoid.tsx",
       "category": "ui",
-      "runtimeSignature": "7932c3e7c63a1d7bb83da32e0ab0de80b2e147adf79628bae9ff6c1520027b9a"
+      "runtimeSignature": "2f83364e5eb5db2651d9ac8d30fe1f12be8efe7f23c48bd10581ebadd5aaad04"
     },
     {
       "path": "apps/web/src/office/scene/avatars/sourceLimbWeights.ts",
@@ -7027,11 +7053,6 @@
     },
     {
       "path": "packages/platform/src/observedUserInput.ts",
-      "category": "boundary-contract",
-      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
-    },
-    {
-      "path": "packages/platform/src/observeTeam.ts",
       "category": "boundary-contract",
       "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },

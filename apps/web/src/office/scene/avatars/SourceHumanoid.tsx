@@ -41,6 +41,7 @@ import { footwearFloorContact, nativeFootwearGeometry, sourceFootwearProfiles, w
 import { resolvedOriginalSetFeatures } from './sourceOriginalSetFeatures';
 import { nativeBodyWithoutHands } from './sourceOwnHandsGeometry';
 import { sourceUnderlayerFit } from './sourceUnderlayerFit';
+import { fitSourceGarment, runtimeFittedGarmentId } from './sourceGarmentFit';
 import { applyShoulderCorrectives, shoulderCorrectiveBindings } from './sourceShoulderCorrective';
 import { sourceWaistBacking } from './sourceWaistBacking';
 import { sourceCoveredSkin } from './sourceCoveredSkin';
@@ -268,6 +269,12 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
     }
     if (originalFeatures.ownHands) for (const mesh of curlMeshes) {
       mesh.geometry = nativeBodyWithoutHands(mesh, true);
+    }
+    const outfitFit = fittedOutfit ? runtimeFittedGarmentId(visual.clothing?.model) : undefined;
+    const outerFit = loadedParts.outer ? runtimeFittedGarmentId(selectedOuter) : undefined;
+    if (outfitFit || outerFit) for (const mesh of curlMeshes) {
+      const fit = mesh.name === SCAN_OUTFIT_MODEL ? outfitFit : mesh.name === 'WardrobePieceOuter' ? outerFit : undefined;
+      if (fit) mesh.geometry = fitSourceGarment(mesh, fit);
     }
     const upperLayers = curlMeshes.filter(mesh => fittedOutfit && mesh.name === SCAN_OUTFIT_MODEL
       || loadedParts.top && mesh.name === 'WardrobePieceTop' || loadedParts.outer && mesh.name === 'WardrobePieceOuter');

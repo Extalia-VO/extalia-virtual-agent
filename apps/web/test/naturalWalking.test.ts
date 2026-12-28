@@ -7,7 +7,7 @@ import { gaitParameters } from '../src/office/scene/avatars/gait';
 import { createMover, routeFrom, sendMover, setPace, stepMover, type ElevatorAccess, type MovementEnv } from '../src/office/scene/movement/mover';
 import { advanceNaturalWalk, createNaturalWalkState, naturalRoute, reconnectNaturalRoute, walkingSeed, type WalkingNeighbor, type WalkableSegment } from '../src/office/scene/movement/naturalWalking';
 import { tripPace } from '../src/office/scene/movement/pace';
-import { officeNavigation, type OfficeNavigation, type RouteStep } from '../src/office/scene/movement/navGraph';
+import { officeNavigation, planRoute, type OfficeNavigation, type RouteStep } from '../src/office/scene/movement/navGraph';
 
 const elevators: ElevatorAccess = { request() {}, waitingSlot: () => null, canBoard: () => false, standingPosition: () => null,
   confirmBoarded: () => false, canExit: () => false, confirmExited: () => false, release() {}, door: () => ({ x: 0, z: 0 }) };
@@ -58,7 +58,8 @@ describe('natural free-space walking', () => {
     expect(a).not.toEqual(naturalRoute(source, steps, nav, walkingSeed('b', 0), open));
     expect(a).not.toEqual(naturalRoute(source, steps, nav, walkingSeed('a', 1), open));
     for (const endpoint of [steps[1]!, steps[2]!]) expect(a.some(s => s.kind === 'walk' && endpoint.kind === 'walk' && s.to.every((value, index) => value === endpoint.to[index]))).toBe(true);
-    const corner = naturalRoute(source, steps, nav, 0.5, open).filter(s => s.kind === 'walk' && s.node === 'f1.east-hall');
+    // Require the corner only when the diagonal crosses an obstacle.
+    const corner = naturalRoute(source, steps, nav, 0.5, (from, to) => !(from[0] < 1 && to[2] > 5)).filter(s => s.kind === 'walk' && s.node === 'f1.east-hall');
     expect(corner.some(s => s.kind === 'walk' && s.to[0] < 8 && s.to[2] > 0.05)).toBe(true);
   });
 
@@ -72,6 +73,49 @@ describe('natural free-space walking', () => {
     const stairs: RouteStep = { kind: 'walk', node: 'stairs-1-2.up-start', to: [1, 1, 2], stairs: true };
     expect(naturalRoute([0, 0, 0], [stairs], nav, 0.99, open)).toEqual([stairs]);
     expect(naturalRoute([0, 0, 0], route, nav, 0.99, () => false)).toEqual(route);
+  });
+
+  it('shortens the open approach from elevator A but preserves the engineering door staging point', () => {
+    const start = nav.waypoints.get('f1.elevator-A')!.position;
+    const outside = nav.waypoints.get('f1.engineering-east-outside')!.position;
+    const route = planRoute('f1.elevator-A', 'f1.engineering-east-door', nav)!;
+    const path = naturalRoute(start, route.steps, nav, .8, open);
+    expect(path.some(s => s.node === 'f1.lounge-east')).toBe(false);
+    expect(path.some(s => s.kind === 'walk' && s.to.every((x, i) => x === outside[i]))).toBe(true);
+    expect(path.at(-1)).toEqual(route.steps.at(-1));
+  });
+
+  it('takes a clear chord across long zigzags for every trip, keeping the final approach exact', () => {
+    const route = Array.from({ length: 9 }, (_, i) => step('hall-' + i, i + 1, i === 8 ? 0 : i % 2 ? -1 : 1));
+    for (const seed of [0, .3, .5, .75, .99]) {
+      const path = naturalRoute([0, 0, 0], route, nav, seed, open);
+      let length = 0, previous: Point3 = [0, 0, 0];
+      for (const item of path) {
+        if (item.kind !== 'walk') throw new Error('Unexpected transfer');
+        length += Math.hypot(item.to[0] - previous[0], item.to[2] - previous[2]);
+        previous = item.to;
+      }
+      expect(previous).toEqual([9, 0, 0]);
+      expect(length).toBeLessThan(9.06);
+    }
+  });
+
+  it('spreads a same-speed follower on a clear leg and respects narrow walls', () => {
+    const leg = { from: [0, 0, 0] as Point3, transit: true, startDistance: 2, endDistance: 10, rightFrom: [0, -1], rightTo: [0, -1] } as const;
+    for (const width of [.32, 2]) {
+      let position: Point3 = [0, 0, 0];
+      const state = createNaturalWalkState();
+      for (let i = 0; i < 45; i++) {
+        const next = advanceNaturalWalk('follower', position, [8, 0, 0], leg, state, 1, 1 / 30,
+          [{ id: 'lead', position: [position[0] + 1.3, 0, 0], velocity: [1, 0, 0] }],
+          (_, to, radius = .29) => Math.abs(to[2]) + radius <= width);
+        position = next.position;
+        Object.assign(state, next);
+      }
+      expect(Math.abs(position[2])).toBeLessThanOrEqual(width - .29);
+      if (width > 1) expect(Math.abs(position[2])).toBeGreaterThan(.3);
+      expect(position[0]).toBeGreaterThan(1);
+    }
   });
 
   it('rounds actual corner positions continuously with no frame teleport', () => {

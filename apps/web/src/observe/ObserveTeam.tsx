@@ -1,3 +1,4 @@
+import { teamTargetPaused } from '@extalia/platform';
 import type {
   AgentHostApi,
   ObserveTeamRequest,
@@ -220,7 +221,9 @@ export function canSaveTeamPolicy(input: {
 }): boolean {
   if (!input.snapshot || input.busy) return false;
   if (policiesEqual(input.snapshot, input.draft) || (!input.draft.supervisor && input.draft.workers.length)) return false;
-  if (staleTargets(input.draft, input.snapshot.runtimes).length > 0) return false;
+  const { runtimes, workers } = input.snapshot;
+  if (staleTargets(input.draft, runtimes).some(item => item.role === 'supervisor' ||
+    !teamTargetPaused(runtimes, item.target) || !workers.some(worker => targetsEqual(worker, item.target)))) return false;
   if (input.running && !targetsEqual(input.snapshot.supervisor, input.draft.supervisor)) return false;
   return true;
 }
@@ -239,9 +242,10 @@ export function canStartTeamRun(input: {
   if (!policiesEqual(input.snapshot, input.draft)) return false;
   if (!input.goal.trim()) return false;
   if (!isTargetAvailable(input.snapshot.supervisor, input.snapshot.runtimes)) return false;
-  if (staleTargets(input.snapshot, input.snapshot.runtimes).length > 0) return false;
+  const { runtimes } = input.snapshot;
+  if (staleTargets(input.snapshot, runtimes).some(item => !teamTargetPaused(runtimes, item.target))) return false;
   if (input.editMode) {
-    if (input.snapshot.workers.length === 0) return false;
+    if (!input.snapshot.workers.some(worker => isTargetAvailable(worker, runtimes))) return false;
     if (input.editPathsError) return false;
     if (!input.editPaths || input.editPaths.length < 1 || input.editPaths.length > MAX_EDIT_PATHS) return false;
   }
@@ -531,7 +535,10 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const parsedEditPaths = parseEditPaths(editPathsText);
   const busy = props.saving || props.starting || props.stopping || Boolean(props.undoingRunId);
   const dirty = snapshot ? !policiesEqual(snapshot, draft) : false;
-  const stale = staleTargets(draft, runtimes);
+  const unavailable = staleTargets(draft, runtimes);
+  const paused = unavailable.filter(item => teamTargetPaused(runtimes, item.target));
+  const stale = unavailable.filter(item => !teamTargetPaused(runtimes, item.target));
+  const usage = runtimes.filter(item => item.quota?.length || (!item.issue && item.models.length));
   const otherRuntimes = draft.supervisor
     ? ready.filter(runtime => runtime.id !== draft.supervisor?.id)
     : ready;
@@ -553,7 +560,8 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const historyRuns = snapshot?.runs.slice(1) ?? [];
 
   const hasSupervisor = Boolean(draft.supervisor);
-  const missingSavedWorker = editMode && (!snapshot || snapshot.workers.length === 0 || draft.workers.length === 0);
+  const missingSavedWorker = editMode && (!snapshot || !snapshot.workers.some(w => isTargetAvailable(w, runtimes)) ||
+    !draft.workers.some(w => isTargetAvailable(w, runtimes)));
   const showPathError = editMode && parsedEditPaths.error && editPathsText.trim().length > 0;
 
   return (
@@ -592,6 +600,37 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         <p className="observe-team-muted">{copy.loading}</p>
       ) : (
         <>
+          {usage.length > 0 && (
+            <div className="observe-team-section">
+              <div className="observe-team-section-head"><h4>{copy.quotaLeft}</h4></div>
+              {usage.map(item => (
+                <div key={item.id} className="observe-team-quota">
+                  <strong>{item.name}</strong>
+                  {!item.quota?.length && <span className="observe-team-muted">{copy.quotaUnknown}</span>}
+                  {item.quota?.map((q, index) => (
+                    <span key={index} className={q.remainingPercent <= 20 ? 'low' : undefined}>
+                      {copy.quotaScope[q.scope]} {copy.quotaWindow[q.window]} · {q.remainingPercent > 0 && q.remainingPercent < 1 ? '<1' : Math.floor(q.remainingPercent)}%
+                      {q.resetAt && <small>{copy.quotaReset} {new Date(q.resetAt).toLocaleString(copy.quotaLocale, {
+                        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                      })}</small>}
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          {paused.length > 0 && (
+            <div className="observe-team-alert warn" role="status">
+              <strong>{copy.quotaPaused}</strong>
+              {paused.map(item => (
+                <div key={targetKey(item.target)} className="observe-team-stale-item">
+                  <span>{item.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker} · {item.target.model}</span>
+                  <button type="button" className="observe-team-stale-remove" disabled={busy || (running && item.role === 'supervisor')}
+                    aria-label={copy.removeInvalid(item.target.model)} onClick={() => props.onRemoveStale(item)}>×</button>
+                </div>
+              ))}
+            </div>
+          )}
           {stale.length > 0 && (
             <div className="observe-team-alert warn" role="alert">
               <span>{copy.staleWarning}</span>
@@ -1011,6 +1050,18 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
       });
   }, [applySnapshot, hasWorkspace, rpc, t.observeTeam.errors.generic, trimmedWorkspaceId]);
 
+  useEffect(() => {
+    if (!snapshot || running || refreshing || saving || starting || stopping || undoingRunId) return;
+    const now = Date.now();
+    const resets = snapshot.runtimes.flatMap(item => item.quota ?? [])
+      .filter(q => q.remainingPercent === 0 && q.resetAt)
+      .map(q => Date.parse(q.resetAt!) - now).filter(ms => ms > 0);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') handleRefresh();
+    }, Math.min(300_000, ...resets.map(ms => Math.max(10_000, ms + 1500))));
+    return () => clearInterval(timer);
+  }, [snapshot, running, refreshing, saving, starting, stopping, undoingRunId, handleRefresh]);
+
   const handleSavePolicy = useCallback(() => {
     if (!hasWorkspace || !rpc || !snapshot) return;
     setSaving(true);
@@ -1062,6 +1113,9 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
       })
       .catch(() => {
         if (!mountedRef.current) return;
+        void rpc({ action: 'read', workspaceId: trimmedWorkspaceId }).then(next => {
+          if (mountedRef.current) applySnapshot(next, true);
+        }).catch(() => undefined);
         setError(editMode ? t.observeTeam.errors.editStart : t.observeTeam.errors.generic);
       })
       .finally(() => {

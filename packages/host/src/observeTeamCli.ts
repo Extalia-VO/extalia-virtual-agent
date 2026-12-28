@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, stat, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { TeamRuntime, TeamRun, TeamTarget } from '@extalia/platform';
+import { readCodexQuota } from './observeCodexQuota.js';
+import type { TeamQuotaWindow, TeamRuntime, TeamRun, TeamTarget } from '@extalia/platform';
 import { environmentValue, findExecutable } from './executableDiscovery.js';
 import { executableLaunchPlan } from './npmCommand.js';
 
@@ -408,6 +409,7 @@ function parseCodexModelsCatalog(stdout: string): string[] | undefined {
 }
 
 interface AgyUsageAnalysis {
+  quota?: TeamQuotaWindow[];
   native?: boolean;
   issue?: 'login' | 'quota' | 'unavailable';
   accountFingerprint: string;
@@ -527,6 +529,7 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
     const availableModels = new Set<string>();
     if (root.status !== 'SUCCESS' || !Array.isArray(groups))
       return { issue: 'unavailable', accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false };
+    const quota: TeamQuotaWindow[] = [];
     for (const group of groups) {
       const buckets = asRecord(group)?.buckets;
       if (!Array.isArray(buckets)) continue;
@@ -535,10 +538,17 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
         const match = asString(bucket?.id)?.match(/^(gemini|3p)-(weekly|5h)$/);
         const remaining = bucket?.remaining_fraction;
         if (!match || typeof remaining !== 'number' || remaining < 0 || remaining > 1) continue;
+        const reset = typeof bucket?.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
+        quota.push({
+          scope: match[1] === 'gemini' ? 'gemini' : '3p',
+          window: match[2] === '5h' ? '5h' : 'weekly',
+          remainingPercent: remaining * 100,
+          ...(Number.isFinite(reset) ? { resetAt: new Date(reset).toISOString() } : {}),
+        });
         (remaining === 0 ? exhaustedModels : availableModels).add(match[1]!);
       }
     }
-    return { accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false, native: true };
+    return { accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false, native: true, quota };
   }
   const topQuota = evaluateQuotaRecord(root);
   if (topQuota === 'exhausted') {
@@ -759,6 +769,8 @@ export class ObserveTeamCli {
   private readonly maxOutputBytes: number;
   private readonly discoveryLimit: number;
   private readonly scratchBaseDirectory: string;
+  // A failed optional probe must not erase a confirmed active cooldown.
+  private codexCooldown?: { id: string; windows: TeamQuotaWindow[] };
   private readonly kindHintById = new Map<string, RuntimeKind>();
 
   constructor(options: ObserveTeamCliOptions) {
@@ -805,7 +817,7 @@ export class ObserveTeamCli {
     if (matched.runtime.issue === 'login' || matched.runtime.issue === 'unsupported') {
       throw new ObserveTeamCliError('permission', `Selected runtime is not ready (${matched.runtime.issue}).`);
     }
-    if (matched.runtime.issue === 'quota') {
+    if (matched.runtime.issue === 'quota' || matched.runtime.pausedModels?.includes(target.model)) {
       throw new ObserveTeamCliError('limit', 'Selected runtime has no remaining quota.');
     }
     if (matched.runtime.issue) {
@@ -948,7 +960,19 @@ export class ObserveTeamCli {
         return { kind: 'codex', executable, runtime: { id, name: 'Codex', models: [], issue: 'unavailable' } };
       }
 
-      return { kind: 'codex', executable, runtime: { id, name: 'Codex', models } };
+      const quota = await readCodexQuota({ executable, env: codexEnv, cwd: scratchDir, signal, timeoutMs: this.discoverTimeoutMs });
+      const previous = this.codexCooldown;
+      if (previous?.id === id) for (const window of previous.windows) {
+        if (window.resetAt && Date.parse(window.resetAt) > Date.now() && !quota.some(q => q.window === window.window))
+          quota.push(window);
+      }
+      const empty = quota.filter(q => q.remainingPercent === 0);
+      const paused = empty.length > 0;
+      this.codexCooldown = paused ? { id, windows: empty } : undefined;
+      return { kind: 'codex', executable, runtime: {
+        id, name: 'Codex', models: paused ? [] : models, ...(quota.length ? { quota } : {}),
+        ...(paused ? { issue: 'quota' as const } : {}),
+      } };
     });
   }
 
@@ -1022,11 +1046,15 @@ export class ObserveTeamCli {
         const bucket = model.startsWith('gemini-') ? 'gemini' : '3p';
         return usage.native ? usage.availableModels.has(bucket) && !usage.exhaustedModels.has(bucket) : !usage.exhaustedModels.has(model);
       });
-      if (usableModels.length === 0) {
-        return { kind: 'antigravity', executable, runtime: { id, name: 'Antigravity', models: [], issue: 'quota' } };
-      }
-
-      return { kind: 'antigravity', executable, runtime: { id, name: 'Antigravity', models: usableModels } };
+      const pausedModels = rawModels.filter(model => usage.exhaustedModels.has(
+        usage.native ? (model.startsWith('gemini-') ? 'gemini' : '3p') : model,
+      ));
+      return { kind: 'antigravity', executable, runtime: {
+        id, name: 'Antigravity', models: usableModels,
+        ...(usage.quota?.length ? { quota: usage.quota } : {}),
+        ...(pausedModels.length ? { pausedModels } : {}),
+        ...(!usableModels.length ? { issue: pausedModels.length === rawModels.length ? 'quota' as const : 'unavailable' as const } : {}),
+      } };
     });
   }
 

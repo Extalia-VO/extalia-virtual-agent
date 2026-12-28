@@ -159,3 +159,37 @@ it('never starts a model for invalid file paths', async () => {
   await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
   expect(ask).not.toHaveBeenCalled();
 });
+
+it('keeps quota-paused workers saved, excludes them from the brief and resumes only on fresh evidence', async () => {
+  const { host, ask, discover, save, read } = await setup();
+  const other = { id: 'b', model: 'three' };
+  const ready = [...inventory, { id: 'b', name: 'Other', models: ['three'] }];
+  discover.mockResolvedValue(ready);
+  await save(1, { supervisor: codex, workers: [agy, other] });
+  const limited = { ...inventory[1]!, models: [], issue: 'quota' as const };
+  discover.mockResolvedValue([inventory[0]!, limited, ready[2]!]);
+  await expect(save(2, { supervisor: codex, workers: [agy, { ...agy, model: 'forged' }] })).rejects.toThrow();
+  ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce('{"action":"result","text":"evidence"}').mockResolvedValueOnce(final);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'review' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask.mock.calls[0]?.[1]).toContain('Use only the listed workers');
+  expect(ask.mock.calls[0]?.[1]).not.toContain('Antigravity');
+  expect(ask.mock.calls[1]?.[0]).toEqual(other);
+  expect((await read()).workers).toEqual([agy, other]);
+  discover.mockResolvedValue(ready);
+  ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce('{"action":"result","text":"done"}').mockResolvedValueOnce(final);
+  await host.request({ action: 'start', workspaceId, revision: 3, goal: 'again' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask.mock.calls[4]?.[0]).toEqual(agy);
+});
+
+it('never changes supervisor or edits with only paused workers', async () => {
+  const { discover, edit, ask, start } = await setup();
+  const partial = { ...inventory[1]!, models: ['three'], pausedModels: ['two'] };
+  discover.mockResolvedValue([inventory[0]!, partial]);
+  await expect(edit()).rejects.toThrow();
+  const supervisor = { ...inventory[0]!, models: [], issue: 'quota' as const };
+  discover.mockResolvedValue([supervisor, inventory[1]!]);
+  await expect(start()).rejects.toThrow();
+  expect(ask).not.toHaveBeenCalled();
+});

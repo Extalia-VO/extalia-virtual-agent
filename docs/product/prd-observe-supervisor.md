@@ -206,6 +206,25 @@ records. A discovered installation without a verified adapter stays in setup.
 Future work includes explicit transfer of active work, provider-specific
 conversation resumption and managed tool execution through Mission authority.
 
+### Supervisor skill and quota
+
+The bundled orchestrator and the Observe supervisor share a routing and review
+brief. Extalia does not load a personal orchestration profile, hooks or other
+local instructions into an external model. The saved supervisor stays fixed.
+For equally suitable authorized workers the supervisor can use the lowest
+remaining percentage across relevant windows as a preference. The host checks
+availability independently before sending work.
+
+Observe shows five-hour and weekly capacity when reported, including local
+reset times. Codex uses its account limits. Antigravity separates Gemini and
+third-party buckets. Missing data is unknown. A reported empty window pauses
+the affected choices without removing saved grants. Workers with other grants
+remain eligible. A paused supervisor blocks starting a run, and edits require
+at least one eligible worker. There is no silent supervisor substitution or
+automatic replay after an interrupted call. Recheck on refresh and before
+dispatch. The visible idle panel also refreshes every five minutes or near a
+reported reset. The clock alone cannot restore availability.
+
 ## Delegated project edits
 
 Select **Edit project files** for one submission and enter 1–6 paths relative

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { teamTargetPaused } from '@extalia/platform';
+import { OBSERVE_ORCHESTRATION } from './builtinSkills.js';
 import type { ObserveTeamRequest, ObserveTeamSnapshot, TeamPolicy, TeamRun, TeamRuntime, TeamStep, TeamTarget } from '@extalia/platform';
 import { applyTeamFiles, readTeamFiles, undoTeamFiles, type EditContext } from './observeEdits.js';
 import { PRIVATE_FILE_MODE } from './paths.js';
@@ -14,11 +16,12 @@ const same = (a: TeamTarget | null, b: TeamTarget | null) => a?.id === b?.id && 
 function allowed(runtimes: TeamRuntime[], target: TeamTarget) {
   return runtimes.find(item => !item.issue && item.id === target?.id && item.models.includes(target.model));
 }
-function checkPolicy(policy: TeamPolicy, inventory: TeamRuntime[]) {
+function checkPolicy(policy: TeamPolicy, inventory: TeamRuntime[], saved?: TeamPolicy) {
   const { supervisor, workers } = policy;
   if (!Array.isArray(workers) || workers.length > 64 || (!supervisor && (supervisor !== null || workers.length))
     || (supervisor && !allowed(inventory, supervisor))
-    || workers.some((w, i) => !allowed(inventory, w) || w.id === supervisor?.id || workers.findIndex(v => same(v, w)) !== i))
+    || workers.some((w, i) => !w || w.id === supervisor?.id || workers.findIndex(v => same(v, w)) !== i
+      || (!allowed(inventory, w) && !(teamTargetPaused(inventory, w) && saved?.workers.some(v => same(v, w))))))
     throw new Error('Invalid team selection');
   const copy = ({ id, model }: TeamTarget) => ({ id, model });
   return { supervisor: supervisor && copy(supervisor), workers: workers.map(copy) };
@@ -57,6 +60,7 @@ export class ObserveTeams {
   private readonly records = new Map<string, RecordState>();
   private readonly active = new Map<string, AbortController>();
   private inventory?: Promise<TeamRuntime[]>;
+  private checkedAt = 0;
   private closed = false;
 
   constructor(private directory: string, private scope: (workspaceId: string) => string | undefined, private cli: Consultation,
@@ -96,8 +100,11 @@ export class ObserveTeams {
 
   async request(input: ObserveTeamRequest): Promise<ObserveTeamSnapshot> {
     const file = this.file(input.workspaceId);
-    if (!this.inventory || input.action === 'refresh' || input.action === 'start' || input.action === 'save')
+    if (!this.inventory || input.action === 'refresh' || input.action === 'start' || input.action === 'save'
+      || (input.action === 'read' && Date.now() - this.checkedAt >= 300_000)) {
+      this.checkedAt = Date.now();
       this.inventory = this.cli.discover().catch(() => []);
+    }
     const runtimes = input.action === 'stop' ? [] : await this.inventory;
     if (file !== this.file(input.workspaceId)) throw new Error('Workspace changed');
     const state = this.load(file);
@@ -114,7 +121,7 @@ export class ObserveTeams {
       case 'save': {
         if (input.revision !== state.revision) throw new Error('Team changed');
         if (this.active.has(file) && current?.status !== 'running') throw new Error('Team busy');
-        const policy = checkPolicy(input.policy, runtimes);
+        const policy = checkPolicy(input.policy, runtimes, state);
         if (current?.status === 'running' && !same(policy.supervisor, state.supervisor)) throw new Error('Supervisor busy');
         const next = { ...state, ...policy, revision: state.revision + 1 };
         this.persist(file, next);
@@ -141,7 +148,7 @@ export class ObserveTeams {
       case 'start': {
         if (input.revision !== state.revision || this.active.has(file) || !state.supervisor ||
           typeof input.goal !== 'string' || !input.goal.trim() || input.goal.length > 8000) throw new Error('Cannot start consultation');
-        const policy = checkPolicy(state, runtimes);
+        const policy = checkPolicy({ ...state, workers: state.workers.filter(w => !teamTargetPaused(runtimes, w)) }, runtimes);
         const run: TeamRun = { id: randomUUID(), goal: input.goal.trim(), status: 'running', steps: [] };
         if (input.editPaths !== undefined) {
           const paths = input.editPaths;
@@ -182,7 +189,7 @@ export class ObserveTeams {
       const step: TeamStep = { ...target, name: runtime.name, role, task, status: 'running' };
       run.steps.push(step);
       save();
-      const raw = await this.cli.ask(target, prompt, signal);
+      const raw = await this.cli.ask(target, role === 'supervisor' ? OBSERVE_ORCHESTRATION + '\n' + prompt : prompt, signal);
       guard();
       const result = decision(raw);
       step.status = result.action === 'question' ? 'question' : 'completed';
@@ -190,7 +197,13 @@ export class ObserveTeams {
       save();
       return result;
     };
-    const workers = policy.workers.map((target, index) => ({ index, name: allowed(inventory, target)?.name, model: target.model }));
+    const workers = policy.workers.map((target, index) => {
+      const runtime = allowed(inventory, target);
+      const scope = target.model.startsWith('gemini-') ? 'gemini' : '3p';
+      const remaining = runtime?.quota?.filter(q => q.scope === 'account' || q.scope === scope).map(q => q.remainingPercent);
+      return { index, name: runtime?.name, model: target.model,
+        ...(remaining?.length ? { remainingPercent: Math.ceil(Math.min(...remaining)) } : {}) };
+    });
     const history: { index: number; task: string; result: string }[] = [];
     let pending: { index: number; task: string; question: string } | undefined;
     try {
@@ -250,6 +263,7 @@ export class ObserveTeams {
       }
     } catch (error) {
       if (!signal.aborted) {
+        this.inventory = undefined;
         run.status = 'failed';
         run.error = error instanceof ConsultationError ? error.code : 'runtime';
         const step = run.steps.at(-1);

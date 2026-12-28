@@ -123,18 +123,27 @@ export function naturalRoute(start: Readonly<Point3>, steps: readonly RouteStep[
     // sampled final 10 cm would make doorAhead discover a shut leaf too late.
     const routeLength = chunk.reduce((sum, step, index) => sum + distance(index ? chunk[index - 1]!.to : chunkStart, step.to), 0);
     if (contacts && routeLength < 2.8) { result.push(...chunk); chunk = []; return; }
-    // Open rooms may take a different valid chord on another trip. Never skip
-    // portal/contact boundaries: chunks were split at those before this point.
+    // Choose the farthest reachable anchor before applying personal variation.
+    // Each chunk already ends at the next protected contact or floor change.
     const direct: typeof chunk = [];
+    // A doorway needs the final approach angle for reaching the handle.
+    // Inside/outside staging nodes already protect the angle to the door.
+    const end = chunk.at(-1)!.node;
+    const retainApproach = contacts && navigation.waypoints.get(end)?.kind === 'door' && !/-(inside|outside)$/.test(end);
+    // Preserve the first exit anchor too. A chord starting on the threshold
+    // can otherwise turn back through the door the walker just closed.
+    const prior = result.at(-1);
+    const retainExit = contacts && prior?.kind === 'walk' && navigation.waypoints.get(prior.node)?.kind === 'door';
+    const lastShortcut = chunk.length - (retainApproach ? 2 : 1);
     let from: Readonly<Point3> = chunkStart;
     for (let i = 0; i < chunk.length;) {
       let next = i;
-      for (let j = Math.min(chunk.length - 1, i + 4); j > i; j--) {
+      for (let j = retainExit && i === 0 ? 0 : lastShortcut; j > i; j--) {
         if (walkable(from, chunk[j]!.to, 0.31)) { next = j; break; }
       }
       direct.push(chunk[next]!); from = chunk[next]!.to; i = next + 1;
     }
-    const alternatives = seed < 0.45 ? [direct, chunk] : [chunk, direct];
+    const alternatives = direct.length < chunk.length ? [direct, chunk] : [chunk];
     const lane = (seed - 0.5) * 1.5;
     let points: CurvePoint[] | null = null;
     for (const path of alternatives) {
@@ -197,13 +206,27 @@ export function advanceNaturalWalk(id: string, position: Readonly<Point3>, targe
   const t = clamp(state.progress / length, 0, 1);
   const nx = leg.rightFrom[0] + (leg.rightTo[0] - leg.rightFrom[0]) * t, nz = leg.rightFrom[1] + (leg.rightTo[1] - leg.rightFrom[1]) * t;
   const normalLength = Math.max(1e-6, Math.hypot(nx, nz)), rx = nx / normalLength, rz = nz / normalLength;
-  let preferredOffset = 0, comfort = false;
+  let preferredOffset = 0, comfort = false, following = 0;
   for (const other of neighbors) {
     if (other.id === id || Math.abs(other.position[1] - position[1]) > 0.8) continue;
     const ox = other.position[0] - position[0], oz = other.position[2] - position[2];
     const ahead = ox * tx + oz * tz, across = ox * rx + oz * rz;
-    const approaching = other.velocity[0] * tx + other.velocity[2] * tz < speed * 0.7;
+    const forward = other.velocity[0] * tx + other.velocity[2] * tz;
+    const approaching = forward < speed * 0.7;
+    // Only the follower shifts. Measure from the original lane, so moving
+    // aside does not immediately cancel the intent and induce weaving.
+    if (!approaching && ahead > 0 && ahead < 2.8 && Math.abs(across + state.offset) < .55
+      && Math.abs(other.velocity[0] * rx + other.velocity[2] * rz) < speed * .35) {
+      const side = across + state.offset > .05 ? -1 : 1;
+      const spread = side * .48 * clamp((2.8 - ahead) / 1.25, 0, 1);
+      if (Math.abs(spread) > Math.abs(following)) following = spread;
+    }
     if (ahead > -0.2 && ahead < 2.6 && Math.abs(across) < 0.95 && approaching) { preferredOffset = 0.95; comfort = true; }
+  }
+  if (following && !comfort) {
+    const shift = following - state.offset;
+    const side: Point3 = [position[0] + rx * shift, position[1], position[2] + rz * shift];
+    if (!walkable(position, side, .29)) following = 0;
   }
   let best: NaturalAdvance | null = null, bestScore = -Infinity;
   for (const direction of comfort ? [1, -1, 0] : [0]) {
@@ -214,7 +237,7 @@ export function advanceNaturalWalk(id: string, position: Readonly<Point3>, targe
       // recenter; actual consumed time is measured below when a marker ends.
       let progress = Math.min(length, state.progress + speed * scale * dt);
       const fade = clamp(Math.min(leg.startDistance + progress, leg.endDistance - progress) / 1.3, 0, 1);
-      let wanted = preferredOffset * direction * fade;
+      let wanted = (comfort ? preferredOffset * direction : following) * fade;
       if (comfort && direction !== 0) {
         // Width is measured from this particular curved centre line. Opposing
         // trips can have different base lanes, so a fixed small offset may
