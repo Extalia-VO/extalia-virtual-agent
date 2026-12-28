@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (GPT and Gemini, 2026-12-28) · Tailored the three published Office garments in Blender with Astra review. The GLBs contain the collar, lining, waist, sleeve weights and seated skirt shapes. Removed arm weights from suit trousers and checked both typing views. Refined the casual trouser seat, cuffs and soles. Only the shared neck edge and undershirt need runtime fitting. Reviewed the production avatar components from front, side and back, including walking, typing and sitting at several heights.
+
 - Implemented locally (GPT and Gemini, 2026-12-28) · #193 and #194. Observe Team records quota handoffs for supervisor review. Office corrects garment binding and covered accessories. Verify cross-platform builds before release.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · [Observe supervisor quotas](prd-observe-supervisor.md#supervisor-skill-and-quota), direct walking with protected door approaches and fit adjustments for the cloth jacket, prom suit and jumper skirt. Reviewed with local CLI quota probes, web renders and focused tests. Full Office walkthrough pending.

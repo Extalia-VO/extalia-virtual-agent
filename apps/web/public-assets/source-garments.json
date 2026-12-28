@@ -103,9 +103,9 @@
         "sha256": "5628f5eee851c570dcddc466c6a4446d4a17e749f99f073d7015ac7d491d3bab"
       },
       "fittedSHA256": "e927d27afa603600ae016fe2cc7c25c90cff4ca2555631e02c1bdab72e35246b",
-      "sha256": "ffd0aef0ba29673be840a362bbf02291e202843299f5854ee7e1960dfc2d2b06",
+      "sha256": "8a0731d40c32b67d7ea232f20657510ab34a070148e04ab6501f7bfb9f8c1fd9",
       "triangles": 17012,
-      "bytes": 1254336,
+      "bytes": 1254340,
       "budgets": {
         "triangles": 17012,
         "bytes": 6504448
@@ -1038,9 +1038,9 @@
         "sha256": "c0b9b3ba31cc2e7e31cac3ab02f2b8a576f6714f982dc82df90e1613d443271a"
       },
       "fittedSHA256": "99f9087c92f223d1f2c5e64dab59287ad66fca9ce3329ea63eb0f9814eec3637",
-      "sha256": "2892297b04557203a611ca1243f0d95bae5394426461bc6b2ee58b2f06452657",
+      "sha256": "cd00589b7eafbf0d4742454819c53f36c0a61bd8533d8878e8775c09ee106526",
       "triangles": 14384,
-      "bytes": 878416,
+      "bytes": 878412,
       "budgets": {
         "triangles": 14384,
         "bytes": 3137536
