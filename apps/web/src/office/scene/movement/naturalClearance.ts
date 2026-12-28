@@ -226,7 +226,8 @@ export class WalkingClearance {
   };
   /** Desk-chair beats may overlap their own chair, within the authored root envelope. */
   chairMotionClear = (seat: SeatApproach, from: Readonly<Point3>, to: Readonly<Point3>, radius = .29): boolean => {
-    if (seat.seatStyle !== 'office' || seat.standing || ![...seat.seat, seat.rotationY, seat.seatHeight, seat.seatFront ?? 0, ...from, ...to, radius].every(Number.isFinite)) return false;
+    const conferenceChair = seat.seatStyle === 'meeting' && isDeskChair(seat.seatId);
+    if ((!conferenceChair && seat.seatStyle !== 'office') || seat.standing || ![...seat.seat, seat.rotationY, seat.seatHeight, seat.seatFront ?? 0, ...from, ...to, radius].every(Number.isFinite)) return false;
     const c = Math.cos(seat.rotationY), s = Math.sin(seat.rotationY);
     for (const point of [from, to]) {
       const dx = point[0] - seat.seat[0], dz = point[2] - seat.seat[2], x = dx * c - dz * s, z = dx * s + dz * c;
