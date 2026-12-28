@@ -393,6 +393,31 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Host implementation (GPT and Gemini, 2026-12-28) · #188 under #183 · [Addressed messages](prd-observe-supervisor.md#addressed-mission-messages-188) passed 38 dispatch and ledger tests. Integrate trusted sender identity, live budget reservations and supervisor presentation before enabling provider delivery.
+
+- Implemented in Rust core (GPT and Gemini, 2026-12-28) · #186 under #182 · [Economy admission](../modules/knowledge-memory.md#smart-knowledge-verification) passed 15 focused tests, including competing connections and restart recovery. Host grants, live budgets, review controls and provider integration remain pending.
+
+- Design drafted (2026-12-28) · #182 and #183 · [Smart Knowledge and addressed Mission replies](prd-smart-knowledge-and-agent-coordination.md). Next steps are synthetic replay and authorization tests. Existing scheduling and delivery remain unchanged.
+
+- #179 · Knowledge vault recovery implemented in VaultWatcher. Native auto mode checks bounded metadata snapshots every minute by default. Tests cover silent edits, native notification bursts, shutdown and folder switches. Manual Sync now remains available for oversized vaults.
+
+- Implemented on the feature branch (GPT and Gemini, 2026-12-28) · #181 · Observe, observed Office conversations and Chat share the pinned recipient. Chrome mock verified the desktop round trip with a text draft and attachment, delivery only to the pinned transcript, and narrow Indonesian recipient switching. Files stay in page memory only. Live runtime acceptance and merge remain pending.
+
+- #177 · 2026-12-27 · [Managed send boundary](prd-observe-supervisor.md#managed-send-boundary-177) implemented in protocol and host. Tests cover revocation, concurrent attempts and recovery. A separate process exited after a simulated handoff, then a fresh process read an unknown receipt without repeating it. Mission grant issuance, live adapters and provider reconciliation remain open under #172.
+
+- #174 · 2026-12-27 · [Observe composer pinning](prd-observe-supervisor.md#prompt-pinning-pilot-174) implemented in ObserverPage and observePromptPin. Desktop EN and mobile ID mock-host probes verified draft, attachment and destination isolation. The pin is local to the current client. Durable supervisor authority and cross-runtime dispatch remain open under #172.
+
+### Observe supervisor and worker ownership (#171)
+
+- Implemented on the feature branch. [Supervisor roadmap](prd-observe-supervisor.md) (#172) tracks later stages. Team decoding, generated plans, team edits and direct delegation reject unsupported execution targets before Native work. Legacy teams remain compatible.
+- Verified 724 Core and Runtime tests across 51 files. Cross-runtime dispatch, supervisor selection and reviewed Obsidian writes remain future work. See #171 for integration checks.
+
+- [x] #169 · v0.4.374 · 2026-12-27 — OfficePage resets camera readiness on returning from 2D. OfficeCanvas offers a keyboard escape during WebGL loss. On a development-mode preview with a two-lead mock host, `node tooling/bench/office-recovery.mjs 5197` forced two context losses with Chrome 159 on macOS. The 1280×820 and 390×844 returns preserved focus, draft and source filter and submitted 35 and 37 frames in 600 ms. A separate 1600×1000 daytime campus sample (`office-fps.mjs --url http://127.0.0.1:5197 --only '^overview-day$' --seconds 2 --windows 1 --idle-wait 0 --office-load 2`) measured 49.8 rendered FPS. This verifies the browser probe only. Whole-app performance and full AR-19 acceptance remain open.
+
+- [x] 2026-12-27 · v0.4.373 · #168 / AR-19 — OfficePage and OfficeFallback2D distinguish an empty source filter from offline characters, restore focus and respect Observe navigation. Verified in Chromium with English 3D and Indonesian no-WebGL sessions. #47 remains open for the full provider-free workflow.
+
+- [x] 2026-12-27 · v0.4.372 · [Discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166) — OfficePage and OfficePromptDock expose offline recovery, Chat and supported team editing. The 2D fallback separates narrow-screen controls. Verified keyboard recovery, a synthetic Team dialog and no-WebGL navigation in Chromium at phone and desktop widths. Full FR-013 and accessibility certification remain open under #47 and #57.
+
 ### Universal Gateway v2 M4 & M5 foundation (2026-11-27, v0.4.362)
 
 - **Implemented and verified locally** (synthetic fixtures and loopback HTTP tests; live Meta WABA, Discord, and Telegram platform acceptance remain separate):

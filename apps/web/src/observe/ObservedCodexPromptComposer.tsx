@@ -6,7 +6,7 @@ import type { Messages } from '../i18n';
 import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { Icon } from '../ui/Icon';
 import { Select } from '../ui/Select';
-import { attachmentKind, formatBytes, planAttachments, uploadAttachments, type AttachmentHostApi, type PendingAttachment } from '../chat/attachments';
+import { formatBytes, uploadAttachments, type AttachmentHostApi } from '../chat/attachments';
 import { choiceFromValue, choiceValue, effortSelectOptions, modelSelectOptions } from '../chat/composerOptions';
 import { PromptQueueContent } from '../chat/PromptQueueControls';
 import type { PromptQueueView } from '../chat/promptQueueModel';
@@ -17,12 +17,15 @@ import { observedSource } from '../office/agentOrigin';
 import { ObservedCodexNativeQueue } from './ObservedCodexNativeQueue';
 import { PromptSuggestions } from '../chat/PromptSuggestions';
 import { createObservedModelChoicesControl } from './observedModelChoices';
+import {
+  useObservedAttachmentDrafts,
+  type ObservedAttachmentDraft,
+  type ObservedAttachmentSendLease,
+} from './observedAttachmentDrafts';
 import { CODEX_PROMPT_LIMIT, createObservedCodexPromptControl, supportsObservedPromptQueue, type ObservedCodexPromptControl, type ObservedCodexPromptView } from './observedCodexPromptModel';
 import './observedCodex.css';
 
-let observedChipSequence = 0;
-
-export interface ObservedCodexPromptComposerProps { t: Messages; agents: AgentHostApi; session: SessionSummary; disabled?: boolean; showNativeQueue?: boolean }
+export interface ObservedCodexPromptComposerProps { t: Messages; agents: AgentHostApi; session: SessionSummary; profileId?: string; disabled?: boolean; showNativeQueue?: boolean }
 export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerProps) {
   if (props.session.control !== 'observed' || !supportsObservedPromptQueue(props.session.observation?.sourceId)) return null;
   const key = `${props.session.id}:${props.session.observation.sourceId}:${props.session.observation.nativeSessionId}`;
@@ -35,16 +38,16 @@ export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerPr
 }
 
 /** One host-owned input keeps waiting prompts editable until their actual handoff. */
-function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexPromptComposerProps) {
+function QueuedPromptSession({ t, agents, session, profileId, disabled }: ObservedCodexPromptComposerProps) {
   const queue = usePromptQueue(agents, session, disabled);
   const draftState = useComposerDraft(agents, session);
   const { text: draft, setText: setDraft, sending } = draftState;
-  const [chips, setChips] = useState<PendingAttachment[]>([]);
+  const attachments = useObservedAttachmentDrafts(agents, session, profileId);
+  const { chips, previewUrls } = attachments;
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<'unknown' | 'updated' | 'failed'>();
-  const chipsRef = useRef(chips);
   const files = useRef<HTMLInputElement>(null);
   const id = useId(), area = useRef<HTMLTextAreaElement>(null), composing = useRef(false);
   const sourceId = session.observation?.sourceId;
@@ -90,21 +93,15 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
     && hasContent && !draft.includes('\0') && draft.length <= maxTextLength
     && !chips.some(chip => chip.status === 'uploading');
   useUnsavedDraft(id, !!draft.trim() || chips.length > 0);
-  useLayoutEffect(() => { chipsRef.current = chips; }, [chips]);
-  useEffect(() => () => { for (const chip of chipsRef.current) if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl); }, []);
   useLayoutEffect(() => {
     if (!area.current) return;
     area.current.style.height = 'auto';
     area.current.style.height = `${Math.min(area.current.scrollHeight, 240)}px`;
   }, [draft]);
 
-  function patchChip(key: string, change: Partial<PendingAttachment>) {
-    setChips(current => current.map(chip => (chip.key === key ? { ...chip, ...change } : chip)));
-  }
-
   function addFiles(incoming: File[]) {
     if (!canAttach || incoming.length === 0) return;
-    const plan = planAttachments(chipsRef.current.length, incoming);
+    const plan = attachments.addFiles(incoming);
     const messages = new Set<string>();
     for (const rejected of plan.rejected) {
       messages.add(rejected.rejection.reason === 'count'
@@ -112,20 +109,10 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
         : t.composer.tooLarge(rejected.name, formatBytes(rejected.rejection.limit)));
     }
     setNotice(messages.size ? [...messages].join(' ') : null);
-    const added = plan.accepted.map((file): PendingAttachment => {
-      const kind = attachmentKind(file.name, file.type);
-      observedChipSequence += 1;
-      return {
-        key: `observed-chip-${observedChipSequence}`, file, name: file.name, mimeType: file.type, size: file.size, kind, status: 'ready',
-        ...(kind === 'image' && typeof URL.createObjectURL === 'function' ? { previewUrl: URL.createObjectURL(file) } : {}),
-      };
-    });
-    if (added.length) setChips(current => [...current, ...added]);
   }
 
-  function removeChip(chip: PendingAttachment) {
-    setChips(current => current.filter(item => item.key !== chip.key));
-    if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
+  function removeChip(chip: ObservedAttachmentDraft) {
+    attachments.remove(chip.key);
     setNotice(null);
     if (chip.attachmentId && typeof agents.removeAttachment === 'function') {
       void agents.removeAttachment(session.id, chip.attachmentId).catch(() => undefined);
@@ -181,13 +168,14 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
     }
   }
 
-  async function buildSubmissionText(rawText: string, attached: PendingAttachment[]): Promise<string> {
+  async function buildSubmissionText(targetSessionId: string, rawText: string, attachmentLease: ObservedAttachmentSendLease): Promise<string> {
+    const attached = attachmentLease.chips;
     const parts: string[] = [];
     if (attached.length > 0) {
       const host = agents as AttachmentHostApi;
       let uploadedIds: string[] = [];
       if (typeof host.uploadAttachment === 'function') {
-        uploadedIds = await uploadAttachments(host, session.id, attached, patchChip);
+        uploadedIds = await uploadAttachments(host, targetSessionId, attached, attachmentLease.patch);
       }
       for (const [index, chip] of attached.entries()) {
         const safeName = sanitizeAttachmentName(chip.name);
@@ -209,19 +197,21 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
 
   async function send() {
     if (!canSend) return;
-    const text = draft, attached = chips, lease = draftState.beginSend();
+    const targetSessionId = session.id;
+    const text = draft;
+    const lease = draftState.beginSend();
     if (!lease) return;
+    const attachmentLease = attachments.beginSend();
     setNotice(null);
     try {
-      const composed = await buildSubmissionText(text, attached);
+      const composed = await buildSubmissionText(targetSessionId, text, attachmentLease);
       const accepted = await queue.control.submit(composed);
-      lease.finish(accepted ? 'accepted' : queue.control.getSnapshot().delivery === 'unknown' ? 'unknown' : 'failed');
-      if (accepted) {
-        for (const chip of chipsRef.current) if (chip.previewUrl) URL.revokeObjectURL(chip.previewUrl);
-        setChips([]);
-      }
+      const outcome = accepted ? 'accepted' : queue.control.getSnapshot().delivery === 'unknown' ? 'unknown' : 'failed';
+      lease.finish(outcome);
+      attachmentLease.finish(outcome);
     } catch (failure) {
       lease.finish('failed');
+      attachmentLease.finish('failed');
       setNotice(errorMessage(failure));
     }
   }
@@ -270,10 +260,12 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
       <label className="visually-hidden" htmlFor={`${id}-input`}>{inputLabel}</label>
       {chips.length > 0 && <ul className="composer-chips">
-        {chips.map(chip => (
+        {chips.map(chip => {
+          const previewUrl = previewUrls.get(chip.key);
+          return (
           <li key={chip.key} className={`composer-chip kind-${chip.kind} status-${chip.status}`}>
-            {chip.previewUrl
-              ? <img className="composer-chip-thumb" src={chip.previewUrl} alt="" />
+            {previewUrl
+              ? <img className="composer-chip-thumb" src={previewUrl} alt="" />
               : <span className="composer-chip-icon" aria-hidden="true"><Icon name="file" /></span>}
             <span className="composer-chip-text">
               <span className="composer-chip-name" title={chip.name}>{chip.name}</span>
@@ -288,7 +280,8 @@ function QueuedPromptSession({ t, agents, session, disabled }: ObservedCodexProm
               <Icon name="close" />
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>}
       {settingsNotice && <p className="observed-source-settings-notice" role="status">{settingsNotice === 'unknown' ? t.observedCodexPrompt.settingsUnknown : settingsNotice === 'updated' ? t.observedCodexPrompt.settingsUpdated : t.observedCodexPrompt.settingsFailed}</p>}
       {notice && <p className="composer-notice" role="alert"><Icon name="alert" />{notice}</p>}

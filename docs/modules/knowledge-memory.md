@@ -16,8 +16,47 @@ Installing Extalia does not install Obsidian or Claude-Mem.
 | Context inspection and explicit request budget | Implemented | Mandatory skills retain budget priority; optional recall is omitted when it does not fit. Reported cache usage is distinct from estimated context. |
 | Recoverable Native tool-context compaction | Implemented locally on supported Unix filesystems | Durable scoped archives permit older tool-body request projections; original history and instructions stay intact. Windows archive publication is disabled. Non-reducible requests still stop before inference. |
 | Deferred post-task learning and team knowledge review | Implemented on macOS/Linux | Eligible saved Native Chat schedules bounded idle maintenance. Rust owns artifact publication; generated skills still require inspection and approval. Windows artifact staging is unavailable. |
+| Smart Knowledge Economy admission (#186) | Rust core experiment | [Selection and reservations](../../crates/extalia-core/src/learning/economy/mod.rs) use a proposed 60-minute quiet period and rolling 24-hour allowance. The live scheduler, vault and provider settings are unchanged. |
 | Universal runtime compaction and cross-store conflict resolution | Not complete | Native tool-body projection is bounded. External runtimes, semantic consolidation and automatic truth arbitration remain separate acceptance. |
 | Measured learning-quality promotion | Not complete | A saved note or clean scan does not prove a lesson is correct, reusable or an improvement. |
+
+## Smart Knowledge verification
+
+Run `cargo test --locked -p extalia-core learning::economy` against synthetic
+evidence. Use a separate temporary database for each fixture. The project
+scope is the stable combination of profile, workspace and project identities.
+Trust, coverage and access must come from current host records. Agent output
+cannot authorize its own promotion or mark itself reviewed.
+
+The current [host scheduler](../../packages/host/src/learningSchedule.ts) admits
+an ordinary validated learning job after 60 quiet seconds by default. The
+Economy experiment evaluates useful evidence across those jobs. Count
+scheduled callbacks, selected batches, paid starts and accepted writes
+separately. A timer firing is insufficient evidence of a model charge.
+
+A synthetic replay submitted one ready job every two minutes, starting at
+09:00 UTC. All 100 default scheduler callbacks ran one minute after their
+respective submissions. With the same arrival times and 100 distinct verified
+revisions on one topic, the Rust policy first allowed a batch at 13:18 UTC,
+one hour after the last edit. It selected 32 items and retained 68 in the
+overflow result. With all revisions already covered, it selected zero.
+These are local decisions. No provider usage or cost savings were measured.
+
+The caller supplies current evidence on each check and retains overflow.
+The SQLite ledger holds claim metadata and accepted source revisions. It
+cannot authenticate a provider receipt or verify a vault write on its own.
+Record acceptance only after verifying both. Defer revisions that span
+multiple topics until their attribution is resolved. Inputs above 4,096
+candidates are refused as a whole to avoid hiding a later conflict. The
+ledger also refuses admission if the selected batch would exceed 4,096
+covered revisions in one project. A retention policy is still required.
+
+Before connecting this policy to an automatic worker, #182 still needs a
+single trusted source of the current grant and budget, durable recovery tied
+to actual provider receipts, and source and destination checks at review.
+Manual requests, immediate scoped user corrections and local vault sync
+must stay independent of the automatic quiet period. Keep existing settings
+unchanged until these checks and the bilingual controls are available.
 
 ## Boundaries and limits
 

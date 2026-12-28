@@ -1,4 +1,4 @@
-import type { TaskTier } from '@extalia/core';
+import type { TaskTier, TeamMember } from '@extalia/core';
 import type { EventBody } from '@extalia/protocol';
 import { describe, expect, it } from 'vitest';
 import { checkRequestBudget, createDelegationTool, runTurn, type AnyTool, type ModelProvider, type ModelRequest, type ModelResult } from '../src/index.js';
@@ -131,5 +131,55 @@ describe('delegate_task', () => {
     expect(result.outcome).toBe('completed');
     expect(h.timeline.slice(0, 2).sort()).toEqual(['start-complex', 'start-quick']);
     expect(result.history[2]).toMatchObject({ role: 'tool', results: [{ toolCallId: 'd1', content: 'quick findings: a.ts:1' }, { toolCallId: 'd2', content: 'complex findings: a.ts:1' }] });
+  });
+
+  it('blocks a top-level target override before anonymous tier fallback', async () => {
+    const h = harness();
+    const input = { task: 'Inspect', executionTarget: { kind: 'observed-session', sessionId: 's1' } };
+    expect(h.tool.precheck?.(input)).toContain('executionTarget');
+    expect((await h.tool.run(input, context)).ok).toBe(false);
+    expect(h.events).toEqual([]);
+    expect(h.seen).toEqual([]);
+  });
+
+  it.each([
+    ['managed-runtime', { kind: 'managed-runtime', runtimeId: 'rt-1' } as const],
+    ['observed-session', { kind: 'observed-session', sessionId: 'sess-1' } as const],
+  ])('refuses direct member delegation with non-native %s executionTarget without starting Native or emitting worker effects', async (_label, executionTarget) => {
+    const events: { body: EventBody; agentId?: string }[] = [];
+    const effects: string[] = [];
+    const member: TeamMember = {
+      id: 'm-non-native',
+      name: 'Remote Worker',
+      role: 'Researcher',
+      models: ['model-a'],
+      executionTarget,
+    };
+    const guardedRead: AnyTool = { ...readTool, run: async () => { effects.push('read'); return { ok: true, output: 'unexpected' }; } };
+    const tool = createDelegationTool({
+      maxDelegations: 2,
+      workerTools: [guardedRead],
+      workspace: { name: 'Site', root: '/projects/site' },
+      emit: (body, agentId) => events.push({ body, ...(agentId ? { agentId } : {}) }),
+      providerFor: () => { effects.push('providerFor'); return provider('unexpected', () => ({ text: 'unexpected', toolCalls: [], stop: 'end' })); },
+      contextForWorker: () => { effects.push('contextForWorker'); return undefined; },
+      prepareWorkerRequest: () => { effects.push('prepareWorkerRequest'); return async () => 'unexpected'; },
+      onWorkerStarted: () => { effects.push('onWorkerStarted'); },
+      onWorkerSettled: () => { effects.push('onWorkerSettled'); },
+      onWorkerResult: () => { effects.push('onWorkerResult'); },
+      team: {
+        members: [member],
+        leadModels: ['model-a'],
+        providerForModel: () => { effects.push('providerForModel'); return provider('unexpected-member', () => ({ text: 'unexpected', toolCalls: [], stop: 'end' })); },
+        workerToolsForMember: () => { effects.push('workerToolsForMember'); return [guardedRead]; },
+        writeToolsForMember: () => { effects.push('writeToolsForMember'); return []; },
+      },
+    });
+    const input = { task: 'Inspect repository', member: member.id };
+    expect(tool.precheck?.(input)).toContain('executionTarget');
+    const outcome = await tool.run(input, context);
+    expect(outcome.ok).toBe(false);
+    expect(events).toEqual([]);
+    expect(effects).toEqual([]);
   });
 });

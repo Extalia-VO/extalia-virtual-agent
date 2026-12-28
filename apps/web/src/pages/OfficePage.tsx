@@ -13,6 +13,7 @@ import { officeHistoryIds } from '../office/historyIds';
 import { useNow, useStableValue } from '../office/useNow';
 import { useOfficeEvents } from '../office/useOfficeEvents';
 import { useCharacterAppearances } from '../office/useCharacterAppearances';
+import { teamSupported, workspaceTeamSupported } from '../office/team';
 import { useLookRoster } from '../office/useLookRoster';
 import { useSessionTeamSnapshot } from '../office/useSessionTeams';
 import { useNativeStandby } from '../office/useNativeStandby';
@@ -126,6 +127,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   const focusedInputDialog = useRef<number | undefined>(undefined);
   const [officeViewport, setOfficeViewport] = useState<HTMLDivElement | null>(null);
   const selectedId = selection.characterId;
+  const [teamActionTarget, setTeamActionTarget] = useState<HTMLDivElement | null>(null);
+  const earlierToggle = useRef<HTMLButtonElement>(null);
   const panelCollapsed = selection.boardCollapsed;
   const [focusRequest, setFocusRequest] = useState(0);
   const focusSequence = useRef(0);
@@ -163,15 +166,31 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   const OfficeCanvas = sceneAttempt.Canvas;
   const [loadStage, setLoadStage] = useState<OfficeLoadStage>('engine');
   const [renderFailed, setRenderFailed] = useState(false);
+  const sourceFilterId = useId();
   const [sourceFilter, setSourceFilter] = useState<OfficeSourceFilter>('all');
   const [displayMode, setDisplayMode] = useState<OfficeDisplayMode>('3d');
   const effectiveDisplayMode = resolveOfficeDisplayMode(displayMode, renderFailed);
   const [dockRevealed, setDockRevealed] = useState(false);
   const [contextState, setContextState] = useState<OfficeContextState>('ready');
+  const viewModeToggleRef = useRef<HTMLButtonElement>(null);
   const retryScene = useCallback(() => {
     setRenderFailed(false); setLoadStage('engine'); setContextState('ready');
     setSceneAttempt(current => ({ id: current.id + 1, Canvas: createSceneAttempt(loadOfficeCanvas) }));
   }, []);
+  const switchTo2D = useCallback(() => {
+    setDisplayMode('2d');
+    viewModeToggleRef.current?.focus();
+  }, []);
+  const switchTo3D = useCallback(() => {
+    setDisplayMode('3d');
+    viewModeToggleRef.current?.focus();
+    if (renderFailed) {
+      retryScene();
+      return;
+    }
+    setContextState('ready');
+    setLoadStage('engine');
+  }, [renderFailed, retryScene]);
   const markScene = useCallback(() => setLoadStage('scene'), []);
   const markReady = useCallback(() => { setLoadStage('ready'); setDockRevealed(true); }, []);
   const markFailed = useCallback(() => { setRenderFailed(true); setDockRevealed(true); }, []);
@@ -470,6 +489,19 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   const countdownStaff = staff.find(entry => entry.definition.id === cameraCountdown?.value?.targetId);
   // The card's quick prompt goes into the character's own managed session (a worker's lead); observed agents have none.
   const observeOnly = state?.workflow === 'observe';
+  const hasWorkspace = state?.workspaces.some(workspace => workspace.mode !== 'observe');
+  const filteredOut = sourceFilter !== 'all' && sessions.length > 0 && !filteredSessions.length;
+  const emptyMessage = filteredOut ? t.office.sourceFilter.noMatches : observeOnly ? t.office.sourceFilter.observeEmpty : t.office.empty;
+  const resetSource = () => {
+    setSourceFilter('all');
+    document.getElementById(sourceFilterId)?.focus();
+  };
+  const revealOffline = () => {
+    setBoardOpen(false);
+    showEarlier(true);
+    if (panelCollapsed) dispatch({ type: 'toggleBoard' });
+    requestAnimationFrame(() => earlierToggle.current?.focus());
+  };
   const popoverTarget = !observeOnly && popoverAgent && agents ? promptTargetFor(popoverAgent, state?.sessions ?? []) : undefined;
   const popoverSession = popoverTarget ? state?.sessions.find(item => item.id === popoverTarget.sessionId) : undefined;
   const popoverPrompt = popoverTarget && popoverSession && agents ? {
@@ -563,12 +595,9 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
     <div className="office-toolbar">
       <Select aria-label={t.office.activeWorkspace} value={workspaceId ?? 'all'} options={[{ value: 'all', label: t.office.defaultWorkspace }, ...(state?.workspaces ?? []).map(workspace => ({ value: workspace.id, label: workspace.name }))]}
         onChange={id => { setDockTarget({}); onWorkspace(id === 'all' ? undefined : id); }} />
-      <Select aria-label={t.office.sourceFilter.label} value={sourceFilter} options={OFFICE_SOURCE_FILTERS.map(value => ({ value, label: t.office.sourceFilter[value] }))}
+      <Select id={sourceFilterId} aria-label={t.office.sourceFilter.label} value={sourceFilter} options={OFFICE_SOURCE_FILTERS.map(value => ({ value, label: t.office.sourceFilter[value] }))}
         onChange={setSourceFilter} />
-      <button type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => {
-        if (renderFailed) { setDisplayMode('3d'); retryScene(); }
-        else setDisplayMode(current => current === '2d' ? '3d' : '2d');
-      }}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
+      <button ref={viewModeToggleRef} type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => effectiveDisplayMode === '2d' ? switchTo3D() : switchTo2D()}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
       <OfficeTools t={t} source={overlay.source} rooms={overlay.rooms} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
         onAgent={findAgent} onRoom={focusRoom} onToggleBoard={() => setBoardOpen(value => !value)} />
       {agents && <button type="button" className="office-tool-button" title={t.agentApps.title} onClick={onOpenAgentSettings ?? onOpenSettings}>
@@ -576,11 +605,12 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       </button>}
       <span className="office-live" role="status" title={hostDisconnected ? t.hostConnection.title : agents ? t.office.connected : t.office.disconnected}><span className={agents && !hostDisconnected ? 'pulse' : ''} aria-hidden="true" /><span className="office-live-text">{hostDisconnected ? t.hostConnection.title : agents ? t.office.connected : t.office.disconnected}</span></span>
     </div>
-    <div ref={setOfficeViewport} className={`office-stage ${showDock ? 'has-dock' : ''} ${showLeadBar ? 'has-lead-bar' : ''} ${boardOpen ? 'has-board' : ''}`} aria-label={t.office.title}>
+    <div ref={setOfficeViewport} data-render-state={effectiveDisplayMode === '2d' ? '2d' : contextState === 'ready' ? loadStage : contextState}
+      className={`office-stage ${showDock ? 'has-dock' : ''} ${showLeadBar ? 'has-lead-bar' : ''} ${boardOpen ? 'has-board' : ''}`} aria-label={t.office.title}>
       {effectiveDisplayMode === '3d' ? <>
         <SceneBoundary key={`scene-${attempt}`} fallback={failed} onFailure={markFailed}>
           <Suspense fallback={null}>
-            <OfficeCanvas automaticShot={automaticShot} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={followFloor} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
+            <OfficeCanvas automaticShot={automaticShot} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={followFloor} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
           </Suspense>
         </SceneBoundary>
         {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
@@ -602,9 +632,13 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           approvalFor={agent => approvalById(agent.pendingApprovalId)}
           renderApprovalActions={approval => <ApprovalActions t={t} approval={approval} compact />}
           onOpenSession={agent => openDialog(agent, 'messages', null)}
-          onOpenChat={onStartChat}
+          emptyMessage={!presences.length ? emptyMessage : composer.noneActive}
+          emptyAction={filteredOut ? { label: t.office.sourceFilter.reset, onClick: resetSource }
+            : board.earlierCount ? { label: composer.showOffline(board.earlierCount), onClick: revealOffline } : undefined}
+          chatLabel={observeOnly ? t.nav.observe : hasWorkspace ? t.office.fallback2d.openChat : t.office.configure}
+          onOpenChat={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}
           onOpenMissions={onOpenMissions ? () => onOpenMissions() : undefined}
-          onSwitchTo3D={() => { setDisplayMode('3d'); if (renderFailed) retryScene(); }}
+          onSwitchTo3D={switchTo3D}
         />
       )}
       {boardOpen && <ActivityBoard t={t} id={boardId} items={overlay.model.board} names={overlay.names} now={overlay.now} onSelect={locateAgent} onClose={() => setBoardOpen(false)} onOpenMissions={onOpenMissions && (() => onOpenMissions())} approvalFor={characterId => approvalById(officeAgents.find(agent => agent.id === characterId)?.pendingApprovalId)} />}
@@ -612,15 +646,31 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
         latest={overlay.model.latest} selectedId={selected?.id ?? null} onSelect={locateAgent} />}
       <aside className={`office-panel ${panelCollapsed ? 'office-panel-collapsed' : ''}`} aria-label={t.office.agents}>
         <div className="office-panel-head"><strong>{t.office.agents}</strong><span className="badge">{presentCount}</span><button type="button" className="icon-button" aria-label={panelCollapsed ? t.officeUx.expand : t.officeUx.collapse} aria-expanded={!panelCollapsed} data-focus-key="board:toggle" onClick={() => dispatch({ type: 'toggleBoard' })}><Icon name={panelCollapsed ? 'plus' : 'panel'} /></button></div>
+        {panelCollapsed && board.earlierCount > 0 && <button type="button" className="office-earlier-recover" title={composer.earlierHint} data-focus-key="board:earlier-recover"
+          onClick={revealOffline}>
+          <Icon name="users" /><span>{composer.showOffline(board.earlierCount)}</span>
+        </button>}
         <div className="office-panel-body" aria-hidden={panelCollapsed} inert={panelCollapsed}><div>
-        <OfficeMetrics t={t} kpis={overlay.model.kpis} />
+        {board.present.length > 0 && <OfficeMetrics t={t} kpis={overlay.model.kpis} />}
         <OfficeFullNotice t={t} waiting={overlay.model.waitingForDesk} onSelect={locateAgent} />
         {error && <p className="form-error" role="alert">{t.office.activityError} {error}</p>}
-        {!presences.length ? <div className="office-empty"><p>{t.office.empty}</p><div className="row-actions"><button type="button" className="button" onClick={observeOnly || state?.workspaces.length ? onStartChat : onOpenSettings}>{observeOnly ? t.nav.observe : state?.workspaces.length ? t.office.startSession : t.office.configure}</button>{agents && <button type="button" className="button" onClick={onOpenAgentSettings ?? onOpenSettings}><Icon name="terminal" />{t.agentApps.title}</button>}</div></div> :
+        {!presences.length ? <div className="office-empty">
+          <p>{emptyMessage}</p>
+          <div className="row-actions">
+            {filteredOut ? <button type="button" className="button" onClick={resetSource}>{t.office.sourceFilter.reset}</button> :
+              <button type="button" className="button" onClick={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}>
+                {observeOnly ? t.nav.observe : hasWorkspace ? t.office.startSession : t.office.configure}
+              </button>}
+            {agents && !filteredOut && <button type="button" className="button" onClick={onOpenAgentSettings ?? onOpenSettings}><Icon name="terminal" />{t.agentApps.title}</button>}
+          </div>
+        </div> :
           <>
-            {board.present.length ? <ul ref={boardList} className="office-agent-list">{board.present.map(renderRow)}</ul> : <p className="office-earlier-none">{composer.noneActive}</p>}
-            {board.earlierCount > 0 && <section className="office-earlier" aria-label={composer.earlier(board.earlierCount)}>
-              <button type="button" className="office-earlier-toggle" aria-expanded={earlierOpen} title={composer.earlierHint} data-focus-key="board:earlier"
+            {board.present.length ? <ul ref={boardList} className="office-agent-list">{board.present.map(renderRow)}</ul> : <div className="office-earlier-empty">
+              <p className="office-earlier-none">{composer.noneActive}</p>
+              {board.earlierCount > 0 && <p className="office-earlier-fold-note">{composer.offlineFoldNote}</p>}
+            </div>}
+            {board.earlierCount > 0 && <section className={`office-earlier${board.present.length ? '' : ' is-all-offline'}`} aria-label={composer.earlier(board.earlierCount)}>
+              <button type="button" ref={earlierToggle} className="office-earlier-toggle" aria-expanded={earlierOpen} title={composer.earlierHint} data-focus-key="board:earlier"
                 onClick={() => showEarlier(!earlierOpen)}><Icon name="chevron" /><span>{earlierOpen ? composer.hideOffline(board.earlierCount) : composer.showOffline(board.earlierCount)}</span></button>
               {/* Keep rows mounted through the close animation, then release hidden portraits. */}
               <div className="board-collapse" data-open={earlierOpen || undefined} inert={!earlierOpen}><div className="board-collapse-inner">
@@ -631,11 +681,20 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
               </div></div>
             </section>}
           </>}
+        {!observeOnly && !filteredOut && agents && <div className="office-team-guide">
+          <div className="row-actions" ref={setTeamActionTarget}>
+            {presences.length > 0 && <button type="button" className="button" onClick={hasWorkspace ? onStartChat : onOpenSettings}>
+              <Icon name={hasWorkspace ? 'chat' : 'settings'} />{hasWorkspace ? t.office.openChat : t.office.configure}
+            </button>}
+          </div>
+          {hasWorkspace && !board.present.length && teamSupported(agents) && workspaceTeamSupported(agents) && <p className="office-team-guide-text">{composer.teamGuide}</p>}
+        </div>}
+        {!board.present.length && <OfficeMetrics t={t} kpis={overlay.model.kpis} />}
         {filteredSessions.length > MAX_SESSIONS && <p className="note">{t.office.limited(MAX_SESSIONS, filteredSessions.length)}</p>}
         </div></div>
       </aside>
       <div ref={onLearningCompactTarget} className="learning-compact-slot office-learning-compact-slot" />
-      {showDock && agents && state && <OfficePromptDock t={t} agents={agents} state={state} workspaceId={workspaceId} onState={onState} compact
+      {showDock && agents && state && <OfficePromptDock t={t} agents={agents} state={state} workspaceId={workspaceId} onState={onState} compact teamActionTarget={teamActionTarget}
         officeNames={officeNames} savedLooks={looks.saved} onLearningTarget={onLearningTarget}
         targetSessionId={dockTarget.sessionId} note={dockTarget.note} onTarget={sessionId => setDockTarget(sessionId ? { sessionId } : {})}
         onStarted={sessionId => { dispatch({ type: 'select', characterId: `${sessionId}:primary` }); setFollowId(`${sessionId}:primary`); setView(1); }} onOpenSettings={onOpenSettings} />}

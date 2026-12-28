@@ -16,6 +16,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.381] - 2026-12-27
+
+- Add host authorization checks for addressed Mission messages (#188). Only a managed worker with a matching grant can receive a message. Reading a shared discussion does not start another worker.
+
+## [0.4.380] - 2026-12-27
+
+- Add a Rust admission policy and durable project reservations for the Smart Knowledge experiment (#186). The host still uses its existing learning schedule. This change starts no automatic model calls and writes no vault notes.
+
+## [0.4.379] - 2026-12-27
+
+- Recover missed Markdown edits in Knowledge on macOS and Windows. Ignore stale events from a previous vault after switching folders (#179).
+
+## [0.4.378] - 2026-12-27
+
+- Keep the Observe prompt recipient and unsent attachments when inspecting observed conversations in Office and Chat. Keep approvals with the inspected session and block sending if the pinned recipient is unavailable (#181).
+
+## [0.4.377] - 2026-12-27
+
+- Add a managed worker send contract and host dispatch ledger. Verify the exact grant and active lease before handoff, and prevent automatic retries after an uncertain result (#177). Live provider dispatch remains disabled.
+
+## [0.4.376] - 2026-12-27
+
+- Pin the Observe prompt recipient in a linked workspace while browsing other sessions. Keep input requests with the inspected session and block sending if the pinned identity becomes unavailable (#174).
+
+## [0.4.375] - 2026-12-27
+
+- Reject unsupported or malformed team execution targets before Native delegation. Preserve legacy teams and explicit Native members (#171).
+
+## [0.4.374] - 2026-12-27
+
+- Recover Office camera controls when returning from 2D after WebGL context loss. The recovery notice now offers a keyboard-accessible 2D option while preserving the current session, filters and unsent draft. Office benchmarks now open the Office from Chat before measuring (#169).
+
+## [0.4.373] - 2026-12-27
+
+- Restore sessions hidden by a source filter in 3D and 2D Office, show offline characters from the no-WebGL view, and direct Observe users to the appropriate workflow (#168).
+
+## [0.4.372] - 2026-12-27
+
+- Make offline characters easier to find in the Office ([discussion #166](https://github.com/Extalia-VO/extalia-virtual-agent/discussions/166)). Reopen the list from a collapsed panel, open the team editor directly on supported hosts, and start a conversation from the board. Keep 2D controls reachable on narrow screens.
+
 ## [0.4.371] - 2026-11-28
 
 - Fix **Atomic Schedule Execution Commits & Windows CI Write Amplification (`ScheduleStore`, `GeneralScheduleManager`)**: add re-entrant `ScheduleStore.runAtomic()` and single-row `upsertScheduleState()` in [scheduleStore.ts](packages/host/src/scheduleStore.ts), combine `executeSchedule()` admission and settlement catalog updates with run-ledger transitions inside single `PRAGMA synchronous = FULL` transactions in [schedules.ts](packages/host/src/schedules.ts), add rollback atomicity test coverage in [scheduleLedger.test.ts](packages/host/test/scheduleLedger.test.ts), and adjust Windows soak timeout headroom in [scheduleSoakAndFaultMatrix.test.ts](packages/host/test/scheduleSoakAndFaultMatrix.test.ts).

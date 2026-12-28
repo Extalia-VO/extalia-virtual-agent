@@ -12,7 +12,7 @@
  *   change of a burst. Syncs go through the knowledge sync queue (`KnowledgeService.syncChanges`), one
  *   watcher sync at a time; changes during a sync schedule exactly one more.
  * - A failed sync backs off exponentially (`retryBaseMs` to `retryMaxMs`) and keeps the change pending.
- * - Cheap when idle: no work without changes besides the slow tick (and the scan when polling); timers
+ * - Auto mode also reconciles a bounded metadata snapshot to catch silent native event loss. Timers
  *   do not keep the process alive. `stop()` with the host.
  */
 import { watch as fsWatch, type FSWatcher } from 'node:fs';
@@ -36,7 +36,7 @@ export interface VaultWatcherOptions {
   platform?: NodeJS.Platform;
   quietMs?: number;
   maxWaitMs?: number;
-  /** Polling interval, clamped to 1–120 s. */
+  /** Polling interval (and native `auto` reconciliation interval; defaults to 60 s there), clamped to 1–120 s. */
   pollMs?: number;
   /** How often the watcher checks that the daemon runs and the folder exists. */
   tickMs?: number;
@@ -49,7 +49,7 @@ export interface VaultWatcherOptions {
   watch?: typeof fsWatch;
 }
 
-export const VAULT_WATCH_DEFAULTS = { quietMs: 1_500, maxWaitMs: 10_000, pollMs: 10_000, tickMs: 15_000, retryBaseMs: 5_000, retryMaxMs: 5 * 60_000, maxScanEntries: 200_000 } as const;
+export const VAULT_WATCH_DEFAULTS = { quietMs: 1_500, maxWaitMs: 10_000, pollMs: 10_000, reconcileMs: 60_000, tickMs: 15_000, retryBaseMs: 5_000, retryMaxMs: 5 * 60_000, maxScanEntries: 200_000 } as const;
 const MAX_DEPTH = 64;
 
 /** Whether one change event may change the index: Markdown notes, possible folders; never hidden paths. */
@@ -97,9 +97,17 @@ export class VaultWatcher {
   private readonly quietMs: number;
   private readonly maxWaitMs: number;
   private readonly pollMs: number;
+  private readonly reconcileMs: number;
   private readonly tickMs: number;
   private stopped = true;
-  private watching: { root: string; kind: 'watching' | 'polling'; close(): void } | undefined;
+  private currentRoot: string | undefined;
+  private watching: {
+    root: string;
+    kind: 'watching' | 'polling';
+    close(): void;
+    snapshot?: () => Promise<Map<string, string> | undefined>;
+    commit?: (baseline: Map<string, string>) => void;
+  } | undefined;
   private tickTimer: ReturnType<typeof setTimeout> | undefined;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   /** When the first change of the current burst was seen. */
@@ -113,6 +121,7 @@ export class VaultWatcher {
     this.quietMs = Math.max(0, options.quietMs ?? VAULT_WATCH_DEFAULTS.quietMs);
     this.maxWaitMs = Math.max(this.quietMs, options.maxWaitMs ?? VAULT_WATCH_DEFAULTS.maxWaitMs);
     this.pollMs = Math.min(120_000, Math.max(1_000, options.pollMs ?? VAULT_WATCH_DEFAULTS.pollMs));
+    this.reconcileMs = Math.min(120_000, Math.max(1_000, options.pollMs ?? VAULT_WATCH_DEFAULTS.reconcileMs));
     this.tickMs = Math.max(1_000, options.tickMs ?? VAULT_WATCH_DEFAULTS.tickMs);
   }
 
@@ -139,8 +148,17 @@ export class VaultWatcher {
     clearTimeout(this.tickTimer);
     this.tickTimer = unref(setTimeout(() => { void this.refresh(); }, this.tickMs));
     const root = this.options.root();
+    if (root !== this.currentRoot) {
+      this.currentRoot = root;
+      this.close();
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+      this.pending = false;
+      this.firstChangeAt = undefined;
+      this.failures = this.retryAt = 0;
+    }
     const usable = Boolean(root) && this.options.active() && await isFolder(root!);
-    if (this.stopped) return;
+    if (this.stopped || root !== this.options.root()) return;
     if (!usable || this.watching?.root !== root) this.close();
     if (usable && !this.watching) this.open(root!);
     // Changes seen while the daemon was down are synced once it runs.
@@ -172,12 +190,25 @@ export class VaultWatcher {
     if (!this.options.active()) return;
     this.pending = false;
     this.firstChangeAt = undefined;
+    const watching = this.watching;
+    const root = this.currentRoot;
+    const stale = () => this.stopped || root !== this.options.root() || root !== this.currentRoot;
     const run = (async () => {
       try {
+        // Take the snapshot before sync. A later silent edit must remain visible to the next scan.
+        const baseline = watching?.snapshot ? await watching.snapshot() : undefined;
+        if (stale()) return;
+        if (!this.options.active()) {
+          this.pending = true;
+          return;
+        }
         const report = await this.options.sync();
+        if (stale()) return;
         this.failures = 0; this.retryAt = 0;
+        if (baseline && watching && this.watching === watching) watching.commit?.(baseline);
         if (report.added + report.updated + report.removed + report.renamedTotal > 0) this.options.onIndexed?.(report);
       } catch {
+        if (stale()) return;
         this.failures++;
         const base = this.options.retryBaseMs ?? VAULT_WATCH_DEFAULTS.retryBaseMs, max = this.options.retryMaxMs ?? VAULT_WATCH_DEFAULTS.retryMaxMs;
         this.retryAt = Date.now() + Math.min(max, base * 2 ** (this.failures - 1));
@@ -200,37 +231,61 @@ export class VaultWatcher {
     const native = mode === 'watch' || (mode === 'auto' && (platform === 'darwin' || platform === 'win32'));
     if (native) {
       try {
-        const watcher: FSWatcher = (this.options.watch ?? fsWatch)(root, { recursive: true, persistent: false }, (eventType, filename) => this.notify(eventType, filename === null ? null : String(filename)));
+        let closed = false;
+        const watcher: FSWatcher = (this.options.watch ?? fsWatch)(root, { recursive: true, persistent: false }, (eventType, filename) => {
+          if (!closed && root === this.options.root()) this.notify(eventType, filename === null ? null : String(filename));
+        });
         watcher.on('error', () => {
           // The folder went away or the watch broke: close it; the next tick opens it again if it can.
-          if (this.watching?.root === root) this.close();
+          if (closed || root !== this.options.root()) return;
+          this.close();
           this.changed();
         });
-        this.watching = { root, kind: 'watching', close: () => watcher.close() };
+        const reconcile = mode === 'auto' ? this.reconciler(root, this.reconcileMs) : undefined;
+        this.watching = {
+          root,
+          kind: 'watching',
+          close: () => { closed = true; reconcile?.close(); watcher.close(); },
+          snapshot: reconcile?.snapshot,
+          commit: reconcile?.commit,
+        };
         return;
       } catch {
         // Recursive watching is not available here: poll instead.
       }
     }
-    this.watching = this.poller(root);
+    const poller = this.reconciler(root, this.pollMs);
+    this.watching = { root, kind: 'polling', close: poller.close };
   }
 
-  private poller(root: string): { root: string; kind: 'polling'; close(): void } {
-    let closed = false, timer: ReturnType<typeof setTimeout> | undefined, previous: Map<string, string> | undefined, warned = false;
+  private reconciler(root: string, intervalMs: number) {
+    let closed = false, timer: ReturnType<typeof setTimeout> | undefined, previous: Map<string, string> | undefined, warned = false, epoch = 0;
     const max = this.options.maxScanEntries ?? VAULT_WATCH_DEFAULTS.maxScanEntries;
-    const scan = async () => {
+    const scanOne = async (): Promise<Map<string, string> | undefined> => {
+      if (closed || !this.options.active() || root !== this.options.root()) return undefined;
       const current = await scanVault(root, max);
-      if (closed) return;
+      if (closed || !this.options.active() || root !== this.options.root()) return undefined;
       if (!current) {
         if (!warned) { warned = true; this.options.log?.('Knowledge: the vault is too large to poll for changes; use Sync now.'); }
-      } else {
+      }
+      return current;
+    };
+    const scan = async () => {
+      const startEpoch = epoch;
+      const current = await scanOne();
+      if (closed) return;
+      if (current && epoch === startEpoch && !this.inFlight) {
         if (previous && !sameScan(previous, current)) this.changed();
         previous = current;
       }
-      timer = unref(setTimeout(() => { void scan(); }, this.pollMs));
+      timer = unref(setTimeout(() => { void scan(); }, intervalMs));
     };
     void scan();
-    return { root, kind: 'polling', close: () => { closed = true; clearTimeout(timer); } };
+    return {
+      close: () => { closed = true; clearTimeout(timer); },
+      snapshot: scanOne,
+      commit: (baseline: Map<string, string>) => { if (!closed) { epoch++; previous = baseline; } },
+    };
   }
 
   private close(): void {

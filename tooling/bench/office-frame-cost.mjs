@@ -12,7 +12,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
+import { openMockOffice, officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const args = process.argv.slice(2), options = new Map();
 const allowed = new Set(['url', 'output', 'views', 'times', 'cpu', 'ratios', 'dpr', 'seconds', 'windows', 'office-load', 'shots', 'label']);
@@ -58,6 +58,7 @@ try {
   page.on('response', response => { if (response.status() >= 400) result.failedResponses.push({ status: response.status(), type: response.request().resourceType() }); });
   const cdp = await page.context().newCDPSession(page);
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+  await openMockOffice(page);
   await page.waitForFunction(() => window.__EXTALIA_BENCH__ && window.__EXTALIA_SET_RENDER_BUDGET__, null, { timeout: 120000 });
   await sleep(8000);
   await page.evaluate(() => {

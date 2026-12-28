@@ -195,6 +195,14 @@ describe('manage_team', () => {
     return { tool, events, team: () => team, run: (input: Record<string, unknown>) => tool.run(input as never, context) };
   }
 
+  it('rejects a requested runtime instead of adding a Native worker', async () => {
+    const h = harness();
+    const result = await h.run({ action: 'add', role: 'Reader', executionTarget: { kind: 'managed-runtime', runtimeId: 'r1' } });
+    expect(result.ok).toBe(false);
+    expect(h.team()).toBeUndefined();
+    expect(h.events).toEqual([]);
+  });
+
   it('adds members with generated unique names, enables the team and announces them at once', async () => {
     const h = harness(undefined, ['Lead Person']);
     const added = await h.run({ action: 'add', role: 'Backend Engineer', task: 'Build the OTP route', models: ['fast', 'big'], access: 'write', scope: ['src/auth'] });

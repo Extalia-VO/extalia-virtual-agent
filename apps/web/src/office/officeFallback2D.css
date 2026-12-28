@@ -4,18 +4,78 @@
   flex-direction: column;
   gap: 14px;
   height: 100%;
-  overflow: auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 20px;
   background: var(--sunken);
   color: var(--text);
 }
 
 @media (min-width: 701px) {
-  .office-stage:has(.office-panel:not(.office-panel-collapsed)) .office-fallback-2d {
-    padding-right: calc(min(280px, 38%) + 28px);
+  .office-stage > .office-fallback-2d {
+    position: absolute;
+    inset: 0;
+    height: auto;
+    scroll-padding-top: 20px;
   }
-  .office-stage.has-dock .office-fallback-2d {
-    padding-bottom: var(--office-left-reserve, 96px);
+  .office-stage:has(> .office-panel) > .office-fallback-2d {
+    padding-right: calc(min(280px, 38%) + 32px);
+  }
+  .office-stage:is(.has-dock, .has-lead-bar) > .office-fallback-2d {
+    padding-bottom: calc(var(--office-left-reserve, 96px) + 16px);
+    scroll-padding-bottom: calc(var(--office-left-reserve, 96px) + 16px);
+  }
+}
+
+@media (max-width: 700px) {
+  .office-stage:has(> .office-fallback-2d) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(220px, 1fr);
+    grid-auto-rows: auto;
+    gap: 10px;
+    padding: 12px;
+    background: var(--sunken);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .office-stage:has(> .office-fallback-2d) > .office-fallback-2d {
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    padding: 8px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .office-stage:has(> .office-fallback-2d) > .office-panel,
+  .office-stage:has(> .office-fallback-2d) > .office-panel.office-panel-collapsed {
+    position: relative;
+    inset: auto;
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+    max-height: min(32dvh, 220px);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .office-stage:has(> .office-fallback-2d) > .office-panel.office-panel-collapsed {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .office-stage:has(> .office-fallback-2d) > .office-prompt-dock,
+  .office-stage:has(> .office-fallback-2d).has-dock > .office-prompt-dock,
+  .office-stage:has(> .office-fallback-2d).has-dock.has-lead-bar > .office-prompt-dock {
+    position: relative;
+    inset: auto;
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
   }
 }
 
@@ -25,6 +85,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 
 .office-fallback-2d-title-row {
@@ -39,6 +100,7 @@
   margin: 0;
   font-size: 1.05rem;
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .office-fallback-2d-actions {
@@ -46,12 +108,15 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .office-fallback-2d-actions .button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
 }
 
 .office-fallback-2d-banner {
@@ -73,6 +138,8 @@
 
 .office-fallback-2d-empty {
   display: grid;
+  align-content: center;
+  gap: 12px;
   place-items: center;
   flex: 1;
   min-height: 160px;
@@ -91,8 +158,9 @@
 
 .office-fallback-2d-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: 12px;
+  min-width: 0;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -120,9 +188,11 @@
 
 .office-fallback-2d-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .office-fallback-2d-card-identity {
@@ -144,6 +214,7 @@
 
 .office-fallback-2d-status {
   flex: none;
+  max-width: 100%;
 }
 
 .office-fallback-2d-status[data-tone='work'] {
@@ -172,12 +243,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .office-fallback-2d-workspace {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -187,7 +260,14 @@
   max-width: 100%;
 }
 
+.office-fallback-2d-workspace > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .office-fallback-2d-workspace .icon {
+  flex: none;
   width: 13px;
   height: 13px;
   color: var(--muted);
@@ -237,6 +317,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   padding: 10px;
   border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
   border-radius: 12px;
@@ -250,6 +331,7 @@
 
 .office-fallback-2d-approval-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -265,6 +347,8 @@
 
 .office-fallback-2d-approval-detail {
   margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
   padding: 6px 8px;
   border-radius: 8px;
   background: var(--surface-solid);
@@ -285,4 +369,5 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
 }

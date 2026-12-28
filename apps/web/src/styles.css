@@ -3581,15 +3581,30 @@ dl.office-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1f
 .office-agent-status.is-error { color: var(--error); font-weight: 600; }
 .office-dot.tone-warn { background: #e08a3c; }
 .office-lead-card.tone-warn { border-color: #e08a3c; }
-.office-earlier-none { margin: 4px 2px 8px; color: var(--muted); font-size: 12px; }
+.office-earlier-empty { margin: 4px 2px 8px; }
+.office-earlier-none { margin: 0; color: var(--muted); font-size: 12px; }
+.office-earlier-fold-note { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .office-earlier { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-.office-earlier-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 4px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
-.office-earlier-toggle:hover { color: var(--text); background: var(--surface); }
-.office-earlier-toggle .icon { width: 12px; height: 12px; transition: transform 160ms var(--ease); }
+.office-earlier-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-solid); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; transition: border-color 160ms var(--ease), background 160ms var(--ease); }
+.office-earlier-toggle:hover, .office-earlier-toggle:focus-visible { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface-solid)); }
+.office-earlier.is-all-offline .office-earlier-toggle[aria-expanded='false'] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--surface-solid)); }
+.office-earlier-toggle .icon { width: 13px; height: 13px; flex: none; transition: transform 160ms var(--ease); }
 .office-earlier-toggle[aria-expanded='true'] .icon { transform: rotate(90deg); }
+.office-earlier-recover { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 8px; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--surface-solid)); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; transition: border-color 160ms var(--ease), background 160ms var(--ease); }
+.office-earlier-recover:hover, .office-earlier-recover:focus-visible { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface-solid)); }
+.office-earlier-recover .icon { width: 13px; height: 13px; flex: none; }
 .office-earlier-group { opacity: .78; }
 .office-earlier-group + .office-earlier-group { margin-top: 6px; }
 .office-earlier-from { margin: 6px 4px 2px; color: var(--muted); font-size: 11px; }
+.office-team-guide { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); display: grid; gap: 8px; }
+.office-team-guide-text { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.office-team-guide .row-actions { flex-wrap: wrap; gap: 6px; }
+@media (max-width: 700px) {
+  .office-stage:not(:has(> .office-fallback-2d)) .office-panel:has(.is-all-offline) { max-height: min(54%, 330px); }
+  .office-team-guide { padding: 7px; }
+  .office-team-guide .button { padding-inline: 8px; font-size: 12px; }
+}
+.office-team-guide .row-actions:empty, .office-team-guide:has(> .row-actions:only-child:empty) { display: none; }
 
 /* Named leads keep their session title as a task line. */
 .character-popover-identity .character-popover-task { color: var(--text); opacity: .78; }

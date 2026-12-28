@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import type { CharacterAppearances, Effort } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type RefObject } from 'react';
@@ -91,7 +92,9 @@ function useStageReserve(element: RefObject<HTMLElement | null>) {
  * the workspace), with an optional model and effort for that turn and the next.
  * `compact` keeps only the field until the dock is focused or has text; then workspace, target, team, model and effort appear.
  */
-export function OfficePromptDock({ t, agents, state, workspaceId, compact = false, targetSessionId, note, onTarget, onState, onStarted, onOpenSettings, officeNames, savedLooks, onLearningTarget }: {
+export function OfficePromptDock({ t, agents, state, workspaceId, compact = false, targetSessionId, note, onTarget, onState, onStarted, onOpenSettings, officeNames, savedLooks, onLearningTarget, teamActionTarget }: {
+  /** Show the same team editor in the board even while the compact dock is folded. */
+  teamActionTarget?: HTMLDivElement | null;
   t: Messages; agents: AgentHostApi; state: HostState; workspaceId?: string; compact?: boolean;
   /** v0.0.30: every name in the office, so generated team names stay unique. */
   officeNames?: ReadonlySet<string> | undefined;
@@ -294,11 +297,16 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
 
   const open = !compact || engaged || Boolean(text) || chips.length > 0 || Boolean(error) || workspaceReviewRequired;
   const hint = targetBusy ? c.busy : note ?? (target ? c.hintContinue(titleOf(target)) : teamStatus?.enabled ? `${c.hintNew} ${t.team.pending}` : c.hintNew);
+  const canEditTeam = teams && Boolean(target || defaults);
   const teamLabel = target ? t.team.openLabel(titleOf(target)) : defaults && workspace ? t.team.openDefault(workspace.name) : t.team.openNew;
   const label = busy ? (target ? c.sending : t.officeUx.dockStarting) : target ? c.send : t.officeUx.dockSend;
   return <section ref={root} className={`office-prompt-dock${compact ? ' is-compact' : ''}`} aria-label={t.officeUx.dockTitle}
     data-entrance={entering || undefined} data-open={open || undefined} data-target={target ? 'session' : 'new'}
-    onFocus={event => { if (!(event.target as HTMLElement).closest('.learning-countdown')) setEngaged(true); }} onBlur={settle}>
+    onFocus={event => { if (event.currentTarget.contains(event.target) && !(event.target as HTMLElement).closest('.learning-countdown')) setEngaged(true); }} onBlur={settle}>
+    {teamActionTarget && workspace && canEditTeam && createPortal(
+      <button type="button" className="button" aria-haspopup="dialog" title={teamLabel} disabled={busy} onClick={() => setTeamOpen('team')}>
+        <Icon name="users" />{t.team.open}
+      </button>, teamActionTarget)}
     <div className="office-learning-slot" ref={onLearningTarget} />
     {!workspace ? <div className="office-prompt-empty"><p>{t.officeUx.dockNoWorkspace}</p><button type="button" className="button" onClick={onOpenSettings}>{t.officeUx.dockOpenSettings}</button></div> :
       // Not a <form>: Radix selects inside forms add hidden native selects whose change events can reset a just-added target.
@@ -344,7 +352,7 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
               onChange={value => onTarget(value === NEW_TARGET ? undefined : value)} />
             {target && <button type="button" className="icon-button small office-prompt-clear" aria-label={c.clearTarget} title={c.clearTarget} disabled={busy}
               onClick={() => onTarget(undefined)}><Icon name="close" /></button>}
-            {teams && (target || defaults) && <button type="button" className="office-prompt-team" aria-haspopup="dialog" disabled={busy} data-on={teamStatus?.enabled || undefined}
+            {canEditTeam && <button type="button" className="office-prompt-team" aria-haspopup="dialog" disabled={busy} data-on={teamStatus?.enabled || undefined}
               aria-label={teamLabel} title={teamLabel}
               // A compact dock grows when focused; keep a mouse press from moving the button away before the click lands.
               onMouseDown={event => event.preventDefault()} onClick={() => setTeamOpen('team')}>
