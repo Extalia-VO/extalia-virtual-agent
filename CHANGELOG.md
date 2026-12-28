@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.387] - 2026-12-28
+
+- Reassign a quota-interrupted Observe task to another available worker selected for the project. Show the failed attempt and replacement in the task tree, and keep the supervisor in charge of the final review.
+- Refine waist and underlayer clearance on the jumper skirt, cloth jacket and formal suit. Keep covered badges and wristwatches from showing through the fabric and let sleeves clear the skirt during walking.
+
 ## [0.4.386] - 2026-12-28
 
 - Show remaining five-hour and weekly quota in Observe Team when Codex or Antigravity reports it. Pause exhausted workers while keeping their saved permissions, and share the orchestrator review brief with the supervisor.

@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { TeamTarget } from '@extalia/platform';
-import { ObserveTeams } from '../src/observeTeam.js';
+import type { TeamRuntime, TeamTarget } from '@extalia/platform';
+import { ConsultationError, ObserveTeams } from '../src/observeTeam.js';
 
 const codex = { id: 'c', model: 'one' };
 const agy = { id: 'a', model: 'two' };
@@ -21,7 +21,7 @@ async function setup(reverse = false) {
   roots.push(directory);
   const scope = vi.fn((id: string): string | undefined => id === workspaceId ? 'scope' : undefined);
   const ask = vi.fn<(target: TeamTarget, prompt: string, signal: AbortSignal) => Promise<string>>();
-  const discover = vi.fn(async () => inventory);
+  const discover = vi.fn(async (): Promise<TeamRuntime[]> => inventory);
   const project = path.join(directory, 'project');
   const dataRoot = path.join(directory, 'data');
   mkdirSync(project);
@@ -192,4 +192,221 @@ it('never changes supervisor or edits with only paused workers', async () => {
   discover.mockResolvedValue([supervisor, inventory[1]!]);
   await expect(start()).rejects.toThrow();
   expect(ask).not.toHaveBeenCalled();
+});
+
+it('fails over consultation worker preferring other runtime then best quota and records replacement in question and history', async () => {
+  const { host, ask, discover, save, read } = await setup();
+  const agyAlt = { id: 'a', model: 'three' };
+  const backupLow = { id: 'b', model: 'low' };
+  const backupHigh = { id: 'd', model: 'high' };
+  const ready: TeamRuntime[] = [
+    inventory[0]!,
+    { id: 'a', name: 'Antigravity', models: ['two', 'three'], quota: [{ scope: 'account', window: '5h', remainingPercent: 95 }] },
+    { id: 'b', name: 'BackupLow', models: ['low'], quota: [{ scope: 'account', window: '5h', remainingPercent: 30 }] },
+    { id: 'd', name: 'BackupHigh', models: ['high'], quota: [{ scope: 'account', window: '5h', remainingPercent: 80 }] },
+    { id: 'u', name: 'Unauthorized', models: ['u1'], quota: [{ scope: 'account', window: '5h', remainingPercent: 100 }] },
+  ];
+  discover.mockResolvedValue(ready);
+  await save(1, { supervisor: codex, workers: [agy, agyAlt, backupLow, backupHigh] });
+  const refreshed: TeamRuntime[] = [
+    inventory[0]!,
+    { id: 'a', name: 'Antigravity', models: ['three'], pausedModels: ['two'], quota: [{ scope: 'account', window: '5h', remainingPercent: 95 }] },
+    ready[2]!, ready[3]!, ready[4]!,
+  ];
+  let discoverBeforeFailover = 0;
+  ask.mockImplementationOnce(async () => delegate)
+    .mockImplementationOnce(async () => {
+      discoverBeforeFailover = discover.mock.calls.length;
+      discover.mockResolvedValue(refreshed);
+      throw new ConsultationError('limit', true);
+    })
+    .mockResolvedValueOnce('{"action":"question","text":"which?"}')
+    .mockResolvedValueOnce('{"action":"answer","text":"second"}')
+    .mockResolvedValueOnce('{"action":"result","text":"evidence"}')
+    .mockResolvedValueOnce(final);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'consult failover' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(discover.mock.calls.length).toBeGreaterThan(discoverBeforeFailover);
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy, backupHigh, codex, backupHigh, codex]);
+  expect(ask.mock.calls[2]?.[1]).toContain('"task":"check"');
+  expect(ask.mock.calls[3]?.[1]).toContain('"pending":{"index":3,"task":"check","question":"which?"}');
+  expect(ask.mock.calls[3]?.[1]).toContain('"handoffs":[{"fromIndex":0,"toIndex":3,"reason":"quota"}]');
+  expect(ask.mock.calls[3]?.[1]).toContain('Worker indexes are stable');
+  expect(ask.mock.calls[4]?.[1]).toContain('second');
+  expect(ask.mock.calls[5]?.[1]).toContain('"history":[{"index":3,"task":"check\\nwhich?\\nsecond","result":"evidence"}]');
+  expect(ask.mock.calls[5]?.[1]).toContain('"handoffs":[{"fromIndex":0,"toIndex":3,"reason":"quota"}]');
+  const steps = (await read()).runs[0]?.steps ?? [];
+  expect(steps.map(s => ({ id: s.id, model: s.model, status: s.status, quotaExhausted: s.quotaExhausted }))).toEqual([
+    { id: 'c', model: 'one', status: 'completed', quotaExhausted: undefined },
+    { id: 'a', model: 'two', status: 'failed', quotaExhausted: true },
+    { id: 'd', model: 'high', status: 'question', quotaExhausted: undefined },
+    { id: 'c', model: 'one', status: 'completed', quotaExhausted: undefined },
+    { id: 'd', model: 'high', status: 'completed', quotaExhausted: undefined },
+    { id: 'c', model: 'one', status: 'completed', quotaExhausted: undefined },
+  ]);
+});
+
+it('fails over edit worker preserving scope and writing once only after fixed supervisor approval', async () => {
+  const { host, ask, discover, save, read, project } = await setup();
+  const other = { id: 'b', model: 'three' };
+  const ready: TeamRuntime[] = [...inventory, { id: 'b', name: 'Other', models: ['three'] }];
+  discover.mockResolvedValue(ready);
+  await save(1, { supervisor: codex, workers: [agy, other] });
+  const file = path.join(project, 'sum.js');
+  const untouched = path.join(project, 'other.js');
+  writeFileSync(file, 'before');
+  writeFileSync(untouched, 'unselected');
+  let sawUnwrittenBeforeBackup = false;
+  ask.mockResolvedValueOnce(delegate)
+    .mockRejectedValueOnce(Object.assign(new Error('quota exhausted'), { code: 'limit', quotaExhausted: true }))
+    .mockImplementationOnce(async () => {
+      sawUnwrittenBeforeBackup = readFileSync(file, 'utf8') === 'before';
+      return result('sum.js');
+    })
+    .mockResolvedValueOnce(approved);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'Fix sum', editPaths: ['sum.js'] });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(sawUnwrittenBeforeBackup).toBe(true);
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy, other, codex]);
+  expect(ask.mock.calls[2]?.[1]).toContain('"task":"check"');
+  expect(ask.mock.calls[2]?.[1]).toContain('before');
+  expect(ask.mock.calls[2]?.[1]).not.toContain('unselected');
+  expect(ask.mock.calls[3]?.[1]).toContain('"feedbackIndex":1');
+  expect(ask.mock.calls[3]?.[1]).toContain('"handoffs":[{"fromIndex":0,"toIndex":1,"reason":"quota"}]');
+  expect(ask.mock.calls[3]?.[1]).toContain('Worker indexes are stable');
+  expect(ask.mock.calls[3]?.[1]).not.toContain('quota exhausted');
+  const run = (await read()).runs[0]!;
+  expect(run.changes).toHaveLength(1);
+  expect(run.changes?.[0]?.path).toBe('sum.js');
+  expect(readFileSync(file, 'utf8')).toContain('x + y');
+  expect(readFileSync(untouched, 'utf8')).toBe('unselected');
+  expect(run.steps[1]).toMatchObject({ id: 'a', model: 'two', status: 'failed', quotaExhausted: true });
+  expect(run.steps[2]).toMatchObject({ id: 'b', model: 'three', status: 'completed' });
+  // Replacement attempting an out-of-scope file still fails closed with no local write.
+  writeFileSync(file, 'before');
+  ask.mockReset();
+  ask.mockResolvedValueOnce(delegate)
+    .mockRejectedValueOnce(new ConsultationError('limit', true))
+    .mockResolvedValueOnce(result('other.js'));
+  const rev = (await read()).revision;
+  await host.request({ action: 'start', workspaceId, revision: rev, goal: 'Fix sum', editPaths: ['sum.js'] });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  expect((await read()).runs[0]?.error).toBe('response');
+  expect(readFileSync(file, 'utf8')).toBe('before');
+  expect(readFileSync(untouched, 'utf8')).toBe('unselected');
+});
+
+it('blocks failover to revoked or newly added workers in consultation and edit runs', async () => {
+  const { host, ask, discover, save, read, project } = await setup();
+  const other = { id: 'b', model: 'three' };
+  const added = { id: 'd', model: 'four' };
+  const ready: TeamRuntime[] = [...inventory, { id: 'b', name: 'Other', models: ['three'] }, { id: 'd', name: 'Added', models: ['four'] }];
+  discover.mockResolvedValue(ready);
+  await save(1, { supervisor: codex, workers: [agy, other] });
+  let rejectWorker!: (error: Error) => void;
+  const pendingWorker = new Promise<string>((_res, rej) => { rejectWorker = rej; });
+  ask.mockResolvedValueOnce(delegate).mockReturnValueOnce(pendingWorker);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'consult revocation' });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  await save(3, { supervisor: codex, workers: [agy, added] });
+  rejectWorker(new ConsultationError('limit', true));
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  expect((await read()).runs[0]?.error).toBe('limit');
+  expect((await read()).runs[0]?.steps[1]).toMatchObject({ id: 'a', status: 'failed', quotaExhausted: true });
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy]);
+
+  // Edit run fails with permission when backup is revoked before failover.
+  const file = path.join(project, 'sum.js');
+  writeFileSync(file, 'before');
+  await save(4, { supervisor: codex, workers: [agy, other] });
+  ask.mockReset();
+  let rejectEditWorker!: (error: Error) => void;
+  const pendingEditWorker = new Promise<string>((_res, rej) => { rejectEditWorker = rej; });
+  ask.mockResolvedValueOnce(delegate).mockReturnValueOnce(pendingEditWorker);
+  await host.request({ action: 'start', workspaceId, revision: 5, goal: 'edit revocation', editPaths: ['sum.js'] });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  await save(6, { supervisor: codex, workers: [agy] });
+  rejectEditWorker(new ConsultationError('limit', true));
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  expect((await read()).runs[0]?.error).toBe('permission');
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy]);
+  expect(readFileSync(file, 'utf8')).toBe('before');
+});
+
+it('tries each eligible worker at most once when all exhaust quota and handles no backup', async () => {
+  const { host, ask, discover, save, read } = await setup();
+  const agyAlt = { id: 'a', model: 'three' };
+  const other = { id: 'b', model: 'three' };
+  const ready: TeamRuntime[] = [...inventory, { id: 'b', name: 'Other', models: ['three'] }];
+  discover.mockResolvedValue(ready);
+  await save(1, { supervisor: codex, workers: [agy, agyAlt, other] });
+  ask.mockResolvedValueOnce(delegate).mockRejectedValue(new ConsultationError('limit', true));
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'all exhausted' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  const allRun = (await read()).runs[0]!;
+  expect(allRun.error).toBe('limit');
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy, other, agyAlt]);
+  expect(allRun.steps.slice(1).map(s => ({ id: s.id, model: s.model, status: s.status, quotaExhausted: s.quotaExhausted }))).toEqual([
+    { id: 'a', model: 'two', status: 'failed', quotaExhausted: true },
+    { id: 'b', model: 'three', status: 'failed', quotaExhausted: true },
+    { id: 'a', model: 'three', status: 'failed', quotaExhausted: true },
+  ]);
+
+  // Single worker with no backup fails cleanly without retrying.
+  await save(3, { supervisor: codex, workers: [agy] });
+  ask.mockReset();
+  ask.mockResolvedValueOnce(delegate).mockRejectedValueOnce(new ConsultationError('limit', true));
+  await host.request({ action: 'start', workspaceId, revision: 4, goal: 'no backup' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  const soloRun = (await read()).runs[0]!;
+  expect(soloRun.error).toBe('limit');
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy]);
+  expect(soloRun.steps[1]).toMatchObject({ id: 'a', model: 'two', status: 'failed', quotaExhausted: true });
+});
+
+it.each([
+  ['generic-limit', () => Promise.reject(new ConsultationError('limit')), 'limit'],
+  ['timeout', () => Promise.reject(Object.assign(new Error('timed out'), { code: 'limit', quotaExhausted: false })), 'limit'],
+  ['invalid', () => Promise.resolve('not json'), 'response'],
+  ['auth', () => Promise.reject(new ConsultationError('permission')), 'permission'],
+] as const)('never fails over on %s error', async (_kind, workerReply, expectedError) => {
+  const { host, ask, discover, save, read } = await setup();
+  const other = { id: 'b', model: 'three' };
+  discover.mockResolvedValue([...inventory, { id: 'b', name: 'Other', models: ['three'] }]);
+  await save(1, { supervisor: codex, workers: [agy, other] });
+  ask.mockResolvedValueOnce(delegate).mockImplementationOnce(workerReply);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'no retry' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  const run = (await read()).runs[0]!;
+  expect(run.error).toBe(expectedError);
+  expect(run.steps[1]?.quotaExhausted).toBeUndefined();
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy]);
+});
+
+it('never fails over on stop or supervisor quota exhaustion', async () => {
+  const { host, ask, discover, save, read } = await setup();
+  const other = { id: 'b', model: 'three' };
+  discover.mockResolvedValue([...inventory, { id: 'b', name: 'Other', models: ['three'] }]);
+  await save(1, { supervisor: codex, workers: [agy, other] });
+  let rejectWorker!: (error: Error) => void;
+  const pendingWorker = new Promise<string>((_res, rej) => { rejectWorker = rej; });
+  ask.mockResolvedValueOnce(delegate).mockReturnValueOnce(pendingWorker);
+  const runId = (await host.request({ action: 'start', workspaceId, revision: 2, goal: 'stop test' })).runs[0]!.id;
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  await host.request({ action: 'stop', workspaceId, runId });
+  rejectWorker(new ConsultationError('limit', true));
+  await new Promise(resolve => setImmediate(resolve));
+  expect((await read()).runs[0]?.status).toBe('stopped');
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy]);
+
+  // Supervisor quota exhaustion keeps supervisor fixed and never fails over.
+  ask.mockReset();
+  ask.mockRejectedValueOnce(new ConsultationError('limit', true));
+  await host.request({ action: 'start', workspaceId, revision: 3, goal: 'supervisor quota' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('failed'));
+  const supRun = (await read()).runs[0]!;
+  expect(supRun.error).toBe('limit');
+  expect(supRun.steps).toHaveLength(1);
+  expect(supRun.steps[0]).toMatchObject({ id: 'c', role: 'supervisor', status: 'failed', quotaExhausted: true });
+  expect(ask).toHaveBeenCalledTimes(1);
 });

@@ -233,7 +233,7 @@ if (args.includes('--input-format')) {
 
     process.stdout.write(JSON.stringify({ event: 'init', init: { model: state.actualModel ?? args[args.indexOf('--model') + 1] } }) + '\\n');
     process.stdout.write(JSON.stringify({ event: 'result', result: {
-      status: 'SUCCESS', response: state.reply ?? ('agy-reply:' + promptText),
+      status: state.error ? 'ERROR' : 'SUCCESS', error: state.error, response: state.reply ?? ('agy-reply:' + promptText),
     } }) + '\\n');
     process.exit(0);
   });
@@ -301,6 +301,9 @@ describe.skipIf(process.platform === 'win32')('ObserveTeamCli', () => {
     await writeFile(state, JSON.stringify({ usage, modelsOutput: 'gemini-neon-high\tNeon\nclaude-sonnet-medium\tSonnet', actualModel: 'unapproved' }));
     expect((await cli.discover())[0]?.models).toEqual(['claude-sonnet-medium']);
     await expect(cli.ask({ id: runtime!.id, model: runtime!.models[0]! }, 'review', new AbortController().signal)).rejects.toThrow();
+    await writeFile(state, JSON.stringify({ usage, modelsOutput: 'gemini-neon-high\tNeon\nclaude-sonnet-medium\tSonnet', error: { message: 'Quota exhausted' } }));
+    await expect(cli.ask({ id: runtime!.id, model: runtime!.models[0]! }, 'review', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'limit', quotaExhausted: true });
   });
   it('returns empty runtimes when nothing is installed and only lists detected unsupported CLIs without executing them', async () => {
     const f = await createIsolatedFixture();
@@ -714,8 +717,20 @@ describe.skipIf(process.platform === 'win32')('ObserveTeamCli', () => {
     // Timeout
     await expect(cli.ask({ id: codex.id, model: 'gpt-6-astra' }, 'hi', new AbortController().signal)).rejects.toMatchObject({
       name: 'ObserveTeamCliError',
-      code: 'limit',
+      code: 'limit', quotaExhausted: false,
     });
+
+    for (const [execError, quotaExhausted] of [
+      ["You've hit your usage limit. Try again later.", true],
+      ['rate limit: too many requests', false],
+      ['context limit reached', false],
+    ] as const) {
+      await writeFile(codexState, JSON.stringify({
+        loggedIn: true, catalog: { models: [{ slug: 'gpt-6-astra', visibility: 'list' }] }, execError,
+      }));
+      await expect(cli.ask({ id: codex.id, model: 'gpt-6-astra' }, 'hi', new AbortController().signal))
+        .rejects.toMatchObject({ quotaExhausted });
+    }
 
     // Bounded output exceeded
     await writeFile(codexState, JSON.stringify({

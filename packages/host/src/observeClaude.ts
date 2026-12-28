@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TeamRuntime, TeamTarget } from '@extalia/platform';
+import { isQuotaExhaustion, ObserveTeamCliError } from './observeTeamCli.js';
 import { findExecutable } from './executableDiscovery.js';
 
 const CATALOG_REQUEST = '{"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}\n';
@@ -199,8 +200,10 @@ export class ObserveClaude {
         probe.executable, [...ISOLATED_FLAGS, '--model', alias, '--output-format', 'json'],
         cwd, this.childEnv(), { stdin: prompt, signal, timeoutMs: ASK_TIMEOUT_MS },
       );
-      if (res.code !== 0) throw new Error('Claude consultation failed');
       const payload = parseJson(res.stdout);
+      if (payload?.is_error === true && typeof payload.result === 'string' && isQuotaExhaustion(payload.result))
+        throw new ObserveTeamCliError('limit', 'Claude quota exhausted.', true);
+      if (res.code !== 0) throw new Error('Claude consultation failed');
       if (!payload || payload.is_error === true || typeof payload.result !== 'string') throw new Error('Invalid Claude response');
       return payload.result;
     });

@@ -137,14 +137,16 @@ export function scanOutfitSlot(outfit: AvatarOutfitStyle, slots: ReadonlySet<str
  * The accessory meshes a look wears on a local Blender body. The watch sits on the bare wrist, so it
  * shows only with an outfit that leaves the forearm bare (the casual one, sleeves rolled).
  */
-export function scanAccessorySlots(accessories: AvatarVisualConfig["accessories"], outfitSlot?: string, model?: string): Set<string> {
+export function scanAccessorySlots(accessories: AvatarVisualConfig["accessories"], outfitSlot?: string, model?: string, outer?: string): Set<string> {
   const worn = new Set<string>();
-  // Staff uniforms carry their own name badge on the lapel.
-  const ownBadge = outfitSlot === SCAN_OUTFIT_MODEL && staffRoleOfModel(model) !== undefined;
+  // The body badge sits beneath these fitted layers. Keep its saved setting
+  // for the next outfit, without exposing fragments through the chest.
+  const coveredBadge = outer === "cloth-jacket" || (outfitSlot === SCAN_OUTFIT_MODEL &&
+    (staffRoleOfModel(model) !== undefined || model === "outfit-source-jumper-skirt" || model === "outfit-prom-suit"));
   if (accessories?.glasses) worn.add("AccGlasses");
-  if (accessories?.watch && outfitSlot === "ScanOutfitCasual") worn.add("AccWatch");
+  if (accessories?.watch && outer !== "cloth-jacket" && outfitSlot === "ScanOutfitCasual") worn.add("AccWatch");
   if (accessories?.earrings) worn.add("AccEarrings");
-  if (accessories?.badge && !ownBadge) worn.add("AccBadge");
+  if (accessories?.badge && !coveredBadge) worn.add("AccBadge");
   if (accessories?.headphones) worn.add("AccHeadphones");
   return worn;
 }

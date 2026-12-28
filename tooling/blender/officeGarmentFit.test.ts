@@ -56,23 +56,90 @@ describe('reviewed garment fit', () => {
     expect(maxDrop).toBeLessThanOrEqual(cap + .00001);
   });
 
-  it('eases the green jumper waist across seated poses without moving skin or the lower skirt', async () => {
+  it('gives the pink jacket bounded outward front clearance instead of compressing inward', async () => {
+    let maxEase = 0;
+    for (const mesh of await loadMeshes('wardrobe/female/outer/cloth-jacket.glb')) {
+      const original = mesh.geometry.getAttribute('position');
+      const boneCount = mesh.skeleton.bones.length;
+      const fitted = fitSourceGarment(mesh, 'cloth-jacket');
+      expect(mesh.skeleton.bones.length).toBe(boneCount);
+      expect(fitted.morphAttributes.position?.length ?? 0).toBe(mesh.geometry.morphAttributes.position?.length ?? 0);
+      if (fitted === mesh.geometry) continue;
+      const after = fitted.getAttribute('position');
+      for (let i = 0; i < original.count; i++) {
+        const shiftZ = after.getZ(i) - original.getZ(i);
+        expect(shiftZ).toBeGreaterThanOrEqual(-.00001);
+        maxEase = Math.max(maxEase, shiftZ);
+      }
+    }
+    expect(maxEase).toBeGreaterThan(.003);
+    expect(maxEase).toBeLessThanOrEqual(.00601);
+  });
+
+  it('tucks only the prom suit AdditiveUnderlap layer without moving outer suit seams or skin', async () => {
+    let maxTuck = 0;
+    for (const mesh of await loadMeshes('outfits/male/outfit-prom-suit.glb')) {
+      const name = Array.isArray(mesh.material) ? '' : mesh.material.name;
+      const original = mesh.geometry.getAttribute('position');
+      const fitted = fitSourceGarment(mesh, 'outfit-prom-suit');
+      if (!name.startsWith('OriginalTop_')) {
+        expect(fitted).toBe(mesh.geometry);
+        continue;
+      }
+      const after = fitted.getAttribute('position');
+      if (/_AdditiveUnderlap_/.test(name)) {
+        for (let i = 0; i < original.count; i++) {
+          const tuck = original.getZ(i) - after.getZ(i);
+          expect(tuck).toBeGreaterThanOrEqual(-.00001);
+          maxTuck = Math.max(maxTuck, tuck);
+        }
+      } else {
+        for (let i = 0; i < original.count; i++) {
+          expect(Math.abs(after.getZ(i) - original.getZ(i))).toBeLessThanOrEqual(.00001);
+        }
+      }
+    }
+    expect(maxTuck).toBeGreaterThan(.002);
+    expect(maxTuck).toBeLessThanOrEqual(.00501);
+  });
+
+  it('eases the green jumper waist and tucks the inner blouse behind it without moving skin or the lower skirt', async () => {
     let maxInset = 0, reduced = 0;
+    let waistTopMaxZ = -Infinity, waistBottomMaxZ = -Infinity, waistSkinMaxZ = -Infinity;
     for (const mesh of await loadMeshes('outfits/female/outfit-source-jumper-skirt.glb')) {
       const fitted = fitSourceGarment(mesh, 'outfit-source-jumper-skirt');
       const name = Array.isArray(mesh.material) ? '' : mesh.material.name;
-      if (name.startsWith('Skin')) expect(fitted).toBe(mesh.geometry);
-      if (!name.startsWith('OriginalBottom')) continue;
       const pos = mesh.geometry.getAttribute('position');
       const index = mesh.skeleton.bones.findIndex(b => b.name === 'hips');
       const hip = mesh.position.clone().setFromMatrixPosition(mesh.skeleton.boneInverses[index]!.clone().invert());
+      expect(fitted.morphAttributes.position?.length ?? 0).toBe(mesh.geometry.morphAttributes.position?.length ?? 0);
+      if (name.startsWith('Skin')) {
+        expect(fitted).toBe(mesh.geometry);
+        for (let i = 0; i < pos.count; i++) {
+          const ry = pos.getY(i) - hip.y;
+          if (ry >= .06 && ry <= .12 && Math.abs(pos.getX(i) - hip.x) < .10) {
+            waistSkinMaxZ = Math.max(waistSkinMaxZ, pos.getZ(i) - hip.z);
+          }
+        }
+        continue;
+      }
+      const afterPos = fitted.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        const ry = pos.getY(i) - hip.y;
+        const rz = afterPos.getZ(i) - hip.z;
+        if (ry >= .06 && ry <= .12 && Math.abs(pos.getX(i) - hip.x) < .10 && rz > .05) {
+          if (name.startsWith('OriginalTop_')) waistTopMaxZ = Math.max(waistTopMaxZ, rz);
+          if (name.startsWith('OriginalBottom_')) waistBottomMaxZ = Math.max(waistBottomMaxZ, rz);
+        }
+      }
+      if (!name.startsWith('OriginalBottom')) continue;
       for (const [key, target] of Object.entries(mesh.morphTargetDictionary ?? {})) {
         if (!key.startsWith(SEATED_DRAPE_MORPH)) continue;
         const original = mesh.geometry.morphAttributes.position![target]!;
         const after = fitted.morphAttributes.position![target]!;
         let maxChange = 0;
         for (let i = 0; i < pos.count; i++) {
-          const inset = pos.getZ(i) - fitted.getAttribute('position').getZ(i);
+          const inset = pos.getZ(i) - afterPos.getZ(i);
           const change = original.getZ(i) - after.getZ(i);
           if (pos.getY(i) < hip.y - .12 && (inset || change)) throw new Error('Lower skirt moved');
           maxInset = Math.max(maxInset, inset);
@@ -83,9 +150,59 @@ describe('reviewed garment fit', () => {
         reduced++;
       }
     }
-    expect(maxInset).toBeGreaterThan(.035);
-    expect(maxInset).toBeLessThanOrEqual(.05001);
+    expect(maxInset).toBeGreaterThan(.045);
+    expect(maxInset).toBeLessThanOrEqual(.06001);
+    expect(waistBottomMaxZ - waistTopMaxZ).toBeGreaterThan(.008);
+    expect(waistTopMaxZ - waistSkinMaxZ).toBeGreaterThan(.015);
     expect(reduced).toBe(2);
     expect(runtimeFittedGarmentId('outfit-original-dress')).toBeUndefined();
+  });
+
+  it('rebinds erroneous arm/hand weights below the chest on the green jumper bottom primitive', async () => {
+    const armRe = /^(?:left|right)(?:UpperArm|LowerArm|Hand|Thumb|Index|Middle|Ring|Little)/;
+    let sourceBad = 0, fixedBad = 0, strapsPreserved = 0;
+    for (const mesh of await loadMeshes('outfits/female/outfit-source-jumper-skirt.glb')) {
+      const name = Array.isArray(mesh.material) ? '' : mesh.material.name;
+      const srcIdx = mesh.geometry.getAttribute('skinIndex');
+      const srcWt = mesh.geometry.getAttribute('skinWeight');
+      const beforeIdx = srcIdx.array.slice();
+      const beforeWt = srcWt.array.slice();
+      const fitted = fitSourceGarment(mesh, 'outfit-source-jumper-skirt');
+      expect(srcIdx.array).toEqual(beforeIdx);
+      expect(srcWt.array).toEqual(beforeWt);
+      const dstIdx = fitted.getAttribute('skinIndex');
+      const dstWt = fitted.getAttribute('skinWeight');
+      if (!name.startsWith('OriginalBottom')) {
+        expect(dstIdx.array).toEqual(beforeIdx);
+        expect(dstWt.array).toEqual(beforeWt);
+        continue;
+      }
+      const pos = mesh.geometry.getAttribute('position');
+      const chestI = mesh.skeleton.bones.findIndex(b => b.name === 'chest');
+      const chestY = mesh.position.clone().setFromMatrixPosition(mesh.skeleton.boneInverses[chestI]!.clone().invert()).y;
+      const armBones = new Set(mesh.skeleton.bones.flatMap((b, i) => armRe.test(b.name) ? [i] : []));
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        const hasSrcArm = [0, 1, 2, 3].some(k => srcWt.getComponent(i, k) > 1e-4 && armBones.has(srcIdx.getComponent(i, k)));
+        const hasDstArm = [0, 1, 2, 3].some(k => dstWt.getComponent(i, k) > 1e-4 && armBones.has(dstIdx.getComponent(i, k)));
+        if (y >= chestY) {
+          if (hasSrcArm) strapsPreserved++;
+          for (let k = 0; k < 4; k++) {
+            expect(dstIdx.getComponent(i, k)).toBe(srcIdx.getComponent(i, k));
+            expect(dstWt.getComponent(i, k)).toBe(srcWt.getComponent(i, k));
+          }
+          continue;
+        }
+        if (hasSrcArm) {
+          sourceBad++;
+          const sum = [0, 1, 2, 3].reduce((acc, k) => acc + dstWt.getComponent(i, k), 0);
+          expect(sum).toBeCloseTo(1, 5);
+        }
+        if (hasDstArm) fixedBad++;
+      }
+    }
+    expect(sourceBad).toBeGreaterThanOrEqual(74);
+    expect(fixedBad).toBe(0);
+    expect(strapsPreserved).toBeGreaterThan(0);
   });
 });

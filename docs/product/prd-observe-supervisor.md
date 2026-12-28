@@ -220,8 +220,14 @@ reset times. Codex uses its account limits. Antigravity separates Gemini and
 third-party buckets. Missing data is unknown. A reported empty window pauses
 the affected choices without removing saved grants. Workers with other grants
 remain eligible. A paused supervisor blocks starting a run, and edits require
-at least one eligible worker. There is no silent supervisor substitution or
-automatic replay after an interrupted call. Recheck on refresh and before
+at least one eligible worker. The supervisor stays fixed. After a confirmed
+worker quota error, refresh the inventory and send the same task and selected
+file snapshot only to another available worker authorized for the run and
+still authorized now. Show both attempts under the supervisor in the task tree.
+Keep incomplete output out of review. Only the host applies reviewed proposals.
+Stop when no authorized alternative remains. Timeouts, output size limits,
+invalid replies, cancellation and access errors do not trigger reassignment.
+Recheck on refresh and before
 dispatch. The visible idle panel also refreshes every five minutes or near a
 reported reset. The clock alone cannot restore availability.
 

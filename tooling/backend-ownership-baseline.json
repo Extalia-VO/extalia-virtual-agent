@@ -1815,9 +1815,9 @@
     {
       "path": "packages/host/src/observeClaude.ts",
       "category": "legacy-backend",
-      "sha256": "f8bde086e4e16ce309ced2a0ec0905a044f5c4581a17e76138b12df539320182",
-      "loc": 208,
-      "bytes": 11252,
+      "sha256": "e894ccd5af093c41bde1ffd250cd999e15e00d22345bac3bddd41404088b2455",
+      "loc": 211,
+      "bytes": 11524,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2066,9 +2066,9 @@
     {
       "path": "packages/host/src/observeTeam.ts",
       "category": "legacy-backend",
-      "sha256": "699ff7fa5a68b1e29f2ecc143508f9a1fc6e699d7bfdabf7d5f2b6d05690b1cf",
-      "loc": 281,
-      "bytes": 16174,
+      "sha256": "c507f869b776a36e574569c76a53ce2b84d6e4bdec634bf066b75f7917d6eba9",
+      "loc": 392,
+      "bytes": 21630,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2086,9 +2086,9 @@
     {
       "path": "packages/host/src/observeTeamCli.ts",
       "category": "legacy-backend",
-      "sha256": "e9e33a9b4323db200ed6e7b8e8cc23399d270ba31cf631d7abe7ee1310262ae3",
-      "loc": 1193,
-      "bytes": 47188,
+      "sha256": "6e000812274720a027a568e3fda62c72d66a20143e73a68e75588941684b9e41",
+      "loc": 1206,
+      "bytes": 48361,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2947,9 +2947,9 @@
     {
       "path": "packages/platform/src/observeTeam.ts",
       "category": "shared-backend-review",
-      "sha256": "02005e1b194dc894b970a7a71fcbae725dce08923fbe545aa3d828013f649299",
-      "loc": 57,
-      "bytes": 1825,
+      "sha256": "5829f98662e3a8a7dbd44be31f1b5385410c4e39c86190606d40161f2cfedd8e",
+      "loc": 58,
+      "bytes": 1853,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },

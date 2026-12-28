@@ -294,7 +294,7 @@ function StepNode({ t, step, openByDefault = false }: { t: Messages; step: TeamS
       <div className="observe-team-step-head">
         <span className="observe-team-step-name">{step.name}</span>
         <span className={`observe-team-status ${step.status}`}>
-          {t.observeTeam.statuses[step.status]}
+          {step.quotaExhausted ? t.observeTeam.quotaExhausted : t.observeTeam.statuses[step.status]}
         </span>
       </div>
       <div className="observe-team-step-meta">

@@ -327,7 +327,7 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
     // final uploaded result rather than its never-rendered intermediate.
     for (const mesh of privateGeometryMeshes) ownAvatarCloneGeometry(scene, mesh.geometry);
     shareAvatarSkeletons(scene);
-    return { scene, bones, handCurls, faces, seatedDrapes: seatedDrapeBindings(curlMeshes), walkDrapes: walkDrapeBindings(curlMeshes), shoulderCorrectives: shoulderCorrectiveBindings(curlMeshes, bones), standingHip: bones.get('hips')?.bone.position.y ?? 1.0064, footSoles, footwearSlot, nativeFootwear, ownNeckline: originalFeatures?.ownNeckline === true, ownEyewear: originalFeatures.ownEyewear === true,
+    return { scene, bones, handCurls, faces, outerFit, outfitFit, seatedDrapes: seatedDrapeBindings(curlMeshes), walkDrapes: walkDrapeBindings(curlMeshes), shoulderCorrectives: shoulderCorrectiveBindings(curlMeshes, bones), standingHip: bones.get('hips')?.bone.position.y ?? 1.0064, footSoles, footwearSlot, nativeFootwear, ownNeckline: originalFeatures?.ownNeckline === true, ownEyewear: originalFeatures.ownEyewear === true,
       slots: new Set(curlMeshes.map(mesh => mesh.name.replace(/_\d+$/, ''))) };
   }, [gltf.scene, urls.body, urls.outfit, outfitGltf.scene, topPiece, bottomPiece, outerPiece, mixing, selectedOuter, female, visual.clothing?.parts?.bottom, visual.clothing?.model]);
   useEffect(() => () => disposeAvatarClone(model.scene), [model]);
@@ -356,7 +356,7 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
     model.scene.traverse(child => { if (child.name.replace(/_\d+$/, '') === 'Body' && child.userData.sourceFaceComplete === true) sourceFaceComplete = true; });
     const clothes = officeGarmentVisibility(wardrobe, slots.has('SourceTop'));
     const scanOutfit = scanOutfitSlot(wardrobe.outfit, slots, visual.clothing?.model);
-    const accessories = scanAccessorySlots(visual.accessories, scanOutfit, visual.clothing?.model);
+    const accessories = scanAccessorySlots(visual.accessories, scanOutfit, visual.clothing?.model, model.outerFit);
     if (model.ownEyewear) accessories.delete('AccGlasses');
     model.scene.traverse(child => {
       const mesh = child as Mesh;
@@ -552,7 +552,10 @@ export function SourceHumanoid({ visual, urls, pieces, seated, typing, reducedMo
       const [upperName, lowerName, handName] = arms[index]!.names;
       const sway = index === 0 ? -hands : hands;
       const baseX = (-0.68 + sway) * sit + stride.arm[index]! * (1 - sit) + act.arm[index]!;
-      const baseZ = side * act.armOut[index]!;
+      // Give the loose blouse cuff room to swing past the jumper waist.
+      // The reach blend below still owns door, chair and desk contacts.
+      const clearance = model.outfitFit === 'outfit-source-jumper-skirt' ? (.055 + .045 * walk) * (1 - sit) : 0;
+      const baseZ = side * (act.armOut[index]! + clearance);
       const baseElbow = -0.7 * sit + (-0.08 + stride.elbow) * (1 - sit) + act.elbow[index]!;
       const baseWrist = act.wrist[index]!;
       let pitch = baseX, roll = baseZ, elbow = baseElbow, wrist = baseWrist;

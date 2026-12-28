@@ -21,6 +21,7 @@ export function teamTargetPaused(runtimes: readonly TeamRuntime[], target: TeamT
 
 export interface TeamPolicy { supervisor: TeamTarget | null; workers: TeamTarget[] }
 export interface TeamStep extends TeamTarget {
+  quotaExhausted?: boolean;
   name: string;
   role: 'supervisor' | 'worker';
   task: string;
