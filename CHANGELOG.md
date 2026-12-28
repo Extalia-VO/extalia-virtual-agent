@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
 ## [0.4.385] - 2026-12-28
 
 - Delegate code changes to another agent in Observe. Choose the files for a single run, inspect supervisor review and undo changes while their contents still match.
+- Keep delayed Bridge usage updates from overwriting revoked client grants.
 - Check that a locally configured Claude endpoint responds before listing its models as available.
 
 ## [0.4.384] - 2026-12-28

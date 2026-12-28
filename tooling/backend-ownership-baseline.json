@@ -28,9 +28,9 @@
     {
       "path": "apps/cli/src/bridge/pairing.ts",
       "category": "legacy-backend",
-      "sha256": "a5f8e822b1d94db58cd1710bbd2fa2014fe24b85c96e26816947b6c5252f63c6",
-      "loc": 539,
-      "bytes": 20284,
+      "sha256": "c4dbab6070fd7b624136d121c0b1993bddcdc1abc06ac4504a70cf9def2f46ab",
+      "loc": 555,
+      "bytes": 21044,
       "effectKinds": [
         "node-builtin",
         "runtime-call"

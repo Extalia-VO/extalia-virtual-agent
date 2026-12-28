@@ -271,6 +271,21 @@ export class BridgePairingStore {
         grants.set(record.clientId, record);
       }
     }
+    // Usage is advisory. A delayed write from an older reader must never
+    // replace the authoritative grant file after a revocation.
+    if (grants.size) {
+      const usage: unknown = await readFile(`${options.filePath}.usage`, 'utf8')
+        .then(text => JSON.parse(text))
+        .catch(() => undefined);
+      if (isPlainObject(usage)) {
+        for (const record of grants.values()) {
+          const last = usage[record.clientId];
+          if (isValidIsoTimestamp(last) && (!record.lastUsedAt || Date.parse(last) > Date.parse(record.lastUsedAt))) {
+            record.lastUsedAt = last;
+          }
+        }
+      }
+    }
     return new BridgePairingStore(options.filePath, grants, now);
   }
 
@@ -319,7 +334,8 @@ export class BridgePairingStore {
     const task = this.writeChain.then(() => {
       if (!this.persistScheduled) return;
       this.persistScheduled = false;
-      return writeGrantsAtomic(this.filePath, this.buildPersistedPayload());
+      const usage = Object.fromEntries([...this.grants.values()].map(record => [record.clientId, record.lastUsedAt]));
+      return writeGrantsAtomic(`${this.filePath}.usage`, JSON.stringify(usage));
     });
     this.writeChain = task.catch(() => undefined);
   }
