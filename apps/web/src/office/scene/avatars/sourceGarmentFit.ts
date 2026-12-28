@@ -1,3 +1,5 @@
+import { refineJacket } from './refineJacket';
+import { refineJumper } from './refineJumper';
 import { Matrix3, Vector3, type BufferGeometry, type SkinnedMesh } from 'three';
 import { SEATED_DRAPE_MORPH, SEATED_DRAPE_SHORT_MORPH, SEATED_DRAPE_TALL_MORPH } from './sourceSeatedDrape';
 
@@ -84,9 +86,15 @@ export function fitSourceGarment(mesh: SkinnedMesh, id: Garment): BufferGeometry
       ? .005 * smooth((z - .04) / .05) * (1 - smooth((x - .15) / .09))
         * smooth((y - .22) / .08) * (1 - smooth((y - .48) / .10)) : 0;
     const shiftZ = skirt ? -(skirtInset + blouseTuck) : jacketEase - underlapTuck;
-    // Feather down to zero at the collar and sleeve. No per-frame deformation.
-    const drop = skirt ? 0 : (jacket ? .014 : .012) * smooth((x - .052) / .065)
-      * (1 - smooth((x - .165) / .105)) * smooth((point.y - shoulder.y + .085) / .115);
+    // A high collar needs to move with the lapels, bib and tie. Apply one
+    // continuous height field across their seams, tapering out before the elbow.
+    const lift = point.y - shoulder.y;
+    const collar = 1 - smooth((x - .066) / .134);
+    const drop = jacket ? .014 * smooth((x - .052) / .065)
+      * (1 - smooth((x - .165) / .105)) * smooth((lift + .085) / .115)
+      : skirt ? (.025 + .016 * collar) * smooth((lift + .096) / .167)
+      : (.031 + .029 * collar) * smooth((lift + .134) / .20)
+        + .033 * smooth((x - .153) / .09) * smooth((lift + .01) / .10);
     if (!drop && !shiftZ) continue;
     point.y -= drop;
     point.z += shiftZ;
@@ -94,63 +102,58 @@ export function fitSourceGarment(mesh: SkinnedMesh, id: Garment): BufferGeometry
     result ??= source.clone();
     result.getAttribute('position').setXYZ(i, point.x, point.y, point.z);
   }
-  // OriginalBottom_P1S1 has skirt vertices below the chest erroneously bound to
-  // arm/hand bones (up to 100% LowerArm/UpperArm), stretching the skirt into
-  // the arms while walking. Rebind only those vertices from the nearest clean
-  // skirt neighbor below the chest, preserving shoulder straps and source data.
-  if (isJumperBottom) {
-    const chest = landmark('chest');
-    const skinIndex = source.getAttribute('skinIndex');
-    const skinWeight = source.getAttribute('skinWeight');
-    const armBones = new Set(mesh.skeleton.bones.flatMap((bone, idx) =>
-      /^(?:left|right)(?:UpperArm|LowerArm|Hand|Thumb|Index|Middle|Ring|Little)/.test(bone.name) ? [idx] : []));
-    const hipIndex = mesh.skeleton.bones.findIndex(b => b.name === 'hips');
-    const spineIndex = mesh.skeleton.bones.findIndex(b => b.name === 'spine');
-    if (chest && skinIndex && skinWeight && armBones.size > 0 && hipIndex >= 0 && spineIndex >= 0) {
-      const bad: Array<{ i: number; p: Vector3 }> = [];
-      const clean: Array<{ i: number; p: Vector3 }> = [];
-      for (let i = 0; i < position.count; i++) {
-        point.fromBufferAttribute(position, i).applyMatrix4(mesh.bindMatrix);
-        if (point.y >= chest.y) continue;
-        let hasArm = false, sum = 0;
-        for (let k = 0; k < 4; k++) {
-          const w = skinWeight.getComponent(i, k);
-          if (w > 1e-4) {
-            sum += w;
-            if (armBones.has(skinIndex.getComponent(i, k))) hasArm = true;
-          }
-        }
-        if (hasArm) bad.push({ i, p: point.clone() });
-        else if (sum > 0) clean.push({ i, p: point.clone() });
-      }
-      if (bad.length > 0) {
-        result ??= source.clone();
-        const dstIndex = result.getAttribute('skinIndex');
-        const dstWeight = result.getAttribute('skinWeight');
-        for (const { i, p } of bad) {
-          let best = -1, bestDist = Infinity;
-          for (const candidate of clean) {
-            const d = p.distanceToSquared(candidate.p);
-            if (d < bestDist) { bestDist = d; best = candidate.i; }
-          }
-          if (best >= 0) {
-            const w0 = skinWeight.getComponent(best, 0), w1 = skinWeight.getComponent(best, 1);
-            const w2 = skinWeight.getComponent(best, 2), w3 = skinWeight.getComponent(best, 3);
-            const sum = w0 + w1 + w2 + w3;
-            const inv = sum > 0 ? 1 / sum : 1;
-            dstIndex.setXYZW(i, skinIndex.getComponent(best, 0), skinIndex.getComponent(best, 1),
-              skinIndex.getComponent(best, 2), skinIndex.getComponent(best, 3));
-            dstWeight.setXYZW(i, w0 * inv, w1 * inv, w2 * inv, w3 * inv);
-          } else {
-            const spineBlend = smooth((p.y - hip.y) / Math.max(.05, chest.y - hip.y));
-            dstIndex.setXYZW(i, hipIndex, spineIndex, 0, 0);
-            dstWeight.setXYZW(i, 1 - spineBlend, spineBlend, 0, 0);
-          }
-        }
-      }
-    }
-  }
+  if (jacket) refineJacket(mesh, result ??= source.clone());
+  if (isJumperTop || isJumperBottom) refineJumper(mesh, result ??= source.clone());
   if (result) { result.computeBoundingBox(); result.computeBoundingSphere(); }
   variants.set(key, result ?? source);
   return result ?? source;
+}
+
+const neckEdges = new WeakMap<BufferGeometry, BufferGeometry>();
+/** Fill the open lower edge of the canonical head inside a lowered collar.
+ * The jaw, face, neck joints and all animated transforms stay in place. */
+export function fitCollarEdge(mesh: SkinnedMesh): BufferGeometry {
+  const source = mesh.geometry;
+  if (mesh.name.replace(/_\d+$/, '') !== 'Body' || Array.isArray(mesh.material)
+    || !/^Skin_Head(?:\.|$)/.test(mesh.material.name)) return source;
+  const cached = neckEdges.get(source);
+  if (cached) return cached;
+  const pos = source.getAttribute('position');
+  // Only the reviewed shared head topology has this open neck rim.
+  if (!pos || pos.count !== 4182) return source;
+  const out = source.clone();
+  const dst = out.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y >= 1.608 || pos.getZ(i) > .04) continue;
+    const reach = smooth((1.608 - y) / .028);
+    dst.setXYZ(i, pos.getX(i) * (1 - .17 * reach), y - .047 * reach, pos.getZ(i) + .008 * reach);
+  }
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  neckEdges.set(source, out);
+  return out;
+}
+
+const shirtCache = new WeakMap<BufferGeometry, BufferGeometry>();
+
+/** Lower the casual shirt under the tailored jacket as the shoulders rotate forward. */
+export function fitJacketShirt(mesh: SkinnedMesh): BufferGeometry {
+  const source = mesh.geometry;
+  if (Array.isArray(mesh.material) || mesh.material.name !== 'OfficeTop_Casual') return source;
+  const cached = shirtCache.get(source);
+  if (cached) return cached;
+  const pos = source.getAttribute('position');
+  if (!pos) return source;
+  const out = source.clone();
+  const dst = out.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const amount = smooth((y - 1.4) / .12);
+    dst.setY(i, y - .023 * amount);
+  }
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  shirtCache.set(source, out);
+  return out;
 }

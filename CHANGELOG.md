@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.388] - 2026-12-28
+
+- Lower the formal suit and jumper collars, tailor the pink jacket and its undershirt, and smooth the green jumper waist. Keep the bodice from pulling on the sleeves as arms move.
+
 ## [0.4.387] - 2026-12-28
 
 - Reassign a quota-interrupted Observe task to another available worker selected for the project. Show the failed attempt and replacement in the task tree, and keep the supervisor in charge of the final review.

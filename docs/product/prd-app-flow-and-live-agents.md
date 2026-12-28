@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (GPT and Gemini, 2026-12-28) · Refined neckline clearance, jacket and undershirt fit, jumper sleeve binding and waist continuity. Reviewed the production avatar components from three angles and in walking, sitting and typing poses. The existing seated skirt hem still needs a separate drape pass.
+
 - Implemented locally (GPT and Gemini, 2026-12-28) · #193 and #194. Observe Team records quota handoffs for supervisor review. Office corrects garment binding and covered accessories. Verify cross-platform builds before release.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · [Observe supervisor quotas](prd-observe-supervisor.md#supervisor-skill-and-quota), direct walking with protected door approaches and fit adjustments for the cloth jacket, prom suit and jumper skirt. Reviewed with local CLI quota probes, web renders and focused tests. Full Office walkthrough pending.

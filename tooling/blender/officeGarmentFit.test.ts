@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { fitSourceGarment, runtimeFittedGarmentId } from '../../apps/web/src/office/scene/avatars/sourceGarmentFit';
+import { fitCollarEdge, fitJacketShirt, fitSourceGarment, runtimeFittedGarmentId } from '../../apps/web/src/office/scene/avatars/sourceGarmentFit';
 import { SEATED_DRAPE_MORPH } from '../../apps/web/src/office/scene/avatars/sourceSeatedDrape';
 
 const webRequire = createRequire(new URL('../../apps/web/package.json', import.meta.url));
@@ -32,11 +32,52 @@ async function loadMeshes(relPath: string) {
 }
 
 describe('reviewed garment fit', () => {
+  it('keeps the casual shirt under the jacket shoulders without moving the hem', async () => {
+    let shoulders = 0;
+    for (const mesh of await loadMeshes('bodies/female/female-casual.glb')) {
+      const fitted = fitJacketShirt(mesh);
+      if (Array.isArray(mesh.material) || mesh.material.name !== 'OfficeTop_Casual') {
+        expect(fitted).toBe(mesh.geometry);
+        continue;
+      }
+      const before = mesh.geometry.getAttribute('position');
+      const after = fitted.getAttribute('position');
+      for (let i = 0; i < before.count; i++) {
+        const y = before.getY(i);
+        if (y < 1.4) expect(after.getY(i)).toBe(y);
+        if (y >= 1.52) {
+          expect(y - after.getY(i)).toBeCloseTo(.023, 6);
+          shoulders++;
+        }
+      }
+    }
+    expect(shoulders).toBeGreaterThan(10);
+  });
+
+  it.each(['male/office-classic', 'female/female-casual'])('extends only the lower neck edge of %s', async body => {
+    let lowered = 0;
+    for (const mesh of await loadMeshes('bodies/' + body + '.glb')) {
+      const pos = mesh.geometry.getAttribute('position');
+      const before = pos.array.slice();
+      const fitted = fitCollarEdge(mesh);
+      if (mesh.geometry === fitted) continue;
+      expect(fitCollarEdge(mesh)).toBe(fitted);
+      const after = fitted.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        if (pos.getY(i) >= 1.608 || pos.getZ(i) > .04) {
+          for (let j = 0; j < 3; j++) expect(after.getComponent(i, j)).toBe(pos.getComponent(i, j));
+        } else if (pos.getY(i) - after.getY(i) > .04) lowered++;
+      }
+      expect(pos.array).toEqual(before);
+    }
+    expect(lowered).toBeGreaterThan(5);
+  });
+
   it.each([
-    ['cloth-jacket', 'wardrobe/female/outer/cloth-jacket.glb', .014],
-    ['outfit-prom-suit', 'outfits/male/outfit-prom-suit.glb', .012],
-  ] as const)('relaxes %s shoulders without moving the neckline or changing weights', async (id, file, cap) => {
-    let maxDrop = 0;
+    ['cloth-jacket', 'wardrobe/female/outer/cloth-jacket.glb', .055],
+    ['outfit-prom-suit', 'outfits/male/outfit-prom-suit.glb', .067],
+  ] as const)('lowers %s collar and shoulders without changing cuff heights or weights', async (id, file, cap) => {
+    let maxDrop = 0, collar = 0, shoulder = 0;
     for (const mesh of await loadMeshes(file)) {
       const original = mesh.geometry.getAttribute('position');
       const before = original.array.slice();
@@ -47,17 +88,21 @@ describe('reviewed garment fit', () => {
       const after = fitted.getAttribute('position');
       for (let i = 0; i < original.count; i++) {
         const drop = original.getY(i) - after.getY(i);
-        if (Math.abs(original.getX(i)) < .045 && drop !== 0) throw new Error('Neckline moved');
+        const x = Math.abs(original.getX(i));
+        if (x < .07) collar = Math.max(collar, drop);
+        if (x > .13 && x < .20) shoulder = Math.max(shoulder, drop);
+        if (original.getY(i) < 1.25 && drop !== 0) throw new Error('Lower sleeve moved vertically');
         maxDrop = Math.max(maxDrop, drop);
       }
       expect(original.array).toEqual(before);
     }
-    expect(maxDrop).toBeGreaterThan(.005);
+    expect(collar).toBeGreaterThan(.03);
+    expect(shoulder).toBeGreaterThan(.018);
     expect(maxDrop).toBeLessThanOrEqual(cap + .00001);
   });
 
-  it('gives the pink jacket bounded outward front clearance instead of compressing inward', async () => {
-    let maxEase = 0;
+  it('trims excess front volume on the pink jacket', async () => {
+    let inset = 0;
     for (const mesh of await loadMeshes('wardrobe/female/outer/cloth-jacket.glb')) {
       const original = mesh.geometry.getAttribute('position');
       const boneCount = mesh.skeleton.bones.length;
@@ -67,13 +112,14 @@ describe('reviewed garment fit', () => {
       if (fitted === mesh.geometry) continue;
       const after = fitted.getAttribute('position');
       for (let i = 0; i < original.count; i++) {
-        const shiftZ = after.getZ(i) - original.getZ(i);
-        expect(shiftZ).toBeGreaterThanOrEqual(-.00001);
-        maxEase = Math.max(maxEase, shiftZ);
+        if (Math.abs(original.getX(i)) > .12 || original.getY(i) > 1.42) continue;
+        const shiftZ = original.getZ(i) - after.getZ(i);
+        if (original.getZ(i) < .08) continue;
+        inset = Math.max(inset, shiftZ);
       }
     }
-    expect(maxEase).toBeGreaterThan(.003);
-    expect(maxEase).toBeLessThanOrEqual(.00601);
+    expect(inset).toBeGreaterThan(.012);
+    expect(inset).toBeLessThanOrEqual(.03201);
   });
 
   it('tucks only the prom suit AdditiveUnderlap layer without moving outer suit seams or skin', async () => {
@@ -172,6 +218,7 @@ describe('reviewed garment fit', () => {
       expect(srcWt.array).toEqual(beforeWt);
       const dstIdx = fitted.getAttribute('skinIndex');
       const dstWt = fitted.getAttribute('skinWeight');
+      if (name.startsWith('OriginalTop')) continue;
       if (!name.startsWith('OriginalBottom')) {
         expect(dstIdx.array).toEqual(beforeIdx);
         expect(dstWt.array).toEqual(beforeWt);
@@ -185,7 +232,7 @@ describe('reviewed garment fit', () => {
         const y = pos.getY(i);
         const hasSrcArm = [0, 1, 2, 3].some(k => srcWt.getComponent(i, k) > 1e-4 && armBones.has(srcIdx.getComponent(i, k)));
         const hasDstArm = [0, 1, 2, 3].some(k => dstWt.getComponent(i, k) > 1e-4 && armBones.has(dstIdx.getComponent(i, k)));
-        if (y >= chestY) {
+        if (y >= chestY + .14) {
           if (hasSrcArm) strapsPreserved++;
           for (let k = 0; k < 4; k++) {
             expect(dstIdx.getComponent(i, k)).toBe(srcIdx.getComponent(i, k));
@@ -198,7 +245,7 @@ describe('reviewed garment fit', () => {
           const sum = [0, 1, 2, 3].reduce((acc, k) => acc + dstWt.getComponent(i, k), 0);
           expect(sum).toBeCloseTo(1, 5);
         }
-        if (hasDstArm) fixedBad++;
+        if (y < chestY && hasDstArm) fixedBad++;
       }
     }
     expect(sourceBad).toBeGreaterThanOrEqual(74);
