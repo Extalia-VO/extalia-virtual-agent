@@ -11,6 +11,15 @@ describe('scanned outfits and accessories on local Blender bodies', () => {
     expect(scanOutfitSlot('ceo', new Set(['Body']))).toBeUndefined();
   });
 
+  it('covers the body badge and wrist watch only while fitted layers are worn', () => {
+    const saved = { badge: true, watch: true, glasses: true };
+    for (const id of ['outfit-source-jumper-skirt', 'outfit-prom-suit']) {
+      expect([...scanAccessorySlots(saved, 'ScanOutfitModel', id)]).toEqual(['AccGlasses']);
+    }
+    expect([...scanAccessorySlots(saved, 'ScanOutfitCasual', undefined, 'cloth-jacket')]).toEqual(['AccGlasses']);
+    expect(scanAccessorySlots(saved, 'ScanOutfitCasual').size).toBe(3);
+  });
+
   it('shows only the accessories the look wears', () => {
     expect([...scanAccessorySlots({ glasses: true, watch: false, badge: true })].sort()).toEqual(['AccBadge', 'AccGlasses']);
     expect([...scanAccessorySlots({ earrings: 'studs', headphones: true, watch: true })].sort()).toEqual(['AccEarrings', 'AccHeadphones']);

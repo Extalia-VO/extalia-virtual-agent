@@ -710,3 +710,14 @@
     padding: 2px 0;
   }
 }
+
+.observe-team-quota {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.observe-team-quota > strong { grid-column: 1 / -1; }
+.observe-team-quota small { display: block; color: var(--muted); }
+.observe-team-quota .low { color: var(--warn); font-weight: 650; }

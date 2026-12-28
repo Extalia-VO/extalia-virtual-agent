@@ -258,6 +258,8 @@ describe.skipIf(process.platform === 'win32')('ObserveClaude fake CLI (POSIX)', 
     const signal = new AbortController().signal;
 
     await expect(adapter.ask(target, 'hi', signal)).rejects.toThrow();
+    fake.update({ auth: { loggedIn: true }, askCode: 1, askResponse: { is_error: true, result: "You've hit your weekly limit" } });
+    await expect(adapter.ask(target, 'hi', signal)).rejects.toMatchObject({ code: 'limit', quotaExhausted: true });
     fake.update({ auth: { loggedIn: true }, askCode: 1, askResponse: { result: 'fail' } });
     await expect(adapter.ask(target, 'hi', signal)).rejects.toThrow();
     fake.update({ auth: { loggedIn: true }, askResponse: 'not-json' });

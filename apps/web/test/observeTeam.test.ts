@@ -432,3 +432,25 @@ describe('ObserveTeamView rendering', () => {
     expect(noWorkerEditHtml).toContain(t.observeTeam.editRequiresWorker);
   });
 });
+
+it('shows separate quota windows, keeps a paused worker optional and blocks edits without an active worker', () => {
+  const paused = { id: 'rt-quota', model: 'delta-1' };
+  const runtimes: TeamRuntime[] = [...RUNTIMES.slice(0, 3), {
+    ...RUNTIMES[3]!, models: [], quota: [
+      { scope: 'account', window: '5h', remainingPercent: 0.4 },
+      { scope: 'account', window: 'weekly', remainingPercent: 0, resetAt: '2027-01-02T15:00:00Z' },
+    ],
+  }];
+  const snapshot = { ...BASE_SNAPSHOT, runtimes, workers: [paused] };
+  const options = { snapshot, draft: snapshot, goal: 'review', running: false, busy: false };
+  expect(canStartTeamRun(options)).toBe(true);
+  expect(canStartTeamRun({ ...options, editMode: true, editPaths: ['a.js'] })).toBe(false);
+  const both = { ...snapshot, workers: [paused, ...BASE_SNAPSHOT.workers] };
+  expect(canStartTeamRun({ ...options, snapshot: both, draft: both, editMode: true, editPaths: ['a.js'] })).toBe(true);
+  const html = renderView({ snapshot, draft: snapshot, t: MESSAGES.id });
+  expect(html).toContain('Mingguan');
+  expect(html).toContain('5 jam');
+  expect(html).toContain('&lt;1');
+  expect(html).toContain(MESSAGES.id.observeTeam.quotaPaused);
+  expect(html).not.toContain(MESSAGES.id.observeTeam.staleWarning);
+});

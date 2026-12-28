@@ -16,6 +16,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.387] - 2026-12-28
+
+- Reassign a quota-interrupted Observe task to another available worker selected for the project. Show the failed attempt and replacement in the task tree, and keep the supervisor in charge of the final review.
+- Refine waist and underlayer clearance on the jumper skirt, cloth jacket and formal suit. Keep covered badges and wristwatches from showing through the fabric and let sleeves clear the skirt during walking.
+
+## [0.4.386] - 2026-12-28
+
+- Show remaining five-hour and weekly quota in Observe Team when Codex or Antigravity reports it. Pause exhausted workers while keeping their saved permissions, and share the orchestrator review brief with the supervisor.
+- Prefer clear direct routes in the Office and let same-direction walkers spread out where space permits. Preserve door approaches and seating contacts.
+- Lower the shoulder line of the pink cloth jacket and formal bow-tie suit and ease the green jumper skirt at the waist in standing and seated poses.
+
 ## [0.4.385] - 2026-12-28
 
 - Delegate code changes to another agent in Observe. Choose the files for a single run, inspect supervisor review and undo changes while their contents still match.

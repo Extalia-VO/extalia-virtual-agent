@@ -82,6 +82,14 @@ if (args[0] === 'debug' && args[1] === 'models') {
   process.exit(0);
 }
 
+if (args[0] === 'app-server' && state.rates) {
+  require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+    const { method, id } = JSON.parse(line);
+    if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'fixture' } }));
+    if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: { rateLimits: state.rates } }));
+  });
+  return;
+}
 if (args[0] === 'exec') {
   let stdin = '';
   process.stdin.setEncoding('utf8');
@@ -225,7 +233,7 @@ if (args.includes('--input-format')) {
 
     process.stdout.write(JSON.stringify({ event: 'init', init: { model: state.actualModel ?? args[args.indexOf('--model') + 1] } }) + '\\n');
     process.stdout.write(JSON.stringify({ event: 'result', result: {
-      status: 'SUCCESS', response: state.reply ?? ('agy-reply:' + promptText),
+      status: state.error ? 'ERROR' : 'SUCCESS', error: state.error, response: state.reply ?? ('agy-reply:' + promptText),
     } }) + '\\n');
     process.exit(0);
   });
@@ -238,19 +246,64 @@ process.exit(2);
 }
 
 describe.skipIf(process.platform === 'win32')('ObserveTeamCli', () => {
+  it('rechecks Codex weekly and five-hour limits before executing and restores availability', async () => {
+    const f = await createIsolatedFixture();
+    const state = path.join(f.stateDir, 'account.json');
+    const record = path.join(f.stateDir, 'exec.json');
+    await writeFakeCli(f.bin, 'codex', fakeCodexScript(state, record));
+    const write = (primary: number, secondary: number) => writeFile(state, JSON.stringify({
+      catalog: { models: [{ slug: 'gpt-6-sol', visibility: 'list' }] },
+      rates: { primary: { usedPercent: primary, windowDurationMins: 300 },
+        secondary: { usedPercent: secondary, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
+    }));
+    const cli = new ObserveTeamCli({ env: { PATH: f.bin }, homeDirectory: f.home, checkExecutable: f.checkExecutable });
+    await write(40, 83);
+    const [runtime] = await cli.discover();
+    expect(runtime?.quota).toEqual(expect.arrayContaining([
+      expect.objectContaining({ window: '5h', remainingPercent: 60 }),
+      expect.objectContaining({ window: 'weekly', remainingPercent: 17 }),
+    ]));
+    const target = { id: runtime!.id, model: 'gpt-6-sol' };
+    await write(100, 80);
+    await expect(cli.ask(target, 'review', new AbortController().signal)).rejects.toMatchObject({ code: 'limit' });
+    await write(5, 100);
+    expect((await cli.discover())[0]).toMatchObject({ issue: 'quota', models: [] });
+    await writeFile(state, JSON.stringify({ catalog: { models: [{ slug: 'gpt-6-sol', visibility: 'list' }] } }));
+    expect((await cli.discover())[0]).toMatchObject({ issue: 'quota', models: [] });
+    await expect(readFile(record)).rejects.toMatchObject({ code: 'ENOENT' });
+    await write(5, 0);
+    expect((await cli.discover())[0]).toMatchObject({ id: target.id, models: [target.model] });
+  });
+
   it('checks both native quota windows and rejects a substituted model', async () => {
     const f = await createIsolatedFixture();
     const state = path.join(f.stateDir, 'native.json');
     await writeFakeCli(f.bin, 'agy', fakeAgyScript(state, path.join(f.stateDir, 'call.json')));
     const usage = { status: 'SUCCESS', command: { data: { groups: [{ buckets: [
-      { id: 'gemini-weekly', remaining_fraction: 0.7 }, { id: 'gemini-5h', remaining_fraction: 0 },
+      { id: 'gemini-weekly', remaining_fraction: 0.7, reset_time: '2027-01-01T01:00:00Z' }, { id: 'gemini-5h', remaining_fraction: 0 },
       { id: '3p-5h', remaining_fraction: 0.5 }, { id: '3p-weekly', remaining_fraction: 0.6 },
     ] }] } } };
     await writeFile(state, JSON.stringify({ usage, modelsOutput: 'gemini-neon-high\tNeon\nclaude-sonnet-medium\tSonnet', actualModel: 'unapproved' }));
     const cli = new ObserveTeamCli({ env: { PATH: f.bin }, homeDirectory: f.home, checkExecutable: f.checkExecutable });
     const [runtime] = await cli.discover();
     expect(runtime?.models).toEqual(['claude-sonnet-medium']);
+    expect(runtime?.pausedModels).toEqual(['gemini-neon-high']);
+    expect(runtime?.quota).toEqual([
+      { scope: 'gemini', window: 'weekly', remainingPercent: 70, resetAt: '2027-01-01T01:00:00.000Z' },
+      { scope: 'gemini', window: '5h', remainingPercent: 0 },
+      { scope: '3p', window: '5h', remainingPercent: 50 },
+      { scope: '3p', window: 'weekly', remainingPercent: 60 },
+    ]);
+    await expect(cli.ask({ id: runtime!.id, model: 'gemini-neon-high' }, 'review', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'limit' });
+    usage.command.data.groups[0]!.buckets[0]!.remaining_fraction = 0;
+    usage.command.data.groups[0]!.buckets[1]!.remaining_fraction = 1;
+    await writeFile(state, JSON.stringify({ usage, modelsOutput: 'gemini-neon-high\tNeon\nclaude-sonnet-medium\tSonnet', actualModel: 'unapproved' }));
+    expect((await cli.discover())[0]?.models).toEqual(['claude-sonnet-medium']);
     await expect(cli.ask({ id: runtime!.id, model: runtime!.models[0]! }, 'review', new AbortController().signal)).rejects.toThrow();
+    await writeFile(state, JSON.stringify({ usage, modelsOutput: 'gemini-neon-high\tNeon\nclaude-sonnet-medium\tSonnet', error: { message: 'Quota exhausted' } }));
+    await expect(cli.ask({ id: runtime!.id, model: runtime!.models[0]! }, 'review', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'limit', quotaExhausted: true });
   });
   it('returns empty runtimes when nothing is installed and only lists detected unsupported CLIs without executing them', async () => {
     const f = await createIsolatedFixture();
@@ -664,8 +717,20 @@ describe.skipIf(process.platform === 'win32')('ObserveTeamCli', () => {
     // Timeout
     await expect(cli.ask({ id: codex.id, model: 'gpt-6-astra' }, 'hi', new AbortController().signal)).rejects.toMatchObject({
       name: 'ObserveTeamCliError',
-      code: 'limit',
+      code: 'limit', quotaExhausted: false,
     });
+
+    for (const [execError, quotaExhausted] of [
+      ["You've hit your usage limit. Try again later.", true],
+      ['rate limit: too many requests', false],
+      ['context limit reached', false],
+    ] as const) {
+      await writeFile(codexState, JSON.stringify({
+        loggedIn: true, catalog: { models: [{ slug: 'gpt-6-astra', visibility: 'list' }] }, execError,
+      }));
+      await expect(cli.ask({ id: codex.id, model: 'gpt-6-astra' }, 'hi', new AbortController().signal))
+        .rejects.toMatchObject({ quotaExhausted });
+    }
 
     // Bounded output exceeded
     await writeFile(codexState, JSON.stringify({

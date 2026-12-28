@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, stat, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { TeamRuntime, TeamRun, TeamTarget } from '@extalia/platform';
+import { readCodexQuota } from './observeCodexQuota.js';
+import type { TeamQuotaWindow, TeamRuntime, TeamRun, TeamTarget } from '@extalia/platform';
 import { environmentValue, findExecutable } from './executableDiscovery.js';
 import { executableLaunchPlan } from './npmCommand.js';
 
@@ -11,7 +12,7 @@ export type ObserveTeamCliErrorCode = NonNullable<TeamRun['error']>;
 
 export class ObserveTeamCliError extends Error {
   readonly code: ObserveTeamCliErrorCode;
-  constructor(code: ObserveTeamCliErrorCode, message: string) {
+  constructor(code: ObserveTeamCliErrorCode, message: string, readonly quotaExhausted = false) {
     super(message);
     this.name = 'ObserveTeamCliError';
     this.code = code;
@@ -408,6 +409,7 @@ function parseCodexModelsCatalog(stdout: string): string[] | undefined {
 }
 
 interface AgyUsageAnalysis {
+  quota?: TeamQuotaWindow[];
   native?: boolean;
   issue?: 'login' | 'quota' | 'unavailable';
   accountFingerprint: string;
@@ -487,7 +489,7 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
     if (AUTH_ERROR_RE.test(combined)) {
       return { issue: 'login', accountFingerprint: 'logged-out', exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: false };
     }
-    if (QUOTA_ERROR_RE.test(combined)) {
+    if (isQuotaExhaustion(combined)) {
       return { issue: 'quota', accountFingerprint: 'quota-error', exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: true };
     }
     return { issue: 'unavailable', accountFingerprint: 'invalid-json', exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: false };
@@ -502,7 +504,7 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
     if (AUTH_ERROR_RE.test(errorText)) {
       return { issue: 'login', accountFingerprint, exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: false };
     }
-    if (QUOTA_ERROR_RE.test(errorText)) {
+    if (isQuotaExhaustion(errorText)) {
       return { issue: 'quota', accountFingerprint, exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: true };
     }
     return { issue: 'unavailable', accountFingerprint, exhaustedModels: new Set(), availableModels: new Set(), allModelsExhausted: false };
@@ -527,6 +529,7 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
     const availableModels = new Set<string>();
     if (root.status !== 'SUCCESS' || !Array.isArray(groups))
       return { issue: 'unavailable', accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false };
+    const quota: TeamQuotaWindow[] = [];
     for (const group of groups) {
       const buckets = asRecord(group)?.buckets;
       if (!Array.isArray(buckets)) continue;
@@ -535,10 +538,17 @@ function analyzeAgyUsage(result: SubprocessResult): AgyUsageAnalysis {
         const match = asString(bucket?.id)?.match(/^(gemini|3p)-(weekly|5h)$/);
         const remaining = bucket?.remaining_fraction;
         if (!match || typeof remaining !== 'number' || remaining < 0 || remaining > 1) continue;
+        const reset = typeof bucket?.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
+        quota.push({
+          scope: match[1] === 'gemini' ? 'gemini' : '3p',
+          window: match[2] === '5h' ? '5h' : 'weekly',
+          remainingPercent: remaining * 100,
+          ...(Number.isFinite(reset) ? { resetAt: new Date(reset).toISOString() } : {}),
+        });
         (remaining === 0 ? exhaustedModels : availableModels).add(match[1]!);
       }
     }
-    return { accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false, native: true };
+    return { accountFingerprint, exhaustedModels, availableModels, allModelsExhausted: false, native: true, quota };
   }
   const topQuota = evaluateQuotaRecord(root);
   if (topQuota === 'exhausted') {
@@ -734,13 +744,22 @@ function parseAgyStreamJson(stdout: string, model: string): { text?: string; err
       active = asString(asRecord(frame.init)?.model);
       if (active !== model) return { errorMessage: 'Unexpected model' };
     }
+    if (frame?.event === 'error')
+      return { errorMessage: asString(asRecord(frame.error)?.message) ?? asString(frame.error) ?? 'Request failed' };
     if (frame?.event === 'result') {
       const result = asRecord(frame.result);
-      if (result?.status !== 'SUCCESS' || active !== model) return { errorMessage: 'Invalid result' };
+      if (active !== model) return { errorMessage: 'Unexpected model' };
+      if (result?.status !== 'SUCCESS') return { errorMessage: asString(asRecord(result?.error)?.message)
+        ?? asString(result?.error) ?? asString(result?.message) ?? 'Invalid result' };
       text = asString(result.response);
     }
   }
   return { text };
+}
+
+// Use only provider errors, never a model's response or echoed task text.
+export function isQuotaExhaustion(message: string): boolean {
+  return !AUTH_ERROR_RE.test(message) && /\b(?:quota[_ ](?:exhausted|exceeded)|insufficient[_ ]quota|out of quota|no quota remaining|credits? exhausted|(?:hit (?:your |the )?|reached (?:your |the )?)(?:(?:weekly |5[- ]hour |claude )(?:usage )?|usage )limit|usage[_ ]limit[_ ](?:reached|exceeded)|no remaining quota)\b/i.test(message);
 }
 
 function classifyFailureMessage(combined: string): ObserveTeamCliErrorCode {
@@ -759,6 +778,8 @@ export class ObserveTeamCli {
   private readonly maxOutputBytes: number;
   private readonly discoveryLimit: number;
   private readonly scratchBaseDirectory: string;
+  // A failed optional probe must not erase a confirmed active cooldown.
+  private codexCooldown?: { id: string; windows: TeamQuotaWindow[] };
   private readonly kindHintById = new Map<string, RuntimeKind>();
 
   constructor(options: ObserveTeamCliOptions) {
@@ -805,8 +826,8 @@ export class ObserveTeamCli {
     if (matched.runtime.issue === 'login' || matched.runtime.issue === 'unsupported') {
       throw new ObserveTeamCliError('permission', `Selected runtime is not ready (${matched.runtime.issue}).`);
     }
-    if (matched.runtime.issue === 'quota') {
-      throw new ObserveTeamCliError('limit', 'Selected runtime has no remaining quota.');
+    if (matched.runtime.issue === 'quota' || matched.runtime.pausedModels?.includes(target.model)) {
+      throw new ObserveTeamCliError('limit', 'Selected runtime has no remaining quota.', true);
     }
     if (matched.runtime.issue) {
       throw new ObserveTeamCliError('runtime', `Selected runtime is unavailable (${matched.runtime.issue}).`);
@@ -937,7 +958,7 @@ export class ObserveTeamCli {
         const combined = `${modelsResult.stdout}\n${modelsResult.stderr}`;
         const issue: TeamRuntime['issue'] = AUTH_ERROR_RE.test(combined)
           ? 'login'
-          : QUOTA_ERROR_RE.test(combined)
+          : isQuotaExhaustion(combined)
             ? 'quota'
             : 'unavailable';
         return { kind: 'codex', executable, runtime: { id, name: 'Codex', models: [], issue } };
@@ -948,7 +969,19 @@ export class ObserveTeamCli {
         return { kind: 'codex', executable, runtime: { id, name: 'Codex', models: [], issue: 'unavailable' } };
       }
 
-      return { kind: 'codex', executable, runtime: { id, name: 'Codex', models } };
+      const quota = await readCodexQuota({ executable, env: codexEnv, cwd: scratchDir, signal, timeoutMs: this.discoverTimeoutMs });
+      const previous = this.codexCooldown;
+      if (previous?.id === id) for (const window of previous.windows) {
+        if (window.resetAt && Date.parse(window.resetAt) > Date.now() && !quota.some(q => q.window === window.window))
+          quota.push(window);
+      }
+      const empty = quota.filter(q => q.remainingPercent === 0);
+      const paused = empty.length > 0;
+      this.codexCooldown = paused ? { id, windows: empty } : undefined;
+      return { kind: 'codex', executable, runtime: {
+        id, name: 'Codex', models: paused ? [] : models, ...(quota.length ? { quota } : {}),
+        ...(paused ? { issue: 'quota' as const } : {}),
+      } };
     });
   }
 
@@ -1004,7 +1037,7 @@ export class ObserveTeamCli {
       ) {
         const issue: TeamRuntime['issue'] = AUTH_ERROR_RE.test(combinedModels)
           ? 'login'
-          : QUOTA_ERROR_RE.test(combinedModels)
+          : isQuotaExhaustion(combinedModels)
             ? 'quota'
             : 'unavailable';
         return { kind: 'antigravity', executable, runtime: { id, name: 'Antigravity', models: [], issue } };
@@ -1022,11 +1055,15 @@ export class ObserveTeamCli {
         const bucket = model.startsWith('gemini-') ? 'gemini' : '3p';
         return usage.native ? usage.availableModels.has(bucket) && !usage.exhaustedModels.has(bucket) : !usage.exhaustedModels.has(model);
       });
-      if (usableModels.length === 0) {
-        return { kind: 'antigravity', executable, runtime: { id, name: 'Antigravity', models: [], issue: 'quota' } };
-      }
-
-      return { kind: 'antigravity', executable, runtime: { id, name: 'Antigravity', models: usableModels } };
+      const pausedModels = rawModels.filter(model => usage.exhaustedModels.has(
+        usage.native ? (model.startsWith('gemini-') ? 'gemini' : '3p') : model,
+      ));
+      return { kind: 'antigravity', executable, runtime: {
+        id, name: 'Antigravity', models: usableModels,
+        ...(usage.quota?.length ? { quota: usage.quota } : {}),
+        ...(pausedModels.length ? { pausedModels } : {}),
+        ...(!usableModels.length ? { issue: pausedModels.length === rawModels.length ? 'quota' as const : 'unavailable' as const } : {}),
+      } };
     });
   }
 
@@ -1099,7 +1136,9 @@ export class ObserveTeamCli {
       const parsed = parseCodexExecJsonl(result.stdout);
       if (result.code !== 0 || result.signal || parsed.errorMessage) {
         const failureCode = classifyFailureMessage(`${parsed.errorMessage ?? ''}\n${result.stderr}\n${result.stdout}`);
-        throw new ObserveTeamCliError(failureCode, 'Codex consultation failed.');
+        const exhausted = !result.signal && failureCode !== 'permission'
+          && isQuotaExhaustion(parsed.errorMessage || result.stderr);
+        throw new ObserveTeamCliError(exhausted ? 'limit' : failureCode, 'Codex consultation failed.', exhausted);
       }
       if (!parsed.text) {
         throw new ObserveTeamCliError('response', 'Codex consultation returned no response text.');
@@ -1154,7 +1193,9 @@ export class ObserveTeamCli {
       const parsed = parseAgyStreamJson(result.stdout, model);
       if (result.code !== 0 || result.signal || parsed.errorMessage) {
         const failureCode = classifyFailureMessage(`${parsed.errorMessage ?? ''}\n${result.stderr}\n${result.stdout}`);
-        throw new ObserveTeamCliError(failureCode, 'Antigravity consultation failed.');
+        const exhausted = !result.signal && failureCode !== 'permission'
+          && isQuotaExhaustion(parsed.errorMessage || result.stderr);
+        throw new ObserveTeamCliError(exhausted ? 'limit' : failureCode, 'Antigravity consultation failed.', exhausted);
       }
       if (!parsed.text) {
         throw new ObserveTeamCliError('response', 'Antigravity consultation returned no response text.');

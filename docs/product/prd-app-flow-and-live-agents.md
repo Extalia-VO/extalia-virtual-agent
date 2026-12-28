@@ -393,6 +393,10 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (GPT and Gemini, 2026-12-28) · #193 and #194. Observe Team records quota handoffs for supervisor review. Office corrects garment binding and covered accessories. Verify cross-platform builds before release.
+
+- Implemented locally (GPT and Gemini, 2026-12-28) · [Observe supervisor quotas](prd-observe-supervisor.md#supervisor-skill-and-quota), direct walking with protected door approaches and fit adjustments for the cloth jacket, prom suit and jumper skirt. Reviewed with local CLI quota probes, web renders and focused tests. Full Office walkthrough pending.
+
 - Implemented (GPT and Gemini, 2026-12-28) · [Delegated project edits](prd-observe-supervisor.md#delegated-project-edits) in ObserveTeam and observeEdits. Live Codex and Antigravity edits and undo verified both ways in disposable projects. Claude endpoint timed out. Release subject to CI.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · [Observe project team](prd-observe-supervisor.md#observe-project-team) in ObserverPage and host observeTeam adapters. Full check passed. Local discovery verified Codex, Antigravity and Claude Code. All six directions passed with simulated CLIs. Live inference, transfer and managed file access remain unverified or deferred.

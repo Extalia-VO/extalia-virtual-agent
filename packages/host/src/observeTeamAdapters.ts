@@ -1,5 +1,5 @@
 import type { TeamRuntime, TeamTarget } from '@extalia/platform';
-import { buildAntigravityModelCatalog, resolveAntigravityVariant } from './antigravityModels.js';
+import { parseAntigravityModelVariant, buildAntigravityModelCatalog, resolveAntigravityVariant } from './antigravityModels.js';
 import { ObserveClaude } from './observeClaude.js';
 import { ObserveTeamCli } from './observeTeamCli.js';
 
@@ -14,13 +14,16 @@ export function observeTeamAdapters(options: { env: NodeJS.ProcessEnv; homeDirec
       const [base, extra] = await Promise.all([local.discover(), claude.discover().catch((): TeamRuntime[] => [])]);
       const entries = [...base.filter(item => !extra.length || !/^claude/i.test(item.name)), ...extra];
       const next = new Map<string, string>();
-      for (const entry of entries) if (entry.name === 'Antigravity' && !entry.issue) {
+      for (const entry of entries) if (entry.name === 'Antigravity') {
+        if (entry.pausedModels) entry.pausedModels = [...new Set(entry.pausedModels.map(id => parseAntigravityModelVariant(id).baseModel))];
+        if (entry.issue) continue;
         const catalog = buildAntigravityModelCatalog({ clientModelConfigs: entry.models.map(modelId => ({ modelId })) });
         for (const model of catalog.models) {
           const variant = resolveAntigravityVariant(catalog, model);
           if (variant && variant.baseModel === model) next.set(model, variant.modelId);
         }
         entry.models = [...next.keys()];
+        if (entry.pausedModels) entry.pausedModels = entry.pausedModels.filter(id => !next.has(id));
         if (!entry.models.length) entry.issue = 'unavailable';
       }
       variants = next;
