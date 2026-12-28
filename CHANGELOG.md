@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.4.388] - 2026-12-28
 
+- Keep suit trousers attached to the hips when typing, smooth the casual trouser seat and cuffs, and cover the soles of the shoes.
 - Tailor the suit shoulders and collar, fit the pink jacket over its shirt, and smooth the green jumper waist. The new Office models keep the sleeves clear of the bodice and drape the skirt over the knees when seated.
 
 ## [0.4.387] - 2026-12-28

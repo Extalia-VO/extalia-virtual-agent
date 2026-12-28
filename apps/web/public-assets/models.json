@@ -24,7 +24,7 @@
     },
     {
       "path": "avatars/bodies/female/female-casual.glb",
-      "sha256": "68e60116e359270ac3a6b321e81cb7418546c394fc05561cc771083141205733",
+      "sha256": "e5784b16d8c309d295d1494fec844e291e253a8cc6d57a0530947263101ab9ba",
       "bytes": 2592880,
       "license": "LicenseRef-RenderHub-Extended-Use",
       "provenance": {
@@ -277,7 +277,7 @@
     },
     {
       "path": "avatars/outfits/female/outfit-source-jumper-skirt.glb",
-      "sha256": "6f8ae005c01ef28bb0ad0bc0e180c4d3d5c51467fca63da950feaa793e9bb929",
+      "sha256": "8a0731d40c32b67d7ea232f20657510ab34a070148e04ab6501f7bfb9f8c1fd9",
       "bytes": 1254340,
       "license": "CC-BY-4.0",
       "provenance": {
@@ -343,7 +343,7 @@
     },
     {
       "path": "avatars/outfits/male/outfit-prom-suit.glb",
-      "sha256": "9a1e16a4d53fb00e28999bb2565535a80a19ed27e0602bea1dd92193260d7fcb",
+      "sha256": "cd00589b7eafbf0d4742454819c53f36c0a61bd8533d8878e8775c09ee106526",
       "bytes": 878412,
       "license": "CC-BY-4.0",
       "provenance": {
@@ -431,7 +431,7 @@
     },
     {
       "path": "avatars/wardrobe/female/outer/cloth-jacket.glb",
-      "sha256": "98e21f243abd50a27d857051f2037461c7c419671e3e0634b92315324162d794",
+      "sha256": "8479c1a77218cdb3ee2c8206ba3ce1c8d53ce9d7258a37ff393a2d5045933c39",
       "bytes": 384048,
       "license": "CC-BY-4.0",
       "provenance": {

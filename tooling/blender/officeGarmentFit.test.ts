@@ -4,6 +4,25 @@ import { SEATED_DRAPE_MORPH, SEATED_DRAPE_TALL_MORPH, seatedDrapeBindings, apply
 import { loadMeshes } from './garmentTestAssets';
 
 describe('reviewed garment fit', () => {
+  it('keeps suit trousers independent of both arms during typing', async () => {
+    const meshes = await loadMeshes('outfits/male/outfit-prom-suit.glb');
+    let checked = 0;
+    for (const mesh of meshes) {
+      if (Array.isArray(mesh.material) || mesh.material.name !== 'OriginalBottom_P1S1') continue;
+      const joints = mesh.geometry.getAttribute('skinIndex');
+      const weights = mesh.geometry.getAttribute('skinWeight');
+      for (let i = 0; i < joints.count; i++) {
+        for (let j = 0; j < weights.itemSize; j++) {
+          if (weights.getComponent(i, j) <= 0) continue;
+          const bone = mesh.skeleton.bones[joints.getComponent(i, j)]!;
+          expect(bone.name, `trouser vertex ${i}`).not.toMatch(/arm|hand|shoulder/i);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
+  });
+
   it('keeps the casual shirt under the jacket shoulders without moving the hem', async () => {
     let shoulders = 0;
     for (const mesh of await loadMeshes('bodies/female/female-casual.glb')) {

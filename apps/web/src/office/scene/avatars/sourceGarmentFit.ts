@@ -50,7 +50,12 @@ export function fitJacketShirt(mesh: SkinnedMesh): BufferGeometry {
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
     const amount = smooth((y - 1.4) / .12);
-    dst.setY(i, y - .023 * amount);
+    const z = pos.getZ(i);
+    // Keep the open placket behind the curved front panels, including when
+    // the clavicles turn forward during typing.
+    const tuck = smooth((z - .025) / .07) * smooth((y - 1.15) / .16)
+      * (1 - smooth((y - 1.47) / .12));
+    dst.setXYZ(i, pos.getX(i), y - .023 * amount, z - (.006 + .022 * (1 - smooth((y - 1.35) / .084))) * tuck);
   }
   out.computeBoundingBox();
   out.computeBoundingSphere();
