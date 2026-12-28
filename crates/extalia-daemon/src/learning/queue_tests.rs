@@ -508,3 +508,36 @@ fn repeated_snoozes_keep_only_two_authoritative_generations() {
         "running"
     );
 }
+
+#[test]
+fn expired_empty_queue_is_quiet_on_restart_without_replaying_the_source() {
+    let temp = Temp::new();
+    let record = capture(&mut temp.owner());
+    let path = temp.folder(&record).join("00000001.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["createdAt"] = 1.into();
+    saved["updatedAt"] = 1.into();
+    saved["expiresAt"] = (7_u64 * 24 * 60 * 60 * 1000 + 1).into();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut next = temp.owner();
+    for _ in 0..2 {
+        let listed = list(&mut next);
+        assert_eq!(listed["jobs"], json!([]));
+        assert_eq!(listed["omitted"], 0);
+    }
+    assert_eq!(
+        call(&mut next, "queue.admit", admit(&record))
+            .unwrap_err()
+            .1,
+        Some("learning_checkpoint_expired")
+    );
+    assert_eq!(run(&mut next, "queue.capture", input())["created"], false);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert!(next.jobs.is_empty() && next.pins.is_empty());
+    let mut fresh = input();
+    fresh["runId"] = "fresh-run".into();
+    assert_eq!(run(&mut next, "queue.capture", fresh)["created"], true);
+    assert_eq!(list(&mut next)["jobs"][0]["runId"], "fresh-run");
+}

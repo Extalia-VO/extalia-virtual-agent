@@ -170,3 +170,7 @@
 .observe-inspector-body > .observe-subagents { max-height: min(260px, 30dvh); }
 .observe-inspector-body > .observe-subagent-preview { min-height: min(260px, 48dvh); max-height: 48dvh; }
 .observe-inspector-body > .observe-inspector-tools { overflow: visible; }
+
+.observe-inspector-tabs { flex-wrap: wrap; }
+.observe-team-project { display: grid; gap: 4px; color: var(--muted); font-size: .75rem; }
+.observe-team-project select { width: 100%; min-width: 0; }

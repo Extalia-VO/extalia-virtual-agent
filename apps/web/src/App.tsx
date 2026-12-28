@@ -133,8 +133,7 @@ export function App({ platform }: { platform: Platform }) {
   const [missionFocus, setMissionFocus] = useState<{ id?: string; token: number } | null>(null);
   const [selection, setSelectionState] = useState<ChatSelection>({ sessionId: null });
   const [officeLearningTarget, setOfficeLearningTarget] = useState<HTMLDivElement | null>(null);
-  const [officeLearningCompactTarget, setOfficeLearningCompactTarget] = useState<HTMLDivElement | null>(null);
-  const [contentLearningCompactTarget, setContentLearningCompactTarget] = useState<HTMLDivElement | null>(null);
+  const [learningToolbar, setLearningToolbar] = useState<HTMLDivElement | null>(null);
   const [chatLearningTarget, setChatLearningTarget] = useState<HTMLDivElement | null>(null);
   const [settingsLearningTarget, setSettingsLearningTarget] = useState<HTMLDivElement | null>(null);
   const inputFocusSequence = useRef(0);
@@ -275,13 +274,13 @@ export function App({ platform }: { platform: Platform }) {
               }} />}
             {platform.info.kind !== 'desktop' && <FullscreenButton t={t} />}
             <span className="topbar-meta">{hostLabel} · v{platform.info.appVersion}</span>
+            <div key={activePage} ref={setLearningToolbar} className="learning-toolbar-slot" />
           </header>
           <ObservedInputAlert t={t} />
           <main className={`content ${activePage === 'chat' ? 'content-chat' : activePage === 'office' ? 'content-office' : activePage === 'knowledge' ? 'content-knowledge' : ''}`} key={activePage}>
-            <div ref={setContentLearningCompactTarget} className="learning-compact-slot content-learning-compact-slot" />
             <PageLoadBoundary t={t}>
             {activePage === 'office' && <OfficePage key={sourceContext} t={t} language={preferences.language} agents={agents} hostDisconnected={Boolean(host.error)} state={hostState} onState={host.apply} workspaceId={chatWorkspaceId} inputFocus={currentInputFocus} onInputFocused={inputFocused}
-              onWorkspace={(workspaceId, sessionId) => setSelection({ workspaceId, sessionId })} onLearningTarget={setOfficeLearningTarget} onLearningCompactTarget={setOfficeLearningCompactTarget}
+              onWorkspace={(workspaceId, sessionId) => setSelection({ workspaceId, sessionId })} onLearningTarget={setOfficeLearningTarget}
               onOpenSession={session => { setSelection({ workspaceId: session.workspaceId, sessionId: session.id }); setPage(session.control === 'observed' ? 'observe' : 'chat'); }}
               onOpenMissions={workflow === 'managed' && hostState?.workspaces.length ? session => { if (session) setSelection({ workspaceId: session.workspaceId, sessionId: session.id }); setPage('missions'); } : undefined}
               onStartChat={() => setPage(!agents ? 'start' : workflow === 'observe' ? 'observe' : 'chat')}
@@ -312,7 +311,7 @@ export function App({ platform }: { platform: Platform }) {
             {activePage === 'knowledge' && agents && <KnowledgePage t={t} language={preferences.language} agents={agents} workspaces={hostState?.workspaces} workspaceId={chatWorkspaceId} onWorkspace={workspaceId => setSelection({ workspaceId })} picker={hostState?.host.kind === 'desktop' ? platform.capabilities.filesystem : undefined} />}
             {activePage === 'git' && agents && hostState && <GitPage t={t} agents={agents} state={hostState} {...(chatWorkspaceId ? { workspaceId: chatWorkspaceId } : {})} />}
             {activePage === 'observe' && agents && hostState && <ObserverPage key={sourceContext} t={t} language={preferences.language} agents={agents} state={hostState} initialSessionId={selection.sessionId ?? undefined} onState={host.apply}
-              onOpenAgentSettings={() => openSettings('agent-apps')} onOpenImport={() => setPage('import')} {...continued} />}
+              onOpenWorkspaces={() => openSettings('workspaces')} onOpenAgentSettings={() => openSettings('agent-apps')} onOpenImport={() => setPage('import')} {...continued} />}
             {activePage === 'import' && agents && (
               <ImportPage key={sourceContext} t={t} language={preferences.language} agents={agents} onState={host.apply}
                 onOpenObserve={() => setPage('observe')} onOpenAgentSettings={() => openSettings('agent-apps')}
@@ -338,7 +337,7 @@ export function App({ platform }: { platform: Platform }) {
           {toast && <p key={toast.id} className="toast"><Icon name="check" />{toast.text}</p>}
         </div>
         {agents && hostState && <LearningCountdown key={sourceContext} agents={agents} t={t} dismissalScope={sourceContext} target={activePage === 'office' ? officeLearningTarget : activePage === 'chat' ? chatLearningTarget : activePage === 'settings' ? settingsLearningTarget : null}
-          compactTarget={activePage === 'office' ? officeLearningCompactTarget ?? contentLearningCompactTarget : contentLearningCompactTarget} embedded={activePage === 'chat' || activePage === 'settings' || undefined} />}
+          compactTarget={learningToolbar} embedded={activePage === 'chat' || activePage === 'settings' || undefined} />}
       </div>
     );
   }

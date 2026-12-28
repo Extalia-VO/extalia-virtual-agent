@@ -1,0 +1,434 @@
+import type { ObserveTeamSnapshot, TeamRuntime } from '@extalia/platform';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { MESSAGES } from '../src/i18n';
+import {
+  applySupervisorChange,
+  buildStartRequest,
+  buildUndoRequest,
+  canSaveTeamPolicy,
+  canStartTeamRun,
+  canUndoTeamRun,
+  groupStepsChronologically,
+  hasRunningRun,
+  issueRuntimes,
+  ObserveTeam,
+  ObserveTeamView,
+  type ObserveTeamHost,
+  type ObserveTeamViewProps,
+  parseEditPaths,
+  policiesEqual,
+  readyRuntimes,
+  removeInvalidTarget,
+  runtimeSelectionState,
+  staleTargets,
+  toggleRuntimeModels,
+  toggleWorkerModel,
+} from '../src/observe/ObserveTeam';
+
+const t = MESSAGES.en;
+
+const RUNTIMES: TeamRuntime[] = [
+  { id: 'rt-alpha', name: 'Alpha', models: ['alpha-1', 'alpha-2'] },
+  { id: 'rt-beta', name: 'Beta', models: ['beta-1', 'beta-2'] },
+  { id: 'rt-login', name: 'Gamma Login', models: [], issue: 'login' },
+  { id: 'rt-quota', name: 'Delta Quota', models: ['delta-1'], issue: 'quota' },
+];
+
+const BASE_SNAPSHOT: ObserveTeamSnapshot = {
+  revision: 3,
+  supervisor: { id: 'rt-alpha', model: 'alpha-1' },
+  workers: [{ id: 'rt-beta', model: 'beta-1' }],
+  runtimes: RUNTIMES,
+  runs: [
+    {
+      id: 'run-2',
+      goal: 'Review caching strategy',
+      status: 'completed',
+      steps: [
+        {
+          id: 'rt-alpha',
+          model: 'alpha-1',
+          name: 'Alpha',
+          role: 'supervisor',
+          task: 'Coordinate review',
+          status: 'completed',
+          text: 'Summary from supervisor.',
+        },
+        {
+          id: 'rt-beta',
+          model: 'beta-1',
+          name: 'Beta',
+          role: 'worker',
+          task: 'Check edge cases',
+          status: 'question',
+          text: 'Should cache keys include locale?',
+        },
+      ],
+    },
+    {
+      id: 'run-1',
+      goal: 'Earlier design check',
+      status: 'failed',
+      error: 'limit',
+      steps: [],
+    },
+  ],
+};
+
+function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
+  const props: ObserveTeamViewProps = {
+    t,
+    snapshot: BASE_SNAPSHOT,
+    draft: { supervisor: BASE_SNAPSHOT.supervisor, workers: BASE_SNAPSHOT.workers },
+    goal: '',
+    expandedIds: new Set<string>(),
+    loading: false,
+    refreshing: false,
+    saving: false,
+    starting: false,
+    stopping: false,
+    error: null,
+    notice: null,
+    supported: true,
+    hasWorkspace: true,
+    onRefresh: vi.fn(),
+    onSupervisorChange: vi.fn(),
+    onToggleRuntime: vi.fn(),
+    onToggleWorkerModel: vi.fn(),
+    onToggleExpand: vi.fn(),
+    onRemoveStale: vi.fn(),
+    onSavePolicy: vi.fn(),
+    onGoalChange: vi.fn(),
+    onStart: vi.fn(),
+    onStop: vi.fn(),
+    ...overrides,
+  };
+  return renderToStaticMarkup(createElement(ObserveTeamView, props));
+}
+
+describe('ObserveTeam helpers', () => {
+  it('separates ready runtimes from runtimes with setup issues', () => {
+    expect(readyRuntimes(RUNTIMES).map(r => r.id)).toEqual(['rt-alpha', 'rt-beta']);
+    expect(issueRuntimes(RUNTIMES).map(r => r.id)).toEqual(['rt-login', 'rt-quota']);
+  });
+
+  it('tracks none, partial, and all worker model selection states', () => {
+    const beta = RUNTIMES[1]!;
+    expect(runtimeSelectionState(beta, [])).toBe('none');
+    expect(runtimeSelectionState(beta, [{ id: 'rt-beta', model: 'beta-1' }])).toBe('partial');
+    expect(runtimeSelectionState(beta, [
+      { id: 'rt-beta', model: 'beta-1' },
+      { id: 'rt-beta', model: 'beta-2' },
+    ])).toBe('all');
+
+    const selectedAll = toggleRuntimeModels([{ id: 'rt-beta', model: 'beta-1' }], beta);
+    expect(selectedAll).toEqual([
+      { id: 'rt-beta', model: 'beta-1' },
+      { id: 'rt-beta', model: 'beta-2' },
+    ]);
+    expect(toggleRuntimeModels(selectedAll, beta)).toEqual([]);
+    expect(toggleWorkerModel(selectedAll, { id: 'rt-beta', model: 'beta-1' })).toEqual([
+      { id: 'rt-beta', model: 'beta-2' },
+    ]);
+  });
+
+  it('detects and removes stale selections safely', () => {
+    const policy = {
+      supervisor: { id: 'rt-alpha', model: 'removed-model' },
+      workers: [{ id: 'rt-quota', model: 'delta-1' }, { id: 'rt-beta', model: 'beta-1' }],
+    };
+    const stale = staleTargets(policy, RUNTIMES);
+    expect(stale).toEqual([
+      { role: 'supervisor', target: { id: 'rt-alpha', model: 'removed-model' } },
+      { role: 'worker', target: { id: 'rt-quota', model: 'delta-1' } },
+    ]);
+    const clearedSupervisor = removeInvalidTarget(policy, stale[0]!);
+    expect(clearedSupervisor.supervisor).toBeNull();
+    const clearedWorker = removeInvalidTarget(clearedSupervisor, stale[1]!);
+    expect(clearedWorker.workers).toEqual([{ id: 'rt-beta', model: 'beta-1' }]);
+  });
+
+  it('enforces save-before-send, supervisor lock during run, and worker revocation', () => {
+    const runningSnapshot: ObserveTeamSnapshot = {
+      ...BASE_SNAPSHOT,
+      runs: [{ id: 'run-live', goal: 'Active', status: 'running', steps: [] }],
+    };
+    expect(hasRunningRun(runningSnapshot)).toBe(true);
+    expect(hasRunningRun(BASE_SNAPSHOT)).toBe(false);
+    expect(policiesEqual(BASE_SNAPSHOT, {
+      supervisor: BASE_SNAPSHOT.supervisor,
+      workers: BASE_SNAPSHOT.workers,
+    })).toBe(true);
+
+    const revokedWorkers = { supervisor: BASE_SNAPSHOT.supervisor, workers: [] };
+    expect(canSaveTeamPolicy({ snapshot: runningSnapshot, draft: revokedWorkers, running: true, busy: false })).toBe(true);
+
+    const changedSupervisor = { supervisor: { id: 'rt-beta', model: 'beta-1' }, workers: BASE_SNAPSHOT.workers };
+    expect(canSaveTeamPolicy({ snapshot: runningSnapshot, draft: changedSupervisor, running: true, busy: false })).toBe(false);
+
+    expect(canStartTeamRun({ snapshot: BASE_SNAPSHOT, draft: revokedWorkers, goal: 'Check', running: false, busy: false })).toBe(false);
+    expect(canStartTeamRun({ snapshot: BASE_SNAPSHOT, draft: BASE_SNAPSHOT, goal: 'Check', running: false, busy: false })).toBe(true);
+    expect(canStartTeamRun({ snapshot: BASE_SNAPSHOT, draft: BASE_SNAPSHOT, goal: '   ', running: false, busy: false })).toBe(false);
+    expect(canStartTeamRun({ snapshot: runningSnapshot, draft: runningSnapshot, goal: 'Check', running: true, busy: false })).toBe(false);
+
+    const switched = applySupervisorChange(
+      { supervisor: { id: 'rt-alpha', model: 'alpha-1' }, workers: [{ id: 'rt-beta', model: 'beta-1' }] },
+      { id: 'rt-beta', model: 'beta-2' },
+    );
+    expect(switched).toEqual({ supervisor: { id: 'rt-beta', model: 'beta-2' }, workers: [] });
+    expect(applySupervisorChange(switched, null)).toEqual({ supervisor: null, workers: [] });
+
+    const staleDraft = { supervisor: { id: 'rt-alpha', model: 'missing' }, workers: [] };
+    expect(canSaveTeamPolicy({ snapshot: BASE_SNAPSHOT, draft: staleDraft, running: false, busy: false })).toBe(false);
+  });
+
+  it('groups task tree steps chronologically with workers under each supervisor', () => {
+    const groups = groupStepsChronologically([
+      { id: 'rt-alpha', model: 'alpha-1', name: 'Alpha', role: 'supervisor', task: 'Plan', status: 'completed' },
+      { id: 'rt-beta', model: 'beta-1', name: 'Beta', role: 'worker', task: 'Investigate', status: 'completed' },
+      { id: 'rt-alpha', model: 'alpha-1', name: 'Alpha', role: 'supervisor', task: 'Synthesize', status: 'completed', text: 'Final' },
+    ]);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.supervisor?.task).toBe('Plan');
+    expect(groups[0]?.workers.map(w => w.step.task)).toEqual(['Investigate']);
+    expect(groups[1]?.supervisor?.task).toBe('Synthesize');
+    expect(groups[1]?.workers).toEqual([]);
+  });
+});
+
+describe('ObserveTeamView rendering', () => {
+  it('renders required i18n keys in EN and ID and empty workspace state', () => {
+    expect(t.observeTeam.title).toBeTruthy();
+    expect(t.observeTeam.workspace).toBeTruthy();
+    expect(t.observeTeam.detail).toBeTruthy();
+    expect(t.observeTeam.noWorkspace).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.title).toBe('Tim');
+    expect(MESSAGES.id.observeTeam.workspace).toBe('Workspace');
+    expect(MESSAGES.id.observeTeam.detail).toBe('Detail');
+    expect(MESSAGES.id.observeTeam.noWorkspace).toBeTruthy();
+
+    const emptyHtml = renderView({ hasWorkspace: false });
+    expect(emptyHtml).toContain(t.observeTeam.noWorkspace);
+
+    const legacy = {} as ObserveTeamHost;
+    expect(renderToStaticMarkup(createElement(ObserveTeam, { t, agents: legacy, workspaceId: 'w1' }))).toContain(t.observeTeam.unavailable);
+  });
+
+  it('renders supervisor, auto effort, partial checkbox, setup issues, notices, task tree, and history', () => {
+    const html = renderView({ expandedIds: new Set(['rt-beta']) });
+    expect(html).toContain(t.observeTeam.effortAuto);
+    expect(html).toContain('aria-checked="mixed"');
+    expect(html).toContain('observe-team-runtime selected');
+    expect(html).toContain('beta-1');
+    expect(html).toContain('beta-2');
+    expect(html).toContain(t.observeTeam.setupIssues);
+    expect(html).toContain(t.observeTeam.issues.login);
+    expect(html).toContain(t.observeTeam.issues.quota);
+    expect(html).toContain(t.observeTeam.noticeNoTools);
+    expect(html).toContain(t.observeTeam.noticePaidSharing);
+    expect(html).toContain('Review caching strategy');
+    expect(html).toContain('Summary from supervisor.');
+    expect(html).toContain(t.observeTeam.statuses.question);
+    expect(html).toContain(t.observeTeam.history);
+    expect(html).toContain(t.observeTeam.errors.limit);
+    expect(html).toContain('maxLength="8000"');
+    expect(html).toContain('<details class="observe-team-step-details" open=""');
+    expect(html).toContain('Save team');
+  });
+
+  it('disables worker checkboxes when no supervisor is selected', () => {
+    const html = renderView({ draft: { supervisor: null, workers: [] } });
+    expect(html).toContain('disabled=""');
+  });
+
+  it('warns on stale selections and locks supervisor during active run', () => {
+    const runningSnapshot: ObserveTeamSnapshot = {
+      ...BASE_SNAPSHOT,
+      runs: [{ id: 'run-live', goal: 'Live consultation', status: 'running', steps: [] }],
+    };
+    const html = renderView({
+      snapshot: runningSnapshot,
+      draft: {
+        supervisor: { id: 'rt-alpha', model: 'missing-model' },
+        workers: [{ id: 'rt-login', model: 'ghost' }],
+      },
+    });
+    expect(html).toContain(t.observeTeam.staleWarning);
+    expect(html).toContain(t.observeTeam.supervisorLocked);
+    expect(html).toContain(t.observeTeam.stop);
+    expect(html).toContain('missing-model');
+    expect(html).toContain('ghost');
+  });
+
+  it('validates edit paths and builds start/undo RPC requests safely', () => {
+    expect(parseEditPaths('')).toEqual({ paths: [], error: 'empty' });
+    expect(parseEditPaths('  \n\n ')).toEqual({ paths: [], error: 'empty' });
+    expect(parseEditPaths('src/a.ts\n\nsrc/new.ts\n')).toEqual({
+      paths: ['src/a.ts', 'src/new.ts'],
+      error: null,
+    });
+    expect(parseEditPaths(['a', 'b', 'c', 'd', 'e', 'f'].join('\n')).error).toBeNull();
+    expect(parseEditPaths(['a', 'b', 'c', 'd', 'e', 'f', 'g'].join('\n')).error).toBe('tooMany');
+    expect(parseEditPaths('/etc/passwd').error).toBe('invalid');
+    expect(parseEditPaths('..\\secret.ts').error).toBe('invalid');
+    expect(parseEditPaths('src/../a.ts').error).toBe('invalid');
+    expect(parseEditPaths('src/').error).toBe('invalid');
+    expect(parseEditPaths('C:\\file.ts').error).toBe('invalid');
+    expect(parseEditPaths('./a.ts').error).toBe('invalid');
+    expect(parseEditPaths('src/a.ts\nsrc/a.ts').error).toBe('duplicate');
+
+    const consultReq = buildStartRequest({
+      workspaceId: 'w1',
+      revision: 3,
+      goal: 'Discuss',
+      editMode: false,
+      editPaths: ['src/a.ts'],
+    });
+    expect(consultReq).toEqual({ action: 'start', workspaceId: 'w1', revision: 3, goal: 'Discuss' });
+    expect('editPaths' in consultReq).toBe(false);
+
+    const editReq = buildStartRequest({
+      workspaceId: 'w1',
+      revision: 3,
+      goal: 'Update',
+      editMode: true,
+      editPaths: ['src/a.ts', 'src/new.ts'],
+    });
+    expect(editReq).toEqual({
+      action: 'start',
+      workspaceId: 'w1',
+      revision: 3,
+      goal: 'Update',
+      editPaths: ['src/a.ts', 'src/new.ts'],
+    });
+
+    expect(buildUndoRequest({ workspaceId: 'w1', runId: 'run-9', revision: 4 })).toEqual({
+      action: 'undo',
+      workspaceId: 'w1',
+      runId: 'run-9',
+      revision: 4,
+    });
+  });
+
+  it('enforces direct edit prerequisites and undo eligibility', () => {
+    const noWorkerSnap: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workers: [] };
+    expect(canStartTeamRun({
+      snapshot: noWorkerSnap,
+      draft: noWorkerSnap,
+      goal: 'Consult',
+      running: false,
+      busy: false,
+    })).toBe(true);
+    expect(canStartTeamRun({
+      snapshot: noWorkerSnap,
+      draft: noWorkerSnap,
+      goal: 'Edit',
+      running: false,
+      busy: false,
+      editMode: true,
+      editPaths: ['src/a.ts'],
+      editPathsError: null,
+    })).toBe(false);
+    expect(canStartTeamRun({
+      snapshot: BASE_SNAPSHOT,
+      draft: BASE_SNAPSHOT,
+      goal: 'Edit',
+      running: false,
+      busy: false,
+      editMode: true,
+      editPaths: [],
+      editPathsError: 'empty',
+    })).toBe(false);
+    expect(canStartTeamRun({
+      snapshot: BASE_SNAPSHOT,
+      draft: BASE_SNAPSHOT,
+      goal: 'Edit',
+      running: false,
+      busy: false,
+      editMode: true,
+      editPaths: ['src/a.ts'],
+      editPathsError: null,
+    })).toBe(true);
+
+    const changedRun = {
+      id: 'run-edit',
+      goal: 'Apply change',
+      status: 'completed' as const,
+      editPaths: ['src/a.ts'],
+      changes: [{ path: 'src/a.ts', created: false, beforeHash: 'a', afterHash: 'b' }],
+      steps: [],
+    };
+    expect(canUndoTeamRun({ run: changedRun, busy: false, running: false })).toBe(true);
+    expect(canUndoTeamRun({ run: changedRun, busy: true, running: false })).toBe(false);
+    expect(canUndoTeamRun({ run: changedRun, busy: false, running: true })).toBe(false);
+    expect(canUndoTeamRun({ run: { ...changedRun, undone: true }, busy: false, running: false })).toBe(false);
+    expect(canUndoTeamRun({ run: { ...changedRun, status: 'failed' }, busy: false, running: false })).toBe(false);
+  });
+
+  it('renders edit mode controls, notices, validation errors, receipts, and undo state in EN and ID', () => {
+    expect(MESSAGES.id.observeTeam.editModeToggle).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.editSend).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.undo).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.undoneBadge).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.errors.editStart).toBeTruthy();
+    expect(MESSAGES.id.observeTeam.errors.undo).toBeTruthy();
+
+    const editHtml = renderView({
+      editMode: true,
+      editPathsText: 'src/a.ts\n../bad.ts',
+      goal: 'Refactor helper',
+    });
+    expect(editHtml).toContain(t.observeTeam.editModeToggle);
+    expect(editHtml).toContain(t.observeTeam.editPathsLabel);
+    expect(editHtml).toContain(t.observeTeam.editModeHint);
+    expect(editHtml).toContain(t.observeTeam.editNoticeSharing);
+    expect(editHtml).toContain(t.observeTeam.editGoalLabel);
+    expect(editHtml).toContain(t.observeTeam.editSend);
+    expect(editHtml).toContain(t.observeTeam.editPathErrors.invalid);
+    expect(editHtml).toContain('aria-invalid="true"');
+
+    const receiptSnapshot: ObserveTeamSnapshot = {
+      ...BASE_SNAPSHOT,
+      runs: [
+        {
+          id: 'run-edit-done',
+          goal: 'Update docs',
+          status: 'completed',
+          editPaths: ['src/new.ts', 'src/old.ts'],
+          changes: [
+            { path: 'src/new.ts', created: true, beforeHash: null, afterHash: 'h1' },
+            { path: 'src/old.ts', created: false, beforeHash: 'h2', afterHash: 'h3' },
+          ],
+          steps: [],
+        },
+        {
+          id: 'run-edit-undone',
+          goal: 'Reverted edit',
+          status: 'completed',
+          editPaths: ['src/prev.ts'],
+          changes: [{ path: 'src/prev.ts', created: false, beforeHash: 'h4', afterHash: 'h5' }],
+          undone: true,
+          steps: [],
+        },
+      ],
+    };
+    const receiptHtml = renderView({ snapshot: receiptSnapshot });
+    expect(receiptHtml).toContain(t.observeTeam.editModeBadge);
+    expect(receiptHtml).toContain('src/new.ts');
+    expect(receiptHtml).toContain(t.observeTeam.changeCreated);
+    expect(receiptHtml).toContain('src/old.ts');
+    expect(receiptHtml).toContain(t.observeTeam.changeEdited);
+    expect(receiptHtml).toContain(t.observeTeam.undo);
+    expect(receiptHtml).toContain(t.observeTeam.undoneBadge);
+
+    const noWorkerEditHtml = renderView({
+      snapshot: { ...BASE_SNAPSHOT, workers: [] },
+      draft: { supervisor: BASE_SNAPSHOT.supervisor, workers: [] },
+      editMode: true,
+      editPathsText: 'src/a.ts',
+    });
+    expect(noWorkerEditHtml).toContain(t.observeTeam.editRequiresWorker);
+  });
+});

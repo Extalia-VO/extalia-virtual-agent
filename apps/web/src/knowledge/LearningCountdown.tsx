@@ -1,5 +1,5 @@
 import { GLOBAL_OBSERVE_WORKSPACE_ID, type AgentHostApi, type LearningScheduleAction, type LearningScheduleSnapshot } from '@extalia/platform';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Messages } from '../i18n';
 import { errorMessage } from '../host/remote';
@@ -58,6 +58,22 @@ export function learningCountdownDuration(seconds: number): string {
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
 }
 
+/** Native light dismissal and Escape keep focus handling independent of polling. */
+function LearningInbox({ t, attention, children }: { t: Messages; attention: boolean; children: ReactNode }) {
+  const id = useId();
+  const text = t.learningCountdown;
+  const label = attention ? text.reviewNotice : text.noticePanel;
+  return <>
+    <button type="button" className="icon-button learning-inbox-toggle" popoverTarget={id} aria-label={label} title={label} data-attention={attention || undefined}>
+      <Icon name="bulb" />
+    </button>
+    <div id={id} popover="auto" className="learning-inbox-panel" role="region" aria-label={text.noticePanel}>
+      <button type="button" className="icon-button learning-inbox-close" popoverTarget={id} popoverTargetAction="hide" aria-label={text.closeNoticePanel}><Icon name="close" /></button>
+      {children}
+    </div>
+  </>;
+}
+
 /** Shared presentation for the live notification and isolated browser QA. */
 export function LearningCountdownView({ t, snapshot, now, busyId, error, dismissed = [], dismissedSkills = [], embedded = false, compact = false, relatedJobs, noticeMemory, onAction, onDismiss, onDismissSkill }: {
   t: Messages; snapshot: LearningScheduleSnapshot; now: number; busyId?: string | undefined; error?: string | undefined;
@@ -75,7 +91,7 @@ export function LearningCountdownView({ t, snapshot, now, busyId, error, dismiss
     ? [[job.result.skill.id, { job, notice: job.result.skill }] as const] : [])).values()];
   if (!visible.length && !receipts.length && !snapshot.recoveryUnavailable && !snapshot.recoveryIncomplete) return null;
   const heading = visible.length > 0 && visible.every(job => job.kind === 'knowledge-build') && !receipts.length ? text.buildTitle : text.title;
-  return <aside className={`learning-countdown${embedded ? ' is-embedded' : ''}${compact ? ' is-compact' : ''}`} aria-label={heading}>
+  const content = <aside className={`learning-countdown${embedded ? ' is-embedded' : ''}${compact ? ' is-compact' : ''}`} aria-label={heading}>
     <div className="learning-countdown-heading"><Icon name="bulb" /><strong>{heading}</strong></div>
     {!compact && <p className="learning-countdown-help muted small">{text.help}</p>}
     {snapshot.recoveryUnavailable && <p className="muted small" role="status">{text.recoveryUnavailable}</p>}
@@ -107,7 +123,7 @@ export function LearningCountdownView({ t, snapshot, now, busyId, error, dismiss
             {pending && !waiting && <time className="learning-countdown-clock" dateTime={job.dueAt} aria-label={text.timeRemaining} aria-live="off">{learningCountdownTime(job.dueAt, now)}</time>}
             {!pending && !running && <button type="button" className="icon-button" aria-label={text.dismiss} onClick={() => onDismiss(job.id)}><Icon name="close" /></button>}
           </div>
-          {!compact && <LearningScope t={t} job={job} />}
+          <LearningScope t={t} job={job} />
           <p className="learning-countdown-status small" role="status">{status}</p>
           {job.recovery && <p className="muted small">{text.recoveryProgress(job.recovery.modelRequests, job.recovery.reads)}</p>}
           {job.recovery?.skillReviewRequired && <p className="muted small">{text.recoverySkillReview}</p>}
@@ -134,6 +150,10 @@ export function LearningCountdownView({ t, snapshot, now, busyId, error, dismiss
     </ul>
     {error && <p className="form-error small" role="alert">{error}</p>}
   </aside>;
+  if (!compact) return content;
+  const attention = Boolean(snapshot.recoveryIncomplete || snapshot.recoveryUnavailable || error
+    || visible.some(job => job.recovery || job.state === 'failed' || job.state === 'partial' || job.state === 'scheduled'));
+  return <LearningInbox t={t} attention={attention}>{content}</LearningInbox>;
 }
 
 function LearningScope({ t, job }: { t: Messages; job: Job }) {
@@ -327,11 +347,11 @@ export function LearningCountdown({ agents, t, target, compactTarget, embedded, 
     }} />;
 }
 
-/** Pending decisions stay near the composer; accepted/background work has one compact corner owner. */
+/** Pending decisions stay near the composer; background updates share one toolbar inbox. */
 export function LearningCountdownPlacement({ target, compactTarget, accepted = [], ...props }: Parameters<typeof LearningCountdownView>[0] & {
   target?: HTMLElement | null | undefined; compactTarget?: HTMLElement | null | undefined; accepted?: readonly string[];
 }) {
-  const foreground = props.snapshot.jobs.filter(job => job.state === 'scheduled' && !accepted.includes(job.id)
+  const foreground = !target && compactTarget ? [] : props.snapshot.jobs.filter(job => job.state === 'scheduled' && !accepted.includes(job.id)
     && !((job.kind === 'knowledge-meeting' || job.kind === 'knowledge-build') && job.delaySeconds === 10));
   const foregroundIds = new Set(foreground.map(job => job.id));
   const background = props.snapshot.jobs.filter(job => !foregroundIds.has(job.id));

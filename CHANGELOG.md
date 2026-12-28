@@ -16,6 +16,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.385] - 2026-12-28
+
+- Delegate code changes to another agent in Observe. Choose the files for a single run, inspect supervisor review and undo changes while their contents still match.
+- Keep delayed Bridge usage updates from overwriting revoked client grants.
+- Check that a locally configured Claude endpoint responds before listing its models as available.
+
+## [0.4.384] - 2026-12-28
+
+- Choose a project supervisor and permitted worker models in Observe. Send a separate text consultation, follow questions and results in the delegation tree, and stop active work.
+
+## [0.4.383] - 2026-12-28
+
+- Open background learning updates and recovery warnings from the toolbar. They no longer cover the Office scene or conversation inspector. Pending decisions stay beside the composer when available.
+
+## [0.4.382] - 2026-12-28
+
+- Inspect supervisor and worker activity as a delegation tree in Observe and Chat. Recorded external tool requests appear separately from confirmed workers.
+- Open compatible Gateway v2 and v3 databases without downgrading them or overwriting auto-connect settings. Refuse unrecognized layouts.
+- Stop resurfacing finished and empty expired learning checkpoints. Keep uncertain effects visible for review and never replay expired work.
+
 ## [0.4.381] - 2026-12-27
 
 - Add host authorization checks for addressed Mission messages (#188). Only a managed worker with a matching grant can receive a message. Reading a shared discussion does not start another worker.

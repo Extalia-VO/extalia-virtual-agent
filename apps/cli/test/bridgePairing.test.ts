@@ -398,6 +398,23 @@ describe('Bridge pairing store and scoped enforcement', () => {
     })).status).toBe(401);
   });
 
+  it('keeps delayed usage writes separate from revoked grants when stores overlap', async () => {
+    const reader = await BridgePairingStore.open({ filePath: grantsPath });
+    const challenge = reader.issueChallenge({ name: 'Reader', scopes: ['read'] });
+    const grant = await reader.confirmChallenge({ challengeId: challenge.challengeId, code: challenge.code });
+    const writer = await BridgePairingStore.open({ filePath: grantsPath });
+    await writer.revoke(grant.client.clientId);
+    const revoked = await readFile(grantsPath, 'utf8');
+    reader.verifyToken(grant.token);
+    await reader.close();
+    await writer.close();
+    expect(await readFile(grantsPath, 'utf8')).toBe(revoked);
+    const reopened = await BridgePairingStore.open({ filePath: grantsPath });
+    expect(reopened.verifyToken(grant.token)).toMatchObject({ ok: false, reason: 'revoked' });
+    expect(reopened.list()[0]?.lastUsedAt).toBeTruthy();
+    await reopened.close();
+  });
+
   it('persists grants across store reopens and fails closed on corrupt JSON without modifying the file', async () => {
     const nowMs = 1_700_000_000_000;
     const store1 = await BridgePairingStore.open({ filePath: grantsPath, now: () => nowMs });

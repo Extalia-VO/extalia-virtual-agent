@@ -48,6 +48,20 @@ determine whether a message can be sent. The pin confers no additional access.
 Durable cross-tab supervisor ownership, handoff and autonomous dispatch remain
 separate work under #172.
 
+## Delegation tree
+
+In the Observe or Chat inspector, choose **Delegation tree** to see the inspected
+session’s supervisor and nested workers in spawn order. Choose a worker to read
+its activity or **By status** to group work by progress. A pinned prompt in a
+different conversation does not change the root of this tree.
+
+A worker's model comes from its spawn event. Its runtime comes from activity
+attributed to that invocation in this session. Missing runtime labels stay
+blank. A named external connector call can appear as a dashed **Tool call**
+under its caller. Its status describes the request only. A successful request
+does not prove that an external worker ran or finished. The tree neither
+sends prompts nor starts applications.
+
 ## Ownership and admission
 
 Follow [Observe v1](prd-observed-agent-control.md) and
@@ -162,3 +176,56 @@ for delegation and handoff patterns, [Orca mail](https://github.com/stablyai/orc
 for addressed messages and [Hermes review](https://github.com/NousResearch/hermes-agent/blob/2b95d3b9ea71bc3b8620ce4f4ab0ee486dcae4b5/agent/background_review.py)
 for separate learning review. These are design references. No vendor code or
 new runtime dependency is required for stage 0.
+
+## Observe project team
+
+The Team panel works without an existing observed session. Choose a project,
+a supervisor and its model. Expand each other ready application and check the
+models it may receive. A parent checkbox covers only the models listed now.
+Save the selection separately from sending a goal. Changing the supervisor
+requires the current run to finish or stop. Earlier results keep their original
+identities. The ordinary Observe composer keeps its existing destination.
+
+The default mode supports bounded **text consultation**. Only the
+explicitly submitted goal goes to the supervisor. It receives a numbered
+allowlist and may return a final answer or request one worker at a time.
+A worker receives its assignment and can return a result or ask the supervisor
+for clarification. A maximum of three worker turns and four supervisor turns
+includes review and final synthesis. Calls may consume provider quota.
+The host checks the workspace boundary, revision, exact model and current
+selection. A selected model added during a run cannot join the old allowlist.
+Removing a worker blocks future dispatch. Stop aborts the active request.
+A restarted host marks unfinished work interrupted and never resends it.
+The host keeps five recent consultations per project in private local state.
+
+The local Codex to Antigravity integration informed discovery, quota checks,
+separate job identity, cancellation and status polling. This flow starts fresh
+CLI turns with bounded context. It grants no Mission leases, edits no provider
+settings, imports no observed transcript and writes no Knowledge or Obsidian
+records. A discovered installation without a verified adapter stays in setup.
+Future work includes explicit transfer of active work, provider-specific
+conversation resumption and managed tool execution through Mission authority.
+
+## Delegated project edits
+
+Select **Edit project files** for one submission and enter 1–6 paths relative
+to the primary project directory. The supervisor and at least one worker must
+already be saved. The submit button authorizes sharing the listed files and
+writing reviewed replacements for this run only. Keep secrets out of the
+selected files. The aggregate text budget is 48 KiB. A new file needs an
+existing parent directory.
+
+The supervisor chooses a worker from the saved allowlist. The worker provides
+complete replacement content. The supervisor reviews the proposed files and
+may delegate a correction or reject the work. Only an explicit approval for
+a non-empty proposal reaches the host writer. Each run permits at most three
+worker calls and four supervisor calls. The host has exclusive responsibility
+for file operations. A provider receives no shell or general project access.
+
+Check the workspace boundary, allowed paths, original contents and current
+authorization before applying changes. Refuse redirected, sensitive, binary
+and special files. Keep a private local backup and receipts. Undo restores
+the original files or removes newly created files only while the recorded
+post-edit hashes still match. A stopped or interrupted task is never replayed.
+Review the diff and run project tests before relying on generated code.
+Model review alone cannot establish correctness.

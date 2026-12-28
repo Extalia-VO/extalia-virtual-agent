@@ -1,3 +1,4 @@
+import { DelegationViews } from '../observe/DelegationViews';
 import type { AgentTeam } from '@extalia/core';
 import type { ExtaliaEvent } from '@extalia/protocol';
 import { ResourceUsagePanel } from './ResourceUsagePanel';
@@ -66,8 +67,12 @@ export function NativeChatActivity({ t, language, items, selectedWorkerId, onOpe
   const receipts = useMemo(() => skillReceipts(items), [items]);
   const selected = rows.find(({ worker }) => worker.id === selectedWorkerId)?.worker;
   if (!rows.length && !receipts.length && !team?.members.length && !sessionId) return null;
+  const workerList = <ObservedSubagentList t={t} rows={rows} selectedWorkerId={selectedWorkerId} onOpenWorker={onOpenWorker} />;
   return <div className="native-chat-activity">
-    <ObservedSubagentList t={t} rows={rows} selectedWorkerId={selectedWorkerId} onOpenWorker={onOpenWorker} />
+    {sessionId && events ? <DelegationViews items={items} key={sessionId} t={t} rows={rows} events={events} sessionId={sessionId}
+      primaryName={primaryName || t.resourceUsage.mainAgent} selectedWorkerId={selectedWorkerId} onOpenWorker={onOpenWorker}>
+      {workerList}
+    </DelegationViews> : workerList}
     {selected && <ObservedSubagentPreview key={selected.id} t={t} language={language} worker={selected} onOpenWorker={onOpenWorker} previewAttachment={previewAttachment} />}
     {events && sessionId && <ResourceUsagePanel events={events} sessionId={sessionId} scopeKey={scopeKey ?? sessionId} team={team} t={t} language={language} live={live} primaryName={primaryName} />}
     {!!receipts.length && <details className="native-chat-skills">

@@ -539,6 +539,28 @@ const SCHEMA_V1: readonly string[] = [
   ) STRICT`,
 ];
 
+// The live Gateway branch adds only defaulted/nullable connector fields. This
+// host writes named columns, so it can preserve those settings without migrating
+// existing v1 stores or claiming ownership of the newer auto-connect behavior.
+function compatibleGatewayExtension(db: DatabaseSync, version: number): boolean {
+  if (version !== 2 && version !== 3) return false;
+  const channels = 'auto_connect_channels INTEGER NOT NULL DEFAULT 0 CHECK (auto_connect_channels IN (0, 1))';
+  const additions = version === 2 ? channels : channels + ', auto_connect_workspace_id TEXT';
+  const normalize = (sql: string) => sql.replace(/\s+/g, ' ').replace(/\s*,\s*/g, ',').trim();
+  const definitions = new Set(db.prepare(
+    "SELECT sql FROM sqlite_schema WHERE type IN ('table', 'index') AND sql IS NOT NULL",
+  ).all().map(row => normalize(String(row.sql))));
+  // New databases declare the fields inline. SQLite appends ALTER TABLE
+  // additions at the end, including upgrades from an inline v2 database.
+  return SCHEMA_V1.every(sql => {
+    if (!sql.startsWith('CREATE TABLE gateway_connectors ')) return definitions.has(normalize(sql));
+    const inline = (columns: string) => sql.replace('lease_owner TEXT', columns + ', lease_owner TEXT');
+    const append = (base: string, columns: string) => base.replace(') STRICT', ', ' + columns + ') STRICT');
+    return definitions.has(normalize(inline(additions))) || definitions.has(normalize(append(sql, additions)))
+      || (version === 3 && definitions.has(normalize(append(inline(channels), 'auto_connect_workspace_id TEXT'))));
+  });
+}
+
 function tightenPrivateFiles(file: string): void {
   for (const candidate of [file, `${file}-wal`, `${file}-shm`]) {
     try {
@@ -614,10 +636,11 @@ export class GatewayStore {
       .prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
       .all();
 
-    if (version > GATEWAY_SCHEMA_VERSION) {
+    const compatible = compatibleGatewayExtension(this.db, version);
+    if (version > GATEWAY_SCHEMA_VERSION && !compatible) {
       throw new GatewayStoreError(
         'SCHEMA_DOWNGRADE_REFUSED',
-        `Gateway database schema version ${version} is newer than supported version ${GATEWAY_SCHEMA_VERSION}. Refusing unsafe downgrade.`,
+        `Gateway database schema version ${version} does not match a supported layout. Refusing unsafe downgrade.`,
       );
     }
 
@@ -626,7 +649,7 @@ export class GatewayStore {
         for (const sql of SCHEMA_V1) this.db.exec(sql);
         this.db.exec(`PRAGMA user_version = ${GATEWAY_SCHEMA_VERSION}`);
       });
-    } else if (version !== GATEWAY_SCHEMA_VERSION) {
+    } else if (version !== GATEWAY_SCHEMA_VERSION && !compatible) {
       throw new GatewayStoreError(
         'CORRUPT_DATABASE',
         `Unexpected Gateway database schema version ${version}.`,

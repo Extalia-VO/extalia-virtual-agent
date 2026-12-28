@@ -39,7 +39,7 @@ describe('learning foreground and corner placement', () => {
     expect(views[0]!.props.compact).toBe(true);
     expect(views[0]!.props.snapshot.jobs[0]!.id).toBe('running');
   });
-  it.each(['office-canvas', 'page-content'])('uses a distinct %s compact target without moving pending decisions from the prompt', compactId => {
+  it.each(['office-toolbar', 'observe-toolbar'])('uses a distinct %s compact target without moving pending decisions from the prompt', compactId => {
     const prompt = { id: 'prompt' } as HTMLElement, compact = { id: compactId } as HTMLElement;
     const views = placement([job('pending'), job('running', 'running')], [], true, prompt, compact);
     expect(portals.map(portal => portal.target)).toEqual([prompt, compact]);
@@ -51,13 +51,13 @@ describe('learning foreground and corner placement', () => {
     expect(views[1]!.props.snapshot.jobs.map(job => job.id)).toEqual(['running']);
     expect(views[1]!.props.embedded).toBe(false);
   });
-  it('keeps the compact portal visible while a foreground prompt target is mounting', () => {
+  it('keeps unanchored decisions in the toolbar without floating over the page', () => {
     const compact = { id: 'page-content' } as HTMLElement;
     const views = placement([job('pending'), job('running', 'running')], [], true, null, compact);
     expect(portals.map(portal => portal.target)).toEqual([compact]);
     expect(views).toHaveLength(1);
     expect(views[0]!.props.compact).toBe(true);
-    expect(views[0]!.props.snapshot.jobs.map(job => job.id)).toEqual(['running']);
+    expect(views[0]!.props.snapshot.jobs.map(job => job.id)).toEqual(['pending', 'running']);
   });
   it('renders exactly one compact fallback when both targets are unavailable', () => {
     const views = placement([job('pending'), job('failed', 'failed')], [], false, null, null);

@@ -573,3 +573,43 @@ fn journal_capacity_is_bounded_and_expired_snapshots_cannot_resume() {
     );
     assert!(!temp.folder(s(&first, "jobId")).exists());
 }
+
+#[test]
+fn expiry_preserves_uncertainty_and_progress_but_does_not_revive_terminal_jobs() {
+    for expected in ["uncertain", "terminal", "expired"] {
+        let temp = Temp::new();
+        let mut owner = temp.owner();
+        let job = run(&mut owner, "job.begin", begin())["job"].clone();
+        if expected != "expired" {
+            enter(&mut owner, &job);
+        }
+        if expected == "terminal" {
+            run(&mut owner, "job.cancel", json!({"jobId":job["jobId"]}));
+            run(
+                &mut owner,
+                "job.settle",
+                json!({"jobId":job["jobId"],"effectId":job["effect"]["effectId"]}),
+            );
+        }
+        drop(owner);
+        let file = std::fs::read_dir(temp.folder(s(&job, "jobId")))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .max()
+            .unwrap();
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved["createdAt"] = 1.into();
+        saved["updatedAt"] = 1.into();
+        saved["expiresAt"] = (7_u64 * 24 * 60 * 60 * 1000 + 1).into();
+        std::fs::write(file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut next = temp.owner();
+        let listed = list(&mut next);
+        assert_eq!(listed["jobs"][0]["state"], expected);
+        assert_eq!(
+            call(&mut next, "job.recover", recovery(&job))
+                .unwrap_err()
+                .1,
+            Some("learning_checkpoint_expired")
+        );
+    }
+}
