@@ -29,6 +29,8 @@ import {
   buildScaffoldFiles, inspectProjectTarget, ProjectProvisionError, ProjectProvisionReviews, runSafeGitInit,
   type InspectedProjectTarget, type ProjectProvisionReviewSnapshot,
 } from './projectProvisioning.js';
+import { ObserveTeams } from './observeTeam.js';
+import { observeTeamAdapters } from './observeTeamAdapters.js';
 import { discoverHandoverHarnesses } from './handoverHarnesses.js';
 import { SessionContinuity, type ContinuitySourceSnapshot } from './sessionContinuity.js';
 import { handoverEvidence } from './handoverEvidence.js';
@@ -519,6 +521,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const configFile = path.join(layout.config, 'extalia.json');
   const modelGuide = new ModelGuideStore(layout.config);
   let config = decodeConfig(await readJson<Partial<HostConfig> | undefined>(configFile, undefined));
+  const observeTeams = new ObserveTeams(layout.state, id => {
+    const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
+    return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
+  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }));
   const operatingProfileStore = createOperatingProfileStore(layout.config);
   let operatingProfiles = await operatingProfileStore.list();
   let assignedProfiles = config.vaultProfiles;
@@ -4810,6 +4816,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async setObservedCodexQueue(id, enabled) { assertHostOpen(); return observedCodexQueue.setEnabled(id, enabled); },
     async queueObservedCodexMessage(id, input) { assertHostOpen(); return observedCodexQueue.send(id, input); },
     async observedReplyStatus(id) { assertHostOpen(); return observedReplies.status(id); },
+    observeTeam: request => observeTeams.request(request),
     async handoverHarnesses(id) {
       assertHostOpen();
       const source = await continuitySourceAccess(id);
@@ -8444,6 +8451,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       const hermesHandoverClosed = hermesHandover.close();
       void hermesHandoverClosed.catch(() => undefined);
       observedControls.close();
+      observeTeams.close();
       const inboxClosed = observedInboxes.close();
       void inboxClosed.catch(() => undefined);
       const discoveryClosed = modelDiscovery.close();

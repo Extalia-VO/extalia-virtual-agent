@@ -32,3 +32,9 @@
 .observe-subagent-transcript .msg.user { margin-inline-start: 0; }
 .observe-subagent-transcript .worker-task, .observe-subagent-transcript .worker-detail { font-size: .7rem; }
 .observe-page .worker-preview-toggle[aria-pressed='true'] { background: var(--sunken); }
+
+.delegation-views { flex: none; min-width: 0; }
+.delegation-views > .observe-subagents { max-height: none; }
+.delegation-switch { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.delegation-switch button { flex: 1 1 auto; min-height: 30px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: .74rem; cursor: pointer; }
+.delegation-switch button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }

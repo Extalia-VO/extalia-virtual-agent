@@ -393,6 +393,16 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented (GPT and Gemini, 2026-12-28) · [Delegated project edits](prd-observe-supervisor.md#delegated-project-edits) in ObserveTeam and observeEdits. Live Codex and Antigravity edits and undo verified both ways in disposable projects. Claude endpoint timed out. Release subject to CI.
+
+- Implemented locally (GPT and Gemini, 2026-12-28) · [Observe project team](prd-observe-supervisor.md#observe-project-team) in ObserverPage and host observeTeam adapters. Full check passed. Local discovery verified Codex, Antigravity and Claude Code. All six directions passed with simulated CLIs. Live inference, transfer and managed file access remain unverified or deferred.
+
+- Implemented locally (Codex, 2026-12-28) · LearningCountdown now puts background work and recovery warnings behind a toolbar button. Pending actions stay inline when a composer is mounted. Chrome mock checks at 1440, 390 and 320 px covered Observe, the WebGL Office, dismissal and polling.
+
+- Implemented locally (2026-12-28) · [Delegation tree](prd-observe-supervisor.md#delegation-tree) in Observe and Chat. Tested mixed runtime activity and worker selection with simulated events at 1440 and 390 px. Autonomous routing remains separate.
+
+- Implemented locally (2026-12-28) · Rust learning recovery skips empty expired queue notices without replay. GatewayStore accepts known additive v2/v3 layouts and preserves settings. Verified restart and refusal cases using temporary journals and databases.
+
 - Host implementation (GPT and Gemini, 2026-12-28) · #188 under #183 · [Addressed messages](prd-observe-supervisor.md#addressed-mission-messages-188) passed 38 dispatch and ledger tests. Integrate trusted sender identity, live budget reservations and supervisor presentation before enabling provider delivery.
 
 - Implemented in Rust core (GPT and Gemini, 2026-12-28) · #186 under #182 · [Economy admission](../modules/knowledge-memory.md#smart-knowledge-verification) passed 15 focused tests, including competing connections and restart recovery. Host grants, live budgets, review controls and provider integration remain pending.

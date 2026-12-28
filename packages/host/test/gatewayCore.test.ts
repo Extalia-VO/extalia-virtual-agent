@@ -88,6 +88,72 @@ describe('Gateway M0 Core: store, identity, routing, redaction, and outbox (GW-A
     });
   });
 
+  const V2_COL = 'auto_connect_channels INTEGER NOT NULL DEFAULT 0 CHECK (auto_connect_channels IN (0, 1))';
+  const V3_COL = 'auto_connect_workspace_id TEXT';
+  async function seedConnectorDb(setup: (raw: DatabaseSync) => void): Promise<string> {
+    const dbPath = createTempDbPath();
+    const init = await GatewayStore.open(dbPath);
+    init.upsertConnector({ id: 'c1', provider: 'discord', providerAccountId: 'guild-1', secretRef: 'keychain://extalia/gateway/c1', status: 'connected', now: NOW });
+    init.close();
+    const raw = new DatabaseSync(dbPath);
+    try { setup(raw); } finally { raw.close(); }
+    return dbPath;
+  }
+
+  it.each([
+    { name: 'altered v2', version: 2, expected: { auto_connect_channels: 1 }, setup: (raw: DatabaseSync) => {
+      raw.exec(`ALTER TABLE gateway_connectors ADD COLUMN ${V2_COL}`);
+      raw.exec("UPDATE gateway_connectors SET auto_connect_channels = 1 WHERE id = 'c1'; PRAGMA user_version = 2");
+    } },
+    { name: 'altered v3', version: 3, expected: { auto_connect_channels: 1, auto_connect_workspace_id: 'ws-kept' }, setup: (raw: DatabaseSync) => {
+      raw.exec(`ALTER TABLE gateway_connectors ADD COLUMN ${V2_COL}; ALTER TABLE gateway_connectors ADD COLUMN ${V3_COL}`);
+      raw.exec("UPDATE gateway_connectors SET auto_connect_channels = 1, auto_connect_workspace_id = 'ws-kept' WHERE id = 'c1'; PRAGMA user_version = 3");
+    } },
+    { name: 'fresh inline v3', version: 3, expected: { auto_connect_channels: 1, auto_connect_workspace_id: 'ws-kept' }, setup: (raw: DatabaseSync) => {
+      const tableSql = String((raw.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='gateway_connectors'").get() as { sql: string }).sql);
+      const indexSql = String((raw.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name='gateway_connectors_active_account'").get() as { sql: string }).sql);
+      raw.exec('DELETE FROM gateway_connectors; DROP TABLE gateway_connectors');
+      raw.exec(tableSql.replace('capabilities_json TEXT,', `capabilities_json TEXT, ${V2_COL}, ${V3_COL},`));
+      raw.exec(indexSql);
+      raw.prepare("INSERT INTO gateway_connectors (id,provider,provider_account_id,secret_ref,status,policy_version,capability_revision,auto_connect_channels,auto_connect_workspace_id,created_at,updated_at) VALUES ('c1','discord','guild-1','keychain://extalia/gateway/c1','connected',1,1,1,'ws-kept',?,?)").run(NOW, NOW);
+      raw.exec('PRAGMA user_version = 3');
+    } },
+  ])('opens $name without changing user_version or additive columns across upsert/reopen', async ({ version, expected, setup }) => {
+    const dbPath = await seedConnectorDb(setup);
+    const store = await GatewayStore.open(dbPath);
+    expect(store.getSchemaVersion()).toBe(version);
+    store.upsertConnector({ id: 'c1', provider: 'discord', providerAccountId: 'guild-1', secretRef: 'keychain://extalia/gateway/c1', status: 'degraded', policyVersion: 2, now: LATER });
+    store.close();
+    const reopened = await GatewayStore.open(dbPath);
+    expect(reopened.getSchemaVersion()).toBe(version);
+    expect(reopened.getConnector('c1')).toMatchObject({ id: 'c1', status: 'degraded', policyVersion: 2, updatedAt: LATER });
+    reopened.close();
+    const raw = new DatabaseSync(dbPath);
+    try {
+      const cols = Object.keys(expected).join(', ');
+      expect((raw.prepare('PRAGMA user_version').all()[0] as { user_version?: number }).user_version).toBe(version);
+      expect(raw.prepare(`SELECT status, policy_version, ${cols} FROM gateway_connectors WHERE id = 'c1'`).get()).toEqual({ status: 'degraded', policy_version: 2, ...expected });
+    } finally { raw.close(); }
+  });
+
+  it.each([
+    { name: 'unsupported v4', version: 4, expected: { id: 'c1', status: 'connected' }, setup: (raw: DatabaseSync) => {
+      raw.exec(`ALTER TABLE gateway_connectors ADD COLUMN ${V2_COL}; ALTER TABLE gateway_connectors ADD COLUMN ${V3_COL}; PRAGMA user_version = 4`);
+    } },
+    { name: 'malformed v3 missing workspace column', version: 3, expected: { id: 'c1', status: 'connected', auto_connect_channels: 1 }, setup: (raw: DatabaseSync) => {
+      raw.exec(`ALTER TABLE gateway_connectors ADD COLUMN ${V2_COL}`);
+      raw.exec("UPDATE gateway_connectors SET auto_connect_channels = 1 WHERE id = 'c1'; PRAGMA user_version = 3");
+    } },
+  ])('refuses $name while preserving existing rows', async ({ version, expected, setup }) => {
+    const dbPath = await seedConnectorDb(setup);
+    await expect(GatewayStore.open(dbPath)).rejects.toMatchObject({ code: 'SCHEMA_DOWNGRADE_REFUSED' });
+    const raw = new DatabaseSync(dbPath);
+    try {
+      expect((raw.prepare('PRAGMA user_version').all()[0] as { user_version?: number }).user_version).toBe(version);
+      expect(raw.prepare(`SELECT ${Object.keys(expected).join(', ')} FROM gateway_connectors WHERE id = 'c1'`).get()).toEqual(expected);
+    } finally { raw.close(); }
+  });
+
   it('GW-AT-001 & GW-AT-002: denies unsigned inbound before Host action and deduplicates duplicate webhooks', async () => {
     const store = await GatewayStore.open(createTempDbPath());
     try {

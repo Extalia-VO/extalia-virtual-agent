@@ -54,17 +54,20 @@ impl Job {
         out["modelRequests"] = self.models.into();
         out["reads"] = self.reads.into();
         out["skillReviewRequired"] = self.refinement().into();
-        let (state, reason) = if expires <= super::super::journal::now_ms() {
-            (
-                "expired",
-                Some("The retained learning checkpoint has expired."),
-            )
-        } else if self.entered {
+        // Age cannot turn settled work into a recovery request or erase uncertainty.
+        let (state, reason) = if self.entered {
             (
                 "uncertain",
                 Some(
                     "An effect was admitted without a durable result. Recovery cannot repeat it or infer that it settled.",
                 ),
+            )
+        } else if !matches!(self.status.as_str(), "queued" | "ready" | "running") {
+            ("terminal", self.reason.as_deref())
+        } else if expires <= super::super::journal::now_ms() {
+            (
+                "expired",
+                Some("The retained learning checkpoint has expired."),
             )
         } else if self.status == "queued" {
             ("queued", None)
@@ -75,10 +78,8 @@ impl Job {
                     "Retained findings need fresh destination authorization, source reads and independent artifact receipt checks.",
                 ),
             )
-        } else if self.status == "running" {
-            ("resumable", None)
         } else {
-            ("terminal", self.reason.as_deref())
+            ("resumable", None)
         };
         out["state"] = state.into();
         if self.status == "queued" {

@@ -38,6 +38,20 @@ describe('retained learning checkpoints', () => {
       expect(html).not.toContain(t.runNow);
     }
   });
+  it.each(['en', 'id'] as const)('keeps standalone recovery warnings inside a closed toolbar popover (%s)', language => {
+    const value = snapshot(); value.jobs = [];
+    expect(render(value, language, { compact: true })).toBe('');
+    for (const flag of ['recoveryIncomplete', 'recoveryUnavailable'] as const) {
+      const text = MESSAGES[language].learningCountdown;
+      const html = render({ ...value, [flag]: true }, language, { compact: true });
+      expect(html).toContain(text.reviewNotice);
+      expect(html).toContain(text.closeNoticePanel);
+      expect(html).toContain('popover="auto"');
+      expect(html).toContain(text[flag]);
+      expect(html.indexOf(text[flag])).toBeGreaterThan(html.indexOf('popover="auto"'));
+      expect(html).not.toContain('data-state=');
+    }
+  });
   it('shows an unavailable recovery catalog even with no scheduled jobs', () => {
     const value = snapshot(); value.jobs = []; value.recoveryUnavailable = true;
     expect(render(value)).toContain(MESSAGES.en.learningCountdown.recoveryUnavailable);

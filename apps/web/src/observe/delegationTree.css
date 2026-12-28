@@ -1,0 +1,12 @@
+.delegation-tree { max-height: 33dvh; overflow: auto; padding: 2px 3px 8px; font-size: .78rem; scrollbar-width: thin; }
+.delegation-root, .delegation-tree button, .delegation-call { display: flex; align-items: center; gap: 6px; padding: 8px; border-radius: 9px; border: 1px solid var(--line); color: var(--text); background: var(--surface-solid); overflow-wrap: anywhere; }
+.delegation-root { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.delegation-root small, .delegation-tree .tool-status { margin-inline-start: auto; flex-shrink: 0; }
+.delegation-tree ul { margin: 0; padding: 0 0 0 12px; list-style: none; }
+.delegation-tree li { position: relative; margin-top: 6px; padding-inline-start: 10px; }
+.delegation-tree li::before { content: ''; position: absolute; left: -2px; top: -6px; width: 10px; height: 22px; border-bottom: 1.5px solid var(--muted); border-left: 1.5px solid var(--muted); border-bottom-left-radius: 7px; }
+.delegation-tree button { width: 100%; text-align: start; font: inherit; cursor: pointer; }
+.delegation-tree button:hover, .delegation-tree button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.delegation-worker { display: grid; min-width: 0; gap: 2px; }
+.delegation-tree small, .delegation-call { color: var(--muted); font-size: .7rem; }
+.delegation-tree .delegation-call { border-style: dashed; margin-left: 12px; }

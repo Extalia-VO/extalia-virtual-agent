@@ -1,3 +1,4 @@
+import type { ObserveTeamRequest, ObserveTeamSnapshot } from './observeTeam.js';
 import type { SessionBrowserProjectIdentity, SessionBrowserGroupsInput, SessionBrowserGroupsPage, SessionBrowserSessionsInput, SessionBrowserSessionsPage } from './sessionBrowser.js';
 import { OPERATING_PROFILE_HOST_METHODS, normalizeSessionOperatingProfileInput, type OperatingProfileInput, type WorkspaceOperatingProfileSelection, type SessionOperatingProfileInput, type OperatingProfile, type SessionOperatingProfile } from './operatingProfiles.js';
 import type { HandoverHarnessInventory, HandoverDestinationCreateInput, HandoverDestinationCreateReceipt } from './handoverHarness.js';
@@ -1062,6 +1063,7 @@ export interface AgentHostApi extends ObservedMemoryApi {
   continueSession(source: ContinueSource, workspaceId: string): Promise<SessionSummary>;
   /** Immutable source coverage and repeated cross-runtime handover lineage. Never attests to hidden harness context. */
   sessionContinuity?(sessionId: string): Promise<ContinuityView>;
+  observeTeam?(request: ObserveTeamRequest): Promise<ObserveTeamSnapshot>;
   handoverHarnesses?(sessionId: string): Promise<HandoverHarnessInventory>;
   createHandoverDestination?(sessionId: string, input: HandoverDestinationCreateInput): Promise<HandoverDestinationCreateReceipt>;
   previewHandover?(sessionId: string, input: HandoverPreviewInput): Promise<HandoverPreview>;
@@ -1350,7 +1352,7 @@ export const AGENT_HOST_METHODS = [
   ...GATEWAY_HOST_METHODS,
   ...PORTABLE_SNAPSHOT_HOST_METHODS,
   ...MISSION_AUTHORITY_HOST_METHODS,
-  'completeSetup', 'createSession', 'setSessionOptions', 'modelChoices', 'teamModelChoices', 'getSessionTeam', 'saveSessionTeam', 'saveWorkspaceTeam', 'planTeam', 'continueSession', 'renameSession', 'previewSessionMove', 'moveSession', 'setSessionProjectRoot', 'sessionContinuity', 'handoverHarnesses', 'createHandoverDestination', 'previewHandover', 'applyHandover', 'readContinuity', 'reconcileHandover', 'deleteSession', 'sessionEvents', 'sendPrompt', 'uploadAttachment', 'removeAttachment', 'attachmentPreview', 'resolveApproval', 'revokeApproval', 'commandSandboxStatus', ...EXECUTION_SAFETY_HOST_METHODS, 'cancel',
+  'completeSetup', 'createSession', 'setSessionOptions', 'modelChoices', 'teamModelChoices', 'getSessionTeam', 'saveSessionTeam', 'saveWorkspaceTeam', 'planTeam', 'continueSession', 'renameSession', 'previewSessionMove', 'moveSession', 'setSessionProjectRoot', 'sessionContinuity', 'observeTeam', 'handoverHarnesses', 'createHandoverDestination', 'previewHandover', 'applyHandover', 'readContinuity', 'reconcileHandover', 'deleteSession', 'sessionEvents', 'sendPrompt', 'uploadAttachment', 'removeAttachment', 'attachmentPreview', 'resolveApproval', 'revokeApproval', 'commandSandboxStatus', ...EXECUTION_SAFETY_HOST_METHODS, 'cancel',
   'setWorkflow', 'observeImports', 'observationSession', 'markObservedRead', 'setObservation', 'setAutoWatch',
   'observedWorkspaceLink', 'setObservedWorkspaceLink',
   'observedUserInputStatus', 'answerObservedUserInput',

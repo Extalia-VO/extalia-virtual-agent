@@ -422,11 +422,22 @@ impl Learning {
                 .journal
                 .as_ref()
                 .ok_or(refuse("learning_checkpoint_invalid"))?;
-            records.push(job.recovery_record(
+            let record = job.recovery_record(
                 cursor.updated,
                 cursor.expires,
                 self.jobs.contains_key(&job.id),
-            ));
+            );
+            // An expired queue receipt still fences duplicate captures. Leave it
+            // on disk for normal retention pruning, outside the recovery page.
+            if record["state"] == "expired"
+                && record.get("queue").is_some()
+                && record["modelRequests"] == 0
+                && record["reads"] == 0
+                && record["skillReviewRequired"] == false
+            {
+                continue;
+            }
+            records.push(record);
         }
         let priority = |record: &Value| match s(record, "state") {
             "queued" => 0,
