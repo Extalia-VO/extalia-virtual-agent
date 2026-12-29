@@ -2,6 +2,7 @@ import type * as ReactTypes from 'react';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmbientLight, DirectionalLight, HemisphereLight, Scene, type Color, type Fog, type Object3D } from 'three';
+import { getGraphicsPreference, setGraphicsPreference } from '../src/office/scene/environment/renderBudget';
 import { SceneLighting } from '../src/office/scene/environment/SceneLighting';
 import { computeSceneEnvironment, type SceneEnvironmentInput, type SceneEnvironmentState } from '../src/office/scene/environment/sceneEnvironment';
 
@@ -25,6 +26,8 @@ vi.mock('react', async original => {
     }
   };
   return { ...actual,
+    // This harness drives renders explicitly. Read the same external-store snapshot as React.
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     useRef: (value: unknown) => { const slot = hooks.slots[hooks.index++] ??= { value: { current: value } }; return slot.value; },
     useMemo: (make: () => unknown, deps: readonly unknown[]) => {
       const slot = hooks.slots[hooks.index++] ??= {};
@@ -65,6 +68,7 @@ function harness(initial: SceneEnvironmentInput) {
       const light = lights[element.type as keyof typeof lights];
       if (light) {
         (element.props.ref as { current: Object3D | null }).current = light;
+        if (light === key) key.castShadow = element.props.castShadow === true;
         if (element.props.target) key.target = element.props.target as Object3D;
       } else if (element.type === 'primitive') scene.add(element.props.object as Object3D);
     });
@@ -95,6 +99,24 @@ beforeEach(() => { hooks.slots.length = 0; hooks.index = 0; hooks.layout.length 
 afterEach(() => { hooks.slots.forEach(slot => slot.cleanup?.()); });
 
 describe('Light Off preserves daylight in the actual scene lights', () => {
+  it('changes directional shadows with graphics quality without dimming daylight', () => {
+    const previous = getGraphicsPreference();
+    try {
+      setGraphicsPreference('normal');
+      const h = harness({ sky: 'day', epochMs: noon, location, lightOverride: 'auto' });
+      const natural = h.snapshot();
+      expect(h.key.castShadow).toBe(true);
+      expect(h.key.shadow.mapSize.x).toBe(1024);
+      setGraphicsPreference('light'); h.render();
+      expect(h.key.castShadow).toBe(false);
+      expectSameNaturalLight(h.snapshot(), natural);
+      setGraphicsPreference('normal'); h.render();
+      expect(h.key.castShadow).toBe(true);
+      expect(h.key.shadow.mapSize.x).toBe(1024);
+      expectSameNaturalLight(h.snapshot(), natural);
+    } finally { setGraphicsPreference(previous); }
+  });
+
   it('keeps the Light theme sky, fog, sun, ambient and hemisphere identical to Auto', () => {
     const h = harness({ sky: 'day', epochMs: noon, location, lightOverride: 'auto' });
     const automatic = h.snapshot(), automaticEnvironment = hooks.environment!;
