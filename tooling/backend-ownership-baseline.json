@@ -3824,7 +3824,7 @@
     {
       "path": "apps/web/src/chat/ChatTeamControls.tsx",
       "category": "ui",
-      "runtimeSignature": "7bfe523c3d48fd165878b6fbd7899d1742f6fc5b0a30b89ec565d38ac0b5a71a"
+      "runtimeSignature": "161e37f0c4b1364cade96552df95789181372a96f5d4b4502518db15604fdd44"
     },
     {
       "path": "apps/web/src/chat/codeHighlight.ts",
@@ -6529,7 +6529,7 @@
     {
       "path": "apps/web/src/operatingProfiles/OperatingProfilesSection.tsx",
       "category": "ui",
-      "runtimeSignature": "841174c2e8d9b2c254ad2d7463e90b10444a0603c4c55c705874302d18578b5a"
+      "runtimeSignature": "e481bd910c6aa931f7230f2fe6dc431f2bbc94f4f3da4ffbfaf9ec45af0b5103"
     },
     {
       "path": "apps/web/src/operatingProfiles/profileDraft.ts",
@@ -6540,6 +6540,16 @@
       "path": "apps/web/src/operatingProfiles/SessionPersonaEditor.tsx",
       "category": "ui",
       "runtimeSignature": "68eef922bb8c0611e67c594a0f09557c35ff9ffee777a5c605f70a5c55d7ef75"
+    },
+    {
+      "path": "apps/web/src/operatingProfiles/teamLibrary.ts",
+      "category": "ui",
+      "runtimeSignature": "e7a8081fd295501a7f17efb3dedb0b92bab615562715544ef39d6e6f2497100a"
+    },
+    {
+      "path": "apps/web/src/operatingProfiles/TeamRoster.tsx",
+      "category": "ui",
+      "runtimeSignature": "963b261169d1c622fb59ad0126dafb94907660d204cd01121da9e02185697017"
     },
     {
       "path": "apps/web/src/operatingProfiles/useProfileCatalog.ts",

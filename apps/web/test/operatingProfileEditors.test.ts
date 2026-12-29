@@ -104,6 +104,28 @@ describe('operating profile editors', () => {
     page.close();
   });
 
+  it('requires a new worker model when switching providers and keeps separately approved routes', async () => {
+    const worker = { id: 'lead-worker', name: 'Analyst', role: 'Review', models: ['model-a'] };
+    const external = { id: 'external-worker', name: 'Writer', role: 'Draft', connectionId: 'c_external', models: ['model-b'] };
+    const props = fixture([{ ...baseProfile, defaults: { connectionId: 'c_example', team: {
+      enabled: true, allowedModels: ['model-a'], members: [worker, external],
+      connections: [{ connectionId: 'c_external', allowedModels: ['model-b'] }],
+    } } }]);
+    const connections = [...state.connections, { ...state.connections[0]!, id: 'c_new', model: 'model-c' },
+      { ...state.connections[0]!, id: 'c_external', model: 'model-b' }];
+    const page = mount(OperatingProfilesSection, { ...props, state: { ...state, connections } });
+    page.draw(); await flush(); click(button(page.draw(), props.t.common.edit));
+    change(input(page.draw(), '-connection'), 'c_new');
+    submit(page.draw());
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    click(button(page.draw(), props.t.operatingProfiles.useLead('model-c')));
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.defaults.team?.members[0]?.models).toEqual(['model-c']);
+    expect(saved.defaults.team?.members[1]).toMatchObject(external);
+    page.close();
+  });
+
   it('duplicates a profile without overwriting the existing revision', async () => {
     const props = fixture([baseProfile]), page = mount(OperatingProfilesSection, props);
     page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.duplicate));

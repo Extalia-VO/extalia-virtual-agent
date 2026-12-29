@@ -57,14 +57,6 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
     const current = operation.current, revision = ++current.refresh;
     void agents.getState().then(next => { if (current.active && current.refresh === revision) onState(next); }, failure => { if (current.active && current.refresh === revision) setError(errorMessage(failure)); });
   };
-  const save = () => run(async () => {
-    if (!draft || invalid) return;
-    const saved = await agents.saveOperatingProfile!(profileInput(draft));
-    if (!operation.current.active) return;
-    setProfiles(current => [...(current ?? []).filter(profile => profile.id !== saved.id), saved]); setDraft(undefined); setStatus(text.saved);
-    onCatalogChanged?.();
-    refreshHostState();
-  });
   const remove = () => run(async () => {
     if (!confirm) return;
     await agents.deleteOperatingProfile!(confirm.id, confirm.revision);
@@ -83,7 +75,7 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
   const catalogConnectionId = draft ? draft.connectionId || catalogWorkspace?.providerProfileId
     || (state.connections.length === 1 ? state.connections[0]?.id : undefined) : undefined;
   const previewConnection = state.connections.find(item => item.id === catalogConnectionId);
-  const catalogKey = JSON.stringify([catalogConnectionId, previewConnection?.updatedAt]);
+  const catalogKey = JSON.stringify([draft?.createRequestId ?? draft?.id, catalogConnectionId, previewConnection?.updatedAt]);
   const [catalog, setCatalog] = useState<{ key: string; models?: string[]; efforts?: readonly string[] }>();
   useEffect(() => {
     if (!catalogConnectionId || !agents.teamModelChoices) return;
@@ -102,6 +94,15 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
   const invalidEffort = Boolean(draft?.connectionId && draft.effort && currentCatalog?.efforts && !currentCatalog.efforts.includes(draft.effort));
   const problem = draft?.team && teamProblem(draft.team);
   const invalid = Boolean((draft?.connectionId && !connection) || problem || invalidEffort);
+  const save = () => {
+    if (!draft || invalid || !draft.name.trim()) return;
+    return run(async () => {
+      const saved = await agents.saveOperatingProfile!(profileInput(draft));
+      if (!operation.current.active) return;
+      setProfiles(current => [...(current ?? []).filter(profile => profile.id !== saved.id), saved]);
+      setDraft(undefined); setStatus(text.saved); onCatalogChanged?.(); refreshHostState();
+    });
+  };
   const loadingProfiles = loadedRefresh !== refresh;
   const canCreate = !!profiles && profiles.length < OPERATING_PROFILE_LIMITS.profiles && !loadingProfiles && !busy;
   return <section className="card settings-section operating-profiles" aria-labelledby={`${id}-title`}>
@@ -125,7 +126,14 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
           <div className="field"><Select id={`${id}-connection`} label={text.connection} value={draft.connectionId} disabled={busy}
             options={[{ value: '', label: text.inheritConnection }, ...state.connections.map(item => ({ value: item.id, label: item.name })),
               ...(draft.connectionId && !connection ? [{ value: draft.connectionId, label: t.settings.missingConnection, disabled: true }] : [])]}
-            onChange={connectionId => patch({ connectionId, model: '', effort: '' })} /></div>
+            onChange={connectionId => {
+              const team = draft.team;
+              // Keep separately authorized routes. Models on a different lead connection require a new choice.
+              const routeChanged = (connectionId || catalogWorkspace?.providerProfileId || (state.connections.length === 1 ? state.connections[0]?.id : undefined)) !== catalogConnectionId;
+              patch({ connectionId, model: '', effort: '', team: !team || !routeChanged ? team : {
+                ...team, allowedModels: [], members: team.members.map(member => member.connectionId ? member : { ...member, models: [] }),
+              } });
+            }} /></div>
           <div className="field"><ComboBox id={`${id}-model`} label={text.model} value={draft.model} maxLength={200} disabled={busy} placeholder={connection?.model ?? ''}
             options={[{ value: '', label: text.inheritEffort }, ...[...new Set([connection?.model, ...catalogModels, ...(draft.team?.allowedModels ?? [])].filter((model): model is string => Boolean(model)))].map(model => ({ value: model, label: model }))]}
             customLabel={t.connection.modelCustom} emptyLabel={t.connection.modelEmpty} describedBy={`${id}-model-help`} onChange={model => patch({ model })} />
