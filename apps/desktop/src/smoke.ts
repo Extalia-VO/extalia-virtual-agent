@@ -67,9 +67,18 @@ async function officeRenderSnapshot(window: BrowserWindow): Promise<Record<strin
 /** Exercise the real settings controls in the disposable profile. Never submit a provider form. */
 async function gatewayControls(window: BrowserWindow) {
   const run = (script: string) => window.webContents.executeJavaScript(script);
-  await run(`document.querySelector('.settings-tabs [id$="-gateway-tab"]')?.click()`);
-  const ready = await waitFor(window, "Boolean(document.querySelector('.discord-settings input[type=password]'))");
-  if (!ready) return { discord: false };
+  // SettingsPage is lazy. The navigation action may settle before its chunk mounts.
+  const tab = `document.querySelector('.settings-tabs [id$="-gateway-tab"]')`;
+  const available = await waitFor(window, `Boolean(${tab})`, 30_000);
+  if (!available) return { gatewayTab: false };
+  await run(`${tab}.click()`);
+  const ready = await waitFor(window, "Boolean(document.querySelector('.discord-settings input[type=password]'))", 30_000);
+  if (!ready) return {
+    gatewayTab: available,
+    selectedTab: await run(`${tab}?.getAttribute('aria-selected') === 'true'`),
+    providerPanel: await run("Boolean(document.querySelector('.discord-settings'))"),
+    discord: false,
+  };
   await run(`document.querySelector('.gateway-providers [data-service=telegram]')?.click()`);
   const telegram = await waitFor(window, "Boolean(document.querySelector('.telegram-settings input[type=password]'))");
   await run(`document.querySelector('.gateway-providers [data-service=whatsapp]')?.click()`);

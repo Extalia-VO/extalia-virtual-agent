@@ -359,9 +359,9 @@
     {
       "path": "apps/desktop/src/smoke.ts",
       "category": "legacy-backend",
-      "sha256": "cf86a3c44547876c17d61efa0206e4f9b103944517715ff3b042c6aa6084f576",
-      "loc": 285,
-      "bytes": 18915,
+      "sha256": "407950b85e25db90f4b937ae9c06b90234b7dff141ec82a751c16e63c7a66549",
+      "loc": 294,
+      "bytes": 19349,
       "effectKinds": [
         "node-builtin",
         "privileged-shell",
