@@ -3,10 +3,12 @@ import type { ComposerSend } from './Composer';
 import type { ChatSelection } from './selection';
 
 /** Resolve async creation/state first; commit UI ownership only while the send still owns its context. */
-export async function createComposerSession({ agents, workspaceId, connectionId, choice, team, clientRequestId, bindSession, onState, onSelect, interrupted }: {
+export async function createComposerSession({ agents, workspaceId, connectionId, operatingProfileId, projectLocation, choice, team, clientRequestId, bindSession, onState, onSelect, interrupted }: {
   agents: Pick<AgentHostApi, 'createSession' | 'getState'>;
   workspaceId: string | null;
   connectionId?: string | undefined;
+  operatingProfileId?: string;
+  projectLocation?: string;
   choice: ComposerSend['choice'];
   /** An explicit reviewed snapshot; undefined preserves the host's default inheritance. */
   team?: AgentTeam | null;
@@ -18,6 +20,8 @@ export async function createComposerSession({ agents, workspaceId, connectionId,
 }): Promise<string> {
   const options = {
     ...choice,
+    ...(operatingProfileId ? { operatingProfileId } : {}),
+    ...(projectLocation ? { projectLocation } : {}),
     ...(workspaceId === null && connectionId ? { connectionId } : {}),
     ...(clientRequestId ? { clientRequestId } : {}),
     ...(team === undefined ? {} : { team }),

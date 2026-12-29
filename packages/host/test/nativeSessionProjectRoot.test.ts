@@ -73,6 +73,55 @@ async function setup({ script = () => reply(), modes = ['read-only', 'read-only'
 }
 
 describe('saved Native session project roots', () => {
+  it('admits profile and registered project together, preserving session overrides without changing grants', async () => {
+    const ctx = await setup({ modes: ['isolated', 'isolated'] });
+    const root = ctx.alpha.additionalProjectLocations![0]!;
+    await writeFile(path.join(root, 'AGENTS.md'), 'Second root instructions');
+    const base = await ctx.host.saveOperatingProfile!({ name: 'General', defaults: { team: null } });
+    const preset = await ctx.host.saveOperatingProfile!({ name: 'Review', purpose: 'Review changes', defaults: {
+      connectionId: ctx.connectionId, model: 'alternate-model', lead: { task: 'Coordinate' },
+      team: { enabled: true, allowedModels: ['model'], members: [{ id: 'reviewer', name: 'Example Reviewer', role: 'Reviewer', models: ['model'], task: 'Review', soul: 'Precise' }] },
+    } });
+    await ctx.host.setWorkspaceOperatingProfile!(ctx.alpha.id, { profileId: base.id });
+    await ctx.host.setWorkspaceOperatingProfile!(ctx.alpha.id, { profileId: preset.id, projectLocation: root });
+    await ctx.host.setWorkspaceOperatingProfile!(ctx.beta.id, { profileId: preset.id });
+    await ctx.restart();
+    const primary = await ctx.host.createSession(ctx.alpha.id);
+    const nested = await ctx.host.createSession(ctx.alpha.id, { projectLocation: root });
+    const other = await ctx.host.createSession(ctx.beta.id);
+    const override = await ctx.host.createSession(ctx.alpha.id, { projectLocation: root, operatingProfileId: base.id });
+    expect(primary.operatingProfile?.id).toBe(base.id);
+    expect(nested).toMatchObject({ operatingProfile: { id: preset.id }, projectLocation: root, options: { model: 'alternate-model' }, team: { enabled: true, size: 1 } });
+    expect(other.operatingProfile?.id).toBe(preset.id);
+    expect(override.operatingProfile?.id).toBe(base.id);
+    expect(override.team).toBeUndefined();
+    expect((await ctx.host.getSessionTeam(nested.id))?.members[0]).toMatchObject({ task: 'Review', soul: 'Precise', models: ['model'] });
+    expect((await ctx.store.get(nested.id))?.workspaceBoundary).toBe(workspaceSessionBoundaryKey(ctx.alpha.id, [ctx.alpha, ctx.beta]));
+    await ctx.host.sendPrompt(nested.id, 'Summarize this project.'); await settled(ctx.runtime);
+    expect(JSON.stringify(ctx.bodies.at(-1)?.messages)).toContain('Second root instructions');
+    expect(ctx.bodies.at(-1)?.model).toBe('alternate-model');
+    await ctx.host.setWorkspaceOperatingProfile!(ctx.beta.id, { profileId: null });
+    await expect(ctx.host.deleteOperatingProfile!(preset.id, 1)).rejects.toThrow(/workspaces/);
+    await ctx.host.setWorkspaceOperatingProfile!(ctx.alpha.id, { profileId: null, projectLocation: root });
+    expect((await ctx.host.createSession(ctx.alpha.id, { projectLocation: root })).operatingProfile?.id).toBe(base.id);
+    await ctx.host.deleteOperatingProfile!(preset.id, 1);
+    expect((await ctx.host.getSessionOperatingProfile!(nested.id))?.id).toBe(preset.id);
+  });
+
+  it('rejects foreign roots and root changes hidden in a session update or retry', async () => {
+    const ctx = await setup();
+    const root = ctx.alpha.additionalProjectLocations![0]!;
+    const clientRequestId = '00000000-0000-4000-8000-000000000020';
+    const saved = await ctx.host.createSession(ctx.alpha.id, { projectLocation: root, clientRequestId });
+    await expect(ctx.host.createSession(ctx.alpha.id, { projectLocation: ctx.alpha.projectLocation, clientRequestId })).rejects.toThrow(/different session parameters/);
+    await expect(ctx.host.createSession(ctx.alpha.id, { projectLocation: ctx.beta.projectLocation })).rejects.toThrow(/registered/);
+    await expect(ctx.host.createSession(ctx.alpha.id, { operatingProfileId: 'op_missing' })).rejects.toThrow(/missing/);
+    await expect(ctx.host.createSession(null, { projectLocation: root })).rejects.toThrow(/workspace/);
+    await expect(ctx.host.setSessionOptions(saved.id, { projectLocation: root })).rejects.toThrow(/folder/);
+    await expect(ctx.host.setWorkspaceOperatingProfile!(ctx.alpha.id, { profileId: null, projectLocation: ctx.beta.projectLocation })).rejects.toThrow(/registered/);
+    expect((await ctx.host.getState()).sessions.map(item => item.id)).toEqual([saved.id]);
+  });
+
   it('retains conversation identity and history while relative tools and instructions use the selected registered root after restart', async () => {
     const calls: Call[] = [{ name: 'read_file', args: { path: 'marker.txt' } }, { name: 'write_file', args: { path: 'written.txt', content: 'Folder write' } }];
     const ctx = await setup({ modes: ['isolated', 'isolated'], script: body => currentToolResults(body) ? reply() : reply(calls) });

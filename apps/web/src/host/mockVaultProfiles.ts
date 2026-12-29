@@ -1,7 +1,8 @@
+import type { Workspace } from '@extalia/core';
 import { normalizeAutomaticLearningPolicy, normalizeKnowledgeVaultRoot, normalizeSaveVaultProfile, type AgentHostApi, type HostState, type VaultProfile, type VaultProfilesCatalog } from '@extalia/platform';
 
 /** In-memory counterpart of workspace vault grouping; never touches the filesystem. */
-export function createMockVaultProfiles(state: HostState, knowledge: Pick<Required<AgentHostApi>, 'knowledgeSettings'>, busy: () => boolean, latency: () => Promise<void>): Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile'> {
+export function createMockVaultProfiles(state: HostState, knowledge: Pick<Required<AgentHostApi>, 'knowledgeSettings'>, busy: () => boolean, latency: () => Promise<void>): Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile'> & { bindWorkspace(workspace: Workspace): void } {
   const saved = new Map<string, VaultProfile & { approvedRoot?: string; learningRoot?: string }>();
   let generation = 0;
   let previous = '';
@@ -25,6 +26,21 @@ export function createMockVaultProfiles(state: HostState, knowledge: Pick<Requir
       workspaces: state.workspaces.map(({ id, name, profileId }) => ({ id, name, profileId })) };
   };
   return {
+    bindWorkspace(workspace) {
+      const current = saved.get(workspace.profileId);
+      if (workspace.crossWorkspaceAccess !== 'isolated') {
+        if (current?.privateWorkspaceId) workspace.profileId = state.profile.id;
+        return;
+      }
+      if (current?.privateWorkspaceId === workspace.id) return;
+      const reserved = [...saved.values()].filter(item => item.privateWorkspaceId === workspace.id).at(-1);
+      if (reserved) { workspace.profileId = reserved.id; return; }
+      const id = `vp-${crypto.randomUUID()}`, root = `${state.dataDirectory}/vaults/${id}`;
+      saved.set(id, { id, name: `${workspace.name.slice(0, 105)} vault`, root, kind: 'managed', learningRoot: root,
+        privateWorkspaceId: workspace.id, workspaceIds: [workspace.id], minutesEnabled: true,
+        automaticLearning: { enabled: true, notes: true, skills: true } });
+      workspace.profileId = id;
+    },
     async listVaultProfiles() { await latency(); return structuredClone(await list()); },
     async saveVaultProfile(raw) {
       await latency();
@@ -42,9 +58,16 @@ export function createMockVaultProfiles(state: HostState, knowledge: Pick<Requir
       if (catalog.profiles.some(profile => profile.id !== id && (profile.root === chosen || profile.root.startsWith(`${chosen}/`) || chosen.startsWith(`${profile.root}/`)))) throw new Error('Vault folders cannot overlap.');
       if (catalog.profiles.some(profile => profile.id !== id && profile.name.toLowerCase() === input.name.toLowerCase())) throw new Error('Choose a distinct profile name.');
       const previous = saved.get(id);
+      const owner = state.workspaces.find(item => input.workspaceIds.includes(item.id) && item.crossWorkspaceAccess === 'isolated');
+      const privateWorkspaceId = previous?.privateWorkspaceId ?? owner?.id;
+      if (owner && (input.workspaceIds.length !== 1 || indexed || (input.id && previous?.privateWorkspaceId !== owner.id))
+        || (privateWorkspaceId && input.workspaceIds.length && privateWorkspaceId !== owner?.id)
+        || (previous?.privateWorkspaceId && state.workspaces.some(item => item.profileId === id && !input.workspaceIds.includes(item.id))))
+        throw new Error('An isolated workspace must be the only workspace assigned to its vault profile.');
       const automaticLearning = input.automaticLearning ?? normalizeAutomaticLearningPolicy(previous?.automaticLearning);
       const learningRoot = input.automaticLearning === undefined ? previous?.learningRoot : automaticLearning.enabled && automaticLearning.notes ? chosen : undefined;
       saved.set(id, { id, name: input.name, root: chosen, kind: indexed ? 'indexed' : input.vaultRoot ? 'custom' : 'managed', minutesEnabled: input.minutesEnabled, automaticLearning,
+        ...(privateWorkspaceId ? { privateWorkspaceId } : {}),
         ...(learningRoot !== undefined ? { learningRoot } : {}),
         ...(indexed && input.minutesEnabled ? { approvedRoot: chosen } : {}), workspaceIds: input.workspaceIds });
       for (const workspace of state.workspaces) {

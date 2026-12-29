@@ -49,7 +49,7 @@ export function createMockWorkspaceKnowledge(options: {
       }
       if (request.method === 'importMemoryNotes') {
         const input = normalizeKnowledgeMemoryImportRequest(request.args[0]);
-        if (!profile.workspaceIds.includes(input.workspaceId)) throw new Error('Choose a workspace assigned to this vault profile.');
+        if (profile.privateWorkspaceId || !profile.workspaceIds.includes(input.workspaceId)) throw new Error('Choose a workspace assigned to this vault profile.');
       }
       const identity = key(profile.id, profile.root);
       let index = indexes.get(identity);
@@ -57,6 +57,10 @@ export function createMockWorkspaceKnowledge(options: {
       const action = (index as Partial<AgentHostApi>)[request.method];
       if (typeof action !== 'function') throw new Error('Unsupported workspace Knowledge action.');
       const result = await (action as (...input: unknown[]) => Promise<unknown>)(...request.args);
+      if (profile.privateWorkspaceId && (request.method === 'knowledgeStatus' || request.method === 'syncKnowledge')) {
+        const status = request.method === 'knowledgeStatus' ? result as KnowledgeStatus : (result as { status: KnowledgeStatus }).status;
+        if (status.editing) status.editing = { ...status.editing, memoryImport: false };
+      }
       if (request.method === 'knowledgeStatus') return { ...(result as KnowledgeStatus), vaultRoot: currentLabel };
       if (request.method === 'syncKnowledge') {
         const sync = result as Awaited<ReturnType<Required<AgentHostApi>['syncKnowledge']>>;

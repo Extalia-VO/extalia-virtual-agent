@@ -213,16 +213,16 @@ daemon are installed together. Install `extalia-vo`, rather than an individual
 `@extalia/daemon-*` package. Contributors use pnpm inside this repository;
 keep the global npm application install outside its dependency tree.
 
-On first launch:
+### First conversation
 
-1. Choose **Extalia Native**, configure your model service or local router,
-   and **test the connection before selecting a model**. Hermes Agent is an
-   optional installed runtime.
-2. Choose a project folder, or skip and add a workspace from Chat or Settings
-   later. Desktop uses the operating system's folder dialog; Web browses folders
-   on the Bridge computer.
-3. Start a conversation or configure a team. Worker findings return to the lead;
-   the Office presents the same session activity as the conventional views.
+1. Choose **Extalia Native** and configure a provider or local router such as
+   9Router. Test the connection, select the main model and finish setup.
+2. Send a prompt in **Chat**. The conversation has its own Office character
+   and needs no workspace or folder.
+3. For team work, save an **Agent profile** in Settings. Reuse it in Chat,
+   assign it to a workspace or a registered folder under **Projects**, or
+   [connect a Discord channel](docs/getting-started/discord.md).
+   Use a private workspace to keep Knowledge within its own projects.
 
 ```bash
 extalia version        # show the installed version

@@ -366,6 +366,27 @@ export function WorkspaceForm({ t, agents, picker, draft, onChange, connections,
         </div>
       )}
 
+      <div className="field">
+        {isHermes || observe ? (
+          <Segmented legend={t.knowledgeContext.title} value={draft.crossWorkspaceAccess === 'isolated' ? 'private' : 'open'}
+            options={[{ value: 'open', label: t.workspace.crossAccess.openVault }, { value: 'private', label: t.workspace.crossAccess.privateVault }]}
+            onChange={value => update({ crossWorkspaceAccess: value === 'private' ? 'isolated' : 'read-only' })} />
+        ) : (
+          <Select id={`${id}-cross-access`} label={t.workspace.crossAccess.heading} value={draft.crossWorkspaceAccess}
+            options={WORKSPACE_CROSS_ACCESS.map(value => ({ value, label: t.workspace.crossAccess.modes[value], description: t.workspace.crossAccess.descriptions[value] }))}
+            onChange={crossWorkspaceAccess => update({ crossWorkspaceAccess })} />
+        )}
+        <p className="note small" aria-live="polite"><Icon name={draft.crossWorkspaceAccess === 'isolated' ? 'shield' : 'users'} />
+          {draft.crossWorkspaceAccess === 'isolated' ? t.workspace.crossAccess.privateHint : t.workspace.crossAccess.openHint}
+        </p>
+        {draft.id && <p className="muted small">{t.workspace.crossAccess.switchHint}</p>}
+        {isHermes || observe ? <p className="muted small">{t.workspace.crossAccess.outsideHint}</p> : <>
+          <p className="muted small">{t.workspace.crossAccess.lead}</p>
+          <p className="muted small">{t.workspace.crossAccess.descriptions[draft.crossWorkspaceAccess]}</p>
+          <p className="muted small">{t.workspace.crossAccess.detail}</p>
+        </>}
+      </div>
+
       {!observe && <div className="form-stack tight">
         <h3 className="form-heading">{t.workspace.permissions}</h3>
         {isHermes ? (
@@ -386,14 +407,6 @@ export function WorkspaceForm({ t, agents, picker, draft, onChange, connections,
             <div className="form-grid">
               {permission('fileWrite')}
               {permission('commands')}
-            </div>
-            <div className="field">
-              <Select id={`${id}-cross-access`} label={t.workspace.crossAccess.heading} value={draft.crossWorkspaceAccess}
-                options={WORKSPACE_CROSS_ACCESS.map(value => ({ value, label: t.workspace.crossAccess.modes[value], description: t.workspace.crossAccess.descriptions[value] }))}
-                onChange={crossWorkspaceAccess => update({ crossWorkspaceAccess })} />
-              <p className="muted small">{t.workspace.crossAccess.lead}</p>
-              <p className="note small" aria-live="polite">{t.workspace.crossAccess.descriptions[draft.crossWorkspaceAccess]}</p>
-              <p className="note small">{t.workspace.crossAccess.detail}</p>
             </div>
           </>
         )}

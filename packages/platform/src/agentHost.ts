@@ -77,6 +77,10 @@ import { VAULT_PROFILE_HOST_METHODS, type VaultProfilesCatalog, type SaveVaultPr
 import {
   GATEWAY_HOST_METHODS,
   type ChatSystemReportsView,
+  type DiscordChannel,
+  type DiscordConfigInput,
+  type DiscordMapping,
+  type DiscordOverview,
   type GatewayConfirmLinkInput,
   type GatewayConnectorSaveInput,
   type GatewayConnectorState,
@@ -124,7 +128,9 @@ export interface ConnectionView extends Connection {
 export interface SessionOptions {
   /** Saved Native connection id when creating an unassigned session (`workspaceId === null`). */
   connectionId?: string;
-  /** Saved operating profile id applied as defaults when creating an unassigned session. */
+  /** An exact registered Native workspace root, selected only at creation. */
+  projectLocation?: string;
+  /** Optional Native preset at creation. Takes precedence over project and workspace defaults. */
   operatingProfileId?: string;
   /** Client UUID for fail-closed idempotent `createSession` retries. */
   clientRequestId?: string;
@@ -232,6 +238,10 @@ export function normalizeSessionOptions(raw: unknown): SessionOptions {
     if (!trimmed || trimmed.length > 160 || /\p{Cc}/u.test(trimmed)) throw new Error('Invalid connection id.');
     options.connectionId = trimmed;
   }
+  if (value.projectLocation !== undefined) {
+    if (typeof value.projectLocation !== 'string' || !value.projectLocation.trim() || value.projectLocation.length > 4096 || /\p{Cc}/u.test(value.projectLocation)) throw new Error('Choose a registered project folder.');
+    options.projectLocation = value.projectLocation;
+  }
   if (value.operatingProfileId !== undefined && value.operatingProfileId !== null && value.operatingProfileId !== '') {
     if (typeof value.operatingProfileId !== 'string') throw new Error('Invalid operating profile id.');
     const trimmed = value.operatingProfileId.trim();
@@ -320,6 +330,8 @@ export interface SessionContextUsage {
 }
 
 export interface SessionSummary {
+  /** Host-verified Discord origin, independent of the editable session title. */
+  discordOrigin?: boolean;
   operatingProfile?: Pick<SessionOperatingProfile, 'id' | 'name' | 'revision'>;
   id: string;
   /** Owning workspace id, or `null` for an unassigned Extalia Native session. */
@@ -566,6 +578,8 @@ export interface ConnectionTestResult {
 
 export interface WorkspaceInput {
   id?: string;
+  /** Initial Native profile. Changes use setWorkspaceOperatingProfile. */
+  operatingProfileId?: string;
   /** Observe-only permits no connection. Omission preserves an existing mode; new workspaces are managed. */
   mode?: 'managed' | 'observe';
   name: string;
@@ -1310,6 +1324,12 @@ export interface AgentHostApi extends ObservedMemoryApi {
   scheduleRunDetail?(runId: string): Promise<ScheduleRunDetail>;
   previewScheduleNextRuns?(trigger: ScheduleTrigger, count?: number): Promise<NextRunPreview>;
   reviewUnknownScheduleRun?(runId: string, expectedRevision: number, decision: ScheduleReviewDecision): Promise<ScheduleRunDetail>;
+  /** Discord management and server inventory are restricted to host administrators. */
+  discordOverview?(): Promise<DiscordOverview>;
+  configureDiscord?(input: DiscordConfigInput): Promise<DiscordOverview>;
+  discordChannels?(guildId: string): Promise<DiscordChannel[]>;
+  mapDiscordChannel?(input: DiscordMapping): Promise<DiscordOverview>;
+  unmapDiscordChannel?(guildId: string, channelId: string): Promise<DiscordOverview>;
   gatewayOverview?(): Promise<GatewayOverview>;
   /** Evaluate Host Watchdog health, Adapter SDK 6-check conformance, and WhatsApp compliance posture. */
   gatewayDiagnostics?(): Promise<GatewayDiagnosticsView>;

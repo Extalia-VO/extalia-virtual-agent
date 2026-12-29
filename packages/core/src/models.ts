@@ -115,6 +115,8 @@ export interface Workspace {
   /** Reusable Native operating defaults, separate from vault/profile storage ownership. */
   operatingProfileId?: string;
   operatingProfileOverrides?: OperatingProfileOverrides;
+  /** Optional defaults for individual registered Native roots. No additional folder permissions. */
+  projectOperatingProfiles?: { projectLocation: string; profileId: string }[];
   permissions?: WorkspacePermissions;
   /** Native only. Either isolated side denies cross-access; writes require both sides read-write and normal approvals. Absent = read-only. */
   crossWorkspaceAccess?: WorkspaceCrossAccess;
@@ -186,6 +188,18 @@ export function decodeWorkspace(raw: unknown): DecodeResult<Workspace> {
       const all = [...(workspace.projectLocation ? [workspace.projectLocation] : []), ...locations].map(location => location.trim().replace(/[\\/]+$/, '') || location.trim());
       if (new Set(all).size !== all.length) throw new Error('additionalProjectLocations: duplicate folders.');
       workspace.additionalProjectLocations = locations;
+    }
+    if (value.projectOperatingProfiles !== undefined) {
+      const roots = new Set([workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])]);
+      if (!Array.isArray(value.projectOperatingProfiles) || value.projectOperatingProfiles.length > MAX_WORKSPACE_FOLDERS) {
+        throw new Error('Expected one agent profile per registered project folder.');
+      }
+      workspace.projectOperatingProfiles = value.projectOperatingProfiles.map(raw => {
+        const entry = object(raw, 'projectOperatingProfiles');
+        const projectLocation = text(entry.projectLocation, 'projectLocation', { singleLine: true, max: 4096 });
+        if (!roots.delete(projectLocation)) throw new Error('Project profile requires a unique registered folder.');
+        return { projectLocation, profileId: entityId(entry.profileId, 'profileId') };
+      });
     }
     if (value.missionConnectionIds !== undefined) {
       if (!Array.isArray(value.missionConnectionIds) || value.missionConnectionIds.length > 8) throw new Error('missionConnectionIds: expected up to 8 connection ids.');

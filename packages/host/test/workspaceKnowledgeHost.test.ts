@@ -85,6 +85,66 @@ describe.skipIf(!HAS_DAEMON || process.platform === 'win32')('workspace-scoped K
     expect(f.requests).toEqual([]);
   });
 
+  it('switches a multi-project workspace between private and open without sharing previous notes or consent', async () => {
+    const f = await fixture(), first = await f.add('Alpha', false), peer = await f.add('Peer', false);
+    const additional = path.join(f.root, 'additional'); await mkdir(additional);
+    const setAccess = async (access: 'isolated' | 'read-only' | 'read-write') => {
+      const state = await f.host.saveWorkspace({ id: first.id, name: first.name, projectLocation: first.projectLocation!,
+        connectionId: first.providerProfileId, permissions: first.permissions!, additionalProjectLocations: [additional],
+        crossWorkspaceAccess: access });
+      return state.workspaces.find(item => item.id === first.id)!;
+    };
+    const addNote = async (name: string) => {
+      await scoped(f.host, first.id, 'syncKnowledge', ['incremental']);
+      await scoped(f.host, first.id, 'writeKnowledgeNote', [{ path: name, content: '# Example notes\n', expectedSha256: null }]);
+      await scoped(f.host, first.id, 'syncKnowledge', ['incremental']);
+    };
+    await addNote('Open.md');
+    expect(await paths(f.host, peer.id)).toEqual(['Open.md']);
+    const isolated = await setAccess('isolated');
+    expect(isolated.profileId).not.toBe(peer.profileId);
+    expect(isolated.additionalProjectLocations).toEqual([additional]);
+    await addNote('Private.md');
+    expect(await paths(f.host, first.id)).toEqual(['Private.md']);
+    expect(await paths(f.host, peer.id)).toEqual(['Open.md']);
+    await expect(scoped(f.host, first.id, 'importMemoryNotes', [{ workspaceId: first.id, dryRun: true }])).rejects.toThrow('Unknown workspace');
+    expect(await scoped(f.host, first.id, 'knowledgeStatus')).toMatchObject({ editing: { memoryImport: false } });
+    const privateCatalog = await f.host.listVaultProfiles!();
+    const privateProfile = privateCatalog.profiles.find(item => item.id === isolated.profileId)!;
+    expect(privateProfile.privateWorkspaceId).toBe(first.id);
+    const settings = { id: privateProfile.id, name: privateProfile.name, vaultRoot: null, minutesEnabled: false,
+      automaticLearning: { enabled: false, notes: false, skills: false } };
+    await f.host.saveVaultProfile!({ ...settings, workspaceIds: [first.id], expectedRevision: privateCatalog.revision });
+    expect((await setAccess('read-write')).profileId).toBe(peer.profileId);
+    expect(await paths(f.host, first.id)).toEqual(['Open.md']);
+    const opened = await f.host.listVaultProfiles!();
+    await expect(f.host.saveVaultProfile!({ ...settings, workspaceIds: [peer.id], expectedRevision: opened.revision })).rejects.toThrow(/reserved/);
+    await expect(f.host.workspaceKnowledge!(first.id, 'knowledgeOverview', [], { profileId: isolated.profileId, root: privateProfile.root })).rejects.toThrow(/vault changed/);
+    expect((await setAccess('isolated')).profileId).toBe(isolated.profileId);
+    expect(await paths(f.host, first.id)).toEqual(['Private.md']);
+    expect((await f.host.listVaultProfiles!()).profiles.find(item => item.id === isolated.profileId)?.automaticLearning.enabled).toBe(false);
+    expect(f.requests).toEqual([]);
+  });
+
+  it('keeps custom open vaults separate from private projects, including additional roots and a sole-member open vault', async () => {
+    const f = await fixture(), first = await f.add('Alpha', false), peer = await f.add('Other', false);
+    const custom = path.join(f.root, 'obsidian'), nested = path.join(custom, 'extra');
+    await mkdir(nested, { recursive: true });
+    const before = await f.host.listVaultProfiles!();
+    const saved = await f.host.saveVaultProfile!({ name: 'Open vault', vaultRoot: custom, workspaceIds: [first.id],
+      minutesEnabled: false, expectedRevision: before.revision });
+    const open = saved.profiles.find(item => item.kind === 'custom')!;
+    const input = { id: first.id, name: first.name, projectLocation: first.projectLocation!, connectionId: first.providerProfileId,
+      permissions: first.permissions!, crossWorkspaceAccess: 'isolated' as const };
+    await expect(f.host.previewProjectProvision!({ mode: 'create', parentPath: custom, folderName: 'example',
+      connectionId: first.providerProfileId, crossWorkspaceAccess: 'isolated' })).rejects.toThrow(/overlap/);
+    await expect(f.host.saveWorkspace({ ...input, additionalProjectLocations: [nested] })).rejects.toThrow(/overlap/);
+    const state = await f.host.saveWorkspace(input);
+    expect(state.workspaces.find(item => item.id === first.id)?.profileId).not.toBe(open.id);
+    await expect(scoped(f.host, first.id, 'setKnowledgeVaultRoot', [peer.projectLocation])).rejects.toThrow(/overlap/);
+    await expect(f.host.setKnowledgeVaultRoot!(first.projectLocation!)).rejects.toThrow(/overlap/);
+  });
+
   it('routes real reads to each saved folder immediately, survives repeated switching and refuses symlink replacement without fallback', async () => {
     const f = await fixture(), workspace = await f.add('Alpha');
     await scoped(f.host, workspace.id, 'syncKnowledge', ['incremental']);

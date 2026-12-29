@@ -320,7 +320,7 @@ export interface TeamSpecPreview {
   spec: TeamSpec;
   /** Members' names as written (empty ones get a generated full name when applied). */
   names: string[];
-  /** The prompt asks for live Discord reporting, which is not supported yet. */
+  /** The prompt mentions Discord. Local prompts do not create channel mappings. */
   discord: boolean;
 }
 

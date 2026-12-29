@@ -3,6 +3,7 @@ import type { AgentHostApi, ApprovalDecisionInput, FileSystemCapability, HostSta
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
+import { DiscordMark } from '../ui/DiscordMark';
 import { Icon } from '../ui/Icon';
 import { Composer, type ComposerSend } from './Composer';
 import { ObservedPromptDestination } from '../observe/ObservedPromptDestination';
@@ -11,6 +12,8 @@ import { ObservedHermesControls } from '../observe/ObservedHermesControls';
 import { attachmentPreviewLoader, sendPromptWithAttachments, uploadAttachments } from './attachments';
 import { resolveChat, type ChatSelection } from './selection';
 import { NativeSessionTree } from './NativeSessionTree';
+import { registeredSessionFolders } from './nativeSessionTreeModel';
+import { useProfileCatalog } from '../operatingProfiles/useProfileCatalog';
 import { ProjectProvisionDialog } from './ProjectProvisionDialog';
 import { SessionMoveDialog } from './SessionMoveDialog';
 import { SessionWorkspaceReview } from './SessionWorkspaceReview';
@@ -121,10 +124,23 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
   const memoryDetails = useRef<HTMLDetailsElement>(null);
   const memoryDetailsId = useId();
   const [chosenConnectionId, setChosenConnectionId] = useState<string>();
+  const profiles = useProfileCatalog(agents, sourceScope);
+  const nativeDraft = !session && sessionRuntime(workspace) === 'extalia-native';
+  const folders = nativeDraft && workspace ? registeredSessionFolders(workspace) : [];
+  // A one-off selection belongs only to this new chat, never the next one or a different host.
+  const draftOwner = useMemo(() => ({ agents, sourceScope, sessionId, id: workspace?.id }), [agents, sourceScope, sessionId, workspace?.id]);
+  const [draft, setDraft] = useState<{ owner: typeof draftOwner; folder?: string; profileId?: string }>();
+  const selected = draft?.owner === draftOwner ? draft : undefined;
+  const folder = selected?.folder ?? folders[0];
+  const folderProfileId = nativeDraft && workspace?.projectOperatingProfiles?.find(row => row.projectLocation === folder)?.profileId;
+  const profileId = nativeDraft ? selected?.profileId || folderProfileId || undefined : undefined;
+  const profile = profiles?.find(item => item.id === profileId);
+  const inheritedName = profiles?.find(item => item.id === (folderProfileId || workspace?.operatingProfileId))?.name;
+  const draftKey = JSON.stringify([folder, profileId, profile?.revision]);
   const selectedConnectionId = session ? session.connectionId
-    : workspace ? undefined
-      : state.connections.find(item => item.id === chosenConnectionId)?.id ?? state.connections[0]?.id;
-  const teamControl = useChatTeam({ agents, state, workspace, session, connectionId: selectedConnectionId, onState });
+    : profile?.defaults.connectionId ?? (workspace ? profile ? workspace.providerProfileId : undefined
+      : state.connections.find(item => item.id === chosenConnectionId)?.id ?? state.connections[0]?.id);
+  const teamControl = useChatTeam({ agents, state, workspace, session, connectionId: selectedConnectionId, draftProfile: profile, profilePending: !!profileId && !profile, draftKey, onState });
   const workspaceReview = useWorkspaceReviewRecovery({ agents, session, onState });
   const hasConnections = state.connections.length > 0;
   const reportsScope = workspace && session ? `${sourceScope}:${workspace.id}:${session.id}` : '';
@@ -192,9 +208,12 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
       id = await createComposerSession({
         agents,
         workspaceId: workspace?.id ?? null,
-        ...(!workspace && selectedConnectionId ? { connectionId: selectedConnectionId } : {}),
+        ...(!workspace && !profile?.defaults.connectionId && selectedConnectionId ? { connectionId: selectedConnectionId } : {}),
+        ...(selected?.profileId ? { operatingProfileId: selected.profileId } : {}),
+        ...(folder && (folders.length > 1 || selected?.folder) ? { projectLocation: folder } : {}),
         choice,
-        ...(teamControl.supported ? { team: teamControl.team ?? null } : {}),
+        // Leave inheritance to the host unless a user reviewed a different roster.
+        ...(teamControl.supported && (!profileId || teamControl.editedDraft) ? { team: teamControl.team ?? null } : {}),
         ...(clientRequestId ? { clientRequestId } : {}),
         bindSession, onState, onSelect, interrupted: t.chat.turnInterrupted,
       });
@@ -238,8 +257,8 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
   ];
 
   const defaultComposer = () => (
-    <Composer t={t} agents={agents} session={session} workspaceId={workspace?.id ?? null} connectionId={!workspace && !session ? selectedConnectionId : undefined}
-      hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={modelChoicesKey(state, workspace, session, selectedConnectionId)}
+    <Composer t={t} agents={agents} session={session} workspaceId={workspace?.id ?? null} connectionId={!session ? selectedConnectionId : undefined} profileDefaults={profile?.defaults}
+      hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={JSON.stringify([modelChoicesKey(state, workspace, session, selectedConnectionId), draftKey])}
       running={running} waiting={waiting} readOnly={readOnly} stopping={activity.stopping} sendBlocked={workspaceReview.required}
       onOpenContext={memoryScope ? openMemoryContext : undefined} contextPanelId={memoryScope ? memoryDetailsId : undefined}
       onSend={send} onStop={() => { if (session) void guard(() => agents.cancel(session.id)); }} onSessionChanged={refreshState} />
@@ -257,7 +276,19 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
             onChange={id => onSelect({ workspaceId: id === UNASSIGNED_WORKSPACE_VALUE ? null : id, sessionId: null })}
           />
         </div>
-        {!workspace && !session && state.connections.length > 1 && (
+        {folders.length > 1 && <div className="field">
+          <Select label={t.operatingProfiles.projectFolder} value={folder ?? ''}
+            options={folders.map(path => ({ value: path, label: path.split(/[\\/]/).pop() || path, description: path }))}
+            onChange={path => setDraft({ owner: draftOwner, folder: path })} />
+        </div>}
+        {nativeDraft && profiles && profiles.length > 0 && <div className="field">
+          <Select label={t.operatingProfiles.assignment} value={selected?.profileId ?? ''}
+            options={[{ value: '', label: inheritedName ? `${t.operatingProfiles.sessionDefault} · ${inheritedName}`
+              : workspace ? t.operatingProfiles.sessionDefault : t.operatingProfiles.solo },
+              ...profiles.map(item => ({ value: item.id, label: item.name, description: item.purpose }))]}
+            onChange={id => setDraft({ ...selected, owner: draftOwner, profileId: id })} />
+        </div>}
+        {!workspace && !session && !profile?.defaults.connectionId && state.connections.length > 1 && (
           <div className="field">
             <Select
               label={t.chat.unassigned.connection}
@@ -289,11 +320,12 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
               <Icon name={listOpen ? 'close' : 'menu'} />{listOpen ? t.chat.hideSessions : t.chat.showSessions}
             </button>
             <button type="button" className="icon-button small chat-inspector-toggle" aria-label={t.observer.inspector} title={t.observer.inspector} aria-expanded={drawerOpen} aria-controls={inspectorId} onClick={() => openInspector()}><Icon name="users" /></button>
-            <h1 id="chat-title" className="chat-title">{session ? session.title || t.chat.untitled : t.chat.newSession}</h1>
+            <h1 id="chat-title" className="chat-title">{session?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{session ? session.title || t.chat.untitled : t.chat.newSession}</h1>
+            {(session?.operatingProfile?.name || profile?.name) && <span className="badge">{session?.operatingProfile?.name ?? profile?.name}</span>}
             {session?.continuedFrom && <span className="badge">{t.handoff.badge(sourceLabel(session.continuedFrom.sourceId))}</span>}
             {session?.transient && <span className="badge warn" title={t.handoff.notSavedHint}>{t.handoff.notSaved}</span>}
             {workspace ? (
-              <span className="chat-workspace" title={session?.projectLocation ?? workspace.projectLocation}><Icon name="folder" />{workspace.name}</span>
+              <span className="chat-workspace" title={session?.projectLocation ?? folder ?? workspace.projectLocation}><Icon name="folder" />{workspace.name}</span>
             ) : (
               <>
                 <span className="chat-workspace chat-workspace-unassigned" title={t.chat.unassigned.noFolderAccess}><Icon name="chat" />{t.chat.unassigned.badge}</span>

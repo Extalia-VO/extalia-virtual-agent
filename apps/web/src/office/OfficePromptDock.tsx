@@ -1,9 +1,10 @@
 import { createPortal } from 'react-dom';
 import type { CharacterAppearances, Effort } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type RefObject } from 'react';
 import type { Messages } from '../i18n';
 import { errorMessage } from '../host/remote';
+import { useProfileCatalog } from '../operatingProfiles/useProfileCatalog';
 import { ComboBox } from '../ui/ComboBox';
 import { Select } from '../ui/Select';
 import { Icon } from '../ui/Icon';
@@ -19,7 +20,7 @@ import { useWorkspaceReviewRecovery } from '../chat/workspaceReviewRecovery';
 
 /** Hosts before v0.0.27 lack per-session model/effort; everything here is feature-detected so they keep working. */
 interface OptionsHost {
-  modelChoices?: (workspaceId: string, sessionId?: string) => Promise<PromptModelChoices>;
+  modelChoices?: (workspaceId: string | null, sessionId?: string, connectionId?: string) => Promise<PromptModelChoices>;
   setSessionOptions?: (sessionId: string, options: PromptOptions) => Promise<unknown>;
 }
 const optionsHost = (agents: AgentHostApi) => agents as unknown as OptionsHost;
@@ -38,18 +39,18 @@ interface DockAttachment extends PendingAttachment {
 }
 
 /** What a workspace's runtime offers; `choices` is undefined while loading, on failure, or when the host cannot choose per session. */
-export function useModelChoices(agents: AgentHostApi, workspaceId: string | undefined, sessionId?: string, scopeKey?: string) {
+export function useModelChoices(agents: AgentHostApi, workspaceId: string | null | undefined, sessionId?: string, scopeKey?: string, connectionId?: string) {
   const host = optionsHost(agents);
   const supported = typeof host.modelChoices === 'function';
-  const key = JSON.stringify([workspaceId, sessionId, scopeKey]);
+  const key = JSON.stringify([workspaceId, sessionId, scopeKey, connectionId]);
   const [result, setResult] = useState<{ key: string; choices?: PromptModelChoices }>();
   useEffect(() => {
     const load = optionsHost(agents).modelChoices;
-    if (!workspaceId || typeof load !== 'function') return;
+    if (workspaceId === undefined || typeof load !== 'function') return;
     let live = true;
-    load.call(agents, workspaceId, sessionId).then(choices => { if (live) setResult({ key, choices }); }, () => { if (live) setResult({ key }); });
+    load.call(agents, workspaceId, sessionId, connectionId).then(choices => { if (live) setResult({ key, choices }); }, () => { if (live) setResult({ key }); });
     return () => { live = false; };
-  }, [agents, workspaceId, sessionId, key]);
+  }, [agents, workspaceId, sessionId, key, connectionId]);
   const current = result && result.key === key ? result : undefined;
   return { supported, choices: current?.choices };
 }
@@ -125,10 +126,9 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
   const [effort, setEffort] = useState<string>(DEFAULT_EFFORT);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  // v0.0.47: the team chip edits the workspace default (saved on the host at once) or the targeted session; new sessions
-  // copy the default host-side. Only a team reviewed from a prompt's own subagent block is kept here, for that exact text.
+  // A prompt spec is bound to its original text. A manually edited draft belongs to its destination.
   const [teamOpen, setTeamOpen] = useState<'team' | 'spec' | false>(false);
-  const [reviewed, setReviewed] = useState<{ text: string; team: AgentTeam }>();
+  const [reviewed, setReviewed] = useState<{ owner: object; text?: string; team: AgentTeam | null }>();
   // v0.0.30 ui: a team written into the prompt (checked after a short pause in typing).
   const [spec, setSpec] = useState<{ text: string; preview?: TeamSpecPreview }>({ text: '' });
   useEffect(() => {
@@ -161,17 +161,29 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
   const reviewRequired = useRef(workspaceReviewRequired);
   useLayoutEffect(() => { reviewRequired.current = workspaceReviewRequired; }, [workspaceReviewRequired]);
   // A targeted session decides the workspace; otherwise the dock's own choice (or active Office workspace).
-  const workspace = workspaces.find(item => item.id === (target?.workspaceId ?? chosen)) ?? workspaces[0];
-  const targets = workspaceTargets(state.sessions, workspace?.id);
+  const unassigned = target ? target.workspaceId === null : chosen.startsWith('connection:') || !workspaces.length;
+  const workspace = unassigned ? undefined : workspaces.find(item => item.id === (target?.workspaceId ?? chosen)) ?? workspaces[0];
+  const connectionId = unassigned ? target?.connectionId ?? state.connections.find(item => `connection:${item.id}` === chosen)?.id ?? state.connections[0]?.id : undefined;
+  const destination = workspace?.id ?? (connectionId ? null : undefined);
+  const targets = workspaceTargets(state.sessions, destination);
   if (target && !targets.some(item => item.id === target.id)) targets.unshift(target);
   // v0.0.30: sessions are named by their lead's full name (the title stays as the task line).
   const titleOf = (session: SessionSummary) => sessionAgentName(session, c.untitled);
   const taskOf = (session: SessionSummary) => { const title = session.title.trim(); return title && title !== titleOf(session) ? title : undefined; };
-  const modelScope = modelChoicesKey(state, workspace, target);
-  const { supported, choices } = useModelChoices(agents, workspace?.id, target?.id, modelScope);
+  const folderProfileId = !target && workspace?.projectOperatingProfiles?.find(row => row.projectLocation === workspace.projectLocation)?.profileId;
+  const profiles = useProfileCatalog(agents, JSON.stringify([state.profile.id, state.dataDirectory]), !!folderProfileId);
+  const folderProfile = profiles?.find(profile => profile.id === folderProfileId);
+  const draftConnectionId = target ? undefined : folderProfile ? folderProfile.defaults.connectionId ?? workspace?.providerProfileId : connectionId;
+  const modelScope = JSON.stringify([modelChoicesKey(state, workspace, target, draftConnectionId), folderProfileId, folderProfile?.revision]);
+  const { supported, choices: catalog } = useModelChoices(agents, draftConnectionId ? null : destination, target?.id, modelScope, draftConnectionId);
+  const defaultModel = folderProfile?.defaults.model ?? catalog?.defaultModel;
+  const defaultEffort = folderProfile?.defaults.effort ?? catalog?.defaultEffort;
+  const choices = catalog && {
+    ...catalog, ...(defaultModel ? { defaultModel } : {}), ...(defaultEffort ? { defaultEffort } : {}),
+  };
   // A send belongs to this exact context, even after switching away and back.
   const contextKey = JSON.stringify([workspace?.id, workspaceId, targetSessionId, sessionRuntime(workspace, target),
-    target ? target.connectionId : workspace?.providerProfileId, target?.runtime?.profile ?? workspace?.runtimeProfileId]);
+    target ? target.connectionId : draftConnectionId ?? workspace?.providerProfileId, target?.runtime?.profile ?? workspace?.runtimeProfileId, folderProfileId, folderProfile?.revision]);
   const [context, setContext] = useState(() => ({ agents, key: contextKey }));
   if (context.key !== contextKey || context.agents !== agents) setContext({ agents, key: contextKey });
   const currentContext = useRef(context);
@@ -186,9 +198,9 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
     return () => { if (currentContext.current === context) currentContext.current = { ...context }; };
   }, [context]);
   const efforts = choices?.efforts ?? [];
-  const modelOptions = useMemo(() => modelComboOptions(choices, {
+  const modelOptions = modelComboOptions(choices, {
     useDefault: c.modelDefault, defaultBadge: t.workspace.hermesModelScan.defaultBadge, otherGroup: t.workspace.hermesModelScan.otherGroup,
-  }), [choices, c, t.workspace.hermesModelScan]);
+  });
 
   // The controls start from what the target uses: a continued session's own override, defaults for a new one.
   const targetKey = target ? JSON.stringify([target.id, target.options?.model, target.options?.effort]) : `new:${modelScope}`;
@@ -201,16 +213,17 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
   const wanted: PromptOptions = normalizeOptions({ model, ...(effort !== DEFAULT_EFFORT && (!choices || efforts.includes(effort as Effort)) ? { effort: effort as Effort } : {}) });
   const targetBusy = Boolean(target?.running);
   const teams = teamSupported(agents);
-  const defaults = workspaceTeamSupported(agents);
-  const workspaceTeam = defaults ? workspace?.team : undefined;
-  // The team reviewed from this prompt's subagent block (new session only; cleared when the text changes or is sent).
-  const reviewedTeam = !target && reviewed && reviewed.text === draftText ? reviewed.team : undefined;
-  const teamStatus = dockTeamStatus({ target, workspace, workspaceDefaults: defaults });
+  const defaults = Boolean(workspace && !folderProfileId) && workspaceTeamSupported(agents);
+  const workspaceTeam = folderProfile?.defaults.team === undefined ? workspace?.team : folderProfile.defaults.team ?? undefined;
+  const review = !target && reviewed?.owner === context && (reviewed.text === undefined || reviewed.text === draftText) ? reviewed : undefined;
+  const reviewedTeam = review?.team ?? undefined;
+  const pendingTeam = review ? reviewedTeam : workspaceTeam;
+  const teamStatus = dockTeamStatus({ target, workspace: { team: pendingTeam }, workspaceDefaults: true });
   const dialogScope = teamDialogScope({ sessionId: target?.id, fromPrompt: teamOpen === 'spec', workspaceDefaults: defaults });
   // v0.0.32: a prompt's team applies to Hermes sessions too (Hermes delegates with its own tool, on one model).
   const hermesTarget = sessionRuntime(workspace, target) === 'hermes';
   const preview = spec.text === draftText ? spec.preview : undefined;
-  const reviewedNow = Boolean(preview && reviewedTeam);
+  const reviewedNow = Boolean(preview && review?.text !== undefined && reviewedTeam);
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (busy || targetBusy || event.clipboardData.files.length) return;
@@ -237,7 +250,7 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
   }
 
   async function send() {
-    if (!workspace || busy || sending.current || !prompt || prompt.length > MESSAGE_TEXT_LIMIT || targetBusy || workspaceReviewRequired) return;
+    if (destination === undefined || busy || sending.current || !prompt || prompt.length > MESSAGE_TEXT_LIMIT || targetBusy || workspaceReviewRequired) return;
     const sentContext = context;
     const owns = () => currentContext.current === sentContext;
     const sent = chipsRef.current;
@@ -259,12 +272,14 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
         const promptSpec = preview ?? (teams ? teamSpecPreview(draftText) : undefined);
         // Without a draft or a prompt team nothing is sent: the host copies the workspace's default team.
         const result = teamForNewSession({
-          draft: reviewedTeam, workspaceTeam, spec: teams ? promptSpec?.spec : undefined, reviewed: reviewedNow, taken: officeNames ?? [], seed: `${workspace.id}:${draftText.length}`,
+          draft: reviewedTeam, workspaceTeam: pendingTeam, spec: teams ? promptSpec?.spec : undefined, reviewed: reviewedNow, taken: officeNames ?? [], seed: `${destination ?? 'unassigned'}:${draftText.length}`,
         });
         if ('error' in result) { setError(t.teamSpec.invalid(result.error)); return; }
-        const team = result.team;
-        const options: TeamSessionOptions | undefined = team ? { ...chosen, team } : chosen;
-        sessionId = (await (options ? agents.createSession(workspace.id, options) : agents.createSession(workspace.id))).id;
+        const team = result.team ?? (review?.team === null ? null : undefined);
+        const options: TeamSessionOptions | undefined = team !== undefined ? { ...chosen, team } : chosen;
+        sessionId = (await (destination === null
+          ? agents.createSession(null, { ...options, connectionId })
+          : options ? agents.createSession(destination, options) : agents.createSession(destination))).id;
         if (!owns()) return;
         binding.current = { context: sentContext, sessionId };
       }
@@ -297,28 +312,31 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
 
   const open = !compact || engaged || Boolean(text) || chips.length > 0 || Boolean(error) || workspaceReviewRequired;
   const hint = targetBusy ? c.busy : note ?? (target ? c.hintContinue(titleOf(target)) : teamStatus?.enabled ? `${c.hintNew} ${t.team.pending}` : c.hintNew);
-  const canEditTeam = teams && Boolean(target || defaults);
+  const canEditTeam = teams && Boolean(target || defaults || folderProfile || connectionId);
   const teamLabel = target ? t.team.openLabel(titleOf(target)) : defaults && workspace ? t.team.openDefault(workspace.name) : t.team.openNew;
   const label = busy ? (target ? c.sending : t.officeUx.dockStarting) : target ? c.send : t.officeUx.dockSend;
   return <section ref={root} className={`office-prompt-dock${compact ? ' is-compact' : ''}`} aria-label={t.officeUx.dockTitle}
     data-entrance={entering || undefined} data-open={open || undefined} data-target={target ? 'session' : 'new'}
     onFocus={event => { if (event.currentTarget.contains(event.target) && !(event.target as HTMLElement).closest('.learning-countdown')) setEngaged(true); }} onBlur={settle}>
-    {teamActionTarget && workspace && canEditTeam && createPortal(
+    {teamActionTarget && canEditTeam && createPortal(
       <button type="button" className="button" aria-haspopup="dialog" title={teamLabel} disabled={busy} onClick={() => setTeamOpen('team')}>
         <Icon name="users" />{t.team.open}
       </button>, teamActionTarget)}
     <div className="office-learning-slot" ref={onLearningTarget} />
-    {!workspace ? <div className="office-prompt-empty"><p>{t.officeUx.dockNoWorkspace}</p><button type="button" className="button" onClick={onOpenSettings}>{t.officeUx.dockOpenSettings}</button></div> :
+    {destination === undefined ? <div className="office-prompt-empty"><p>{t.officeUx.dockNoWorkspace}</p><button type="button" className="button" onClick={onOpenSettings}>{t.officeUx.dockOpenSettings}</button></div> :
       // Not a <form>: Radix selects inside forms add hidden native selects whose change events can reset a just-added target.
       <div className="office-prompt-form" role="group" aria-label={t.officeUx.dockTitle}>
         {/* Compact docks fold these rows away (CSS grid rows 0fr ↔ 1fr, both ways); folded rows are inert. */}
         <div className="office-prompt-fold is-top" inert={!open}><div className="office-prompt-fold-inner">
         <div className="office-prompt-head">
           <strong className="office-prompt-title"><Icon name="spark" /><span>{target ? c.targetAgent(titleOf(target)) : t.officeUx.dockTitle}</span></strong>
-          <div className="office-prompt-workspace" title={`${t.officeUx.dockWorkspace}: ${workspace.name}`}>
-            <Select aria-label={t.officeUx.dockWorkspace} value={workspace.id} disabled={busy}
-              options={workspaces.map(item => ({ value: item.id, label: item.name, icon: 'folder' as const }))}
-              onChange={next => { setChosen(next); if (target && target.workspaceId !== next) onTarget(undefined); }} />
+          <div className="office-prompt-workspace" title={workspace?.name ?? t.chat.unassigned.noFolderAccess}>
+            <Select aria-label={t.officeUx.dockWorkspace} value={workspace?.id ?? `connection:${connectionId}`} disabled={busy}
+              options={[
+                ...state.connections.map(item => ({ value: `connection:${item.id}`, label: `${t.chat.unassigned.label} · ${item.name}`, icon: 'chat' as const })),
+                ...workspaces.map(item => ({ value: item.id, label: item.name, icon: 'folder' as const })),
+              ]}
+              onChange={next => { setChosen(next); setReviewed(undefined); if (target && target.workspaceId !== next) onTarget(undefined); }} />
           </div>
         </div>
         </div></div>
@@ -384,14 +402,17 @@ export function OfficePromptDock({ t, agents, state, workspaceId, compact = fals
         </p>
         </div></div>
         {error && <p className="form-error" role="alert">{error}</p>}
-        {teamOpen && <TeamSetupDialog key={`${teamOpen}:${target?.id ?? `new:${workspace.id}`}`} t={t} agents={agents} workspaceId={workspace.id} workspaceName={workspace.name}
+        {teamOpen && <TeamSetupDialog key={`${teamOpen}:${target?.id ?? `new:${workspace?.id ?? connectionId}`}`} t={t} agents={agents} workspaceId={workspace?.id ?? null} workspaceName={workspace?.name}
+          catalogConnectionId={draftConnectionId}
           scope={dialogScope} sessionId={target?.id} leadName={target ? titleOf(target) : undefined}
-          initialGoal={draftText} pending={dialogScope === 'workspace' ? workspaceTeam : reviewedTeam ?? workspaceTeam} officeNames={officeNames} savedLooks={savedLooks}
+          initialGoal={draftText} pending={dialogScope === 'workspace' ? workspaceTeam : pendingTeam} officeNames={officeNames} savedLooks={savedLooks}
           {...(teamOpen === 'spec' && preview ? { spec: preview.spec, discord: preview.discord } : {})}
           onClose={() => setTeamOpen(false)} onState={onState}
           onSaved={team => {
-            // A reviewed prompt team stays for this prompt only; the workspace default was saved on the host (onState).
-            if (dialogScope === 'draft') { setReviewed(team ? { text: draftText, team } : undefined); return; }
+            if (dialogScope === 'draft') {
+              setReviewed({ owner: context, ...(teamOpen === 'spec' ? { text: draftText } : {}), team });
+              return;
+            }
             if (target) void agents.getState().then(onState, () => undefined);
           }} />}
       </div>}

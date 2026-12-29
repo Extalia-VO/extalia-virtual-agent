@@ -3,6 +3,7 @@ import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Messages } from '../i18n';
+import { DiscordMark } from '../ui/DiscordMark';
 import { Icon } from '../ui/Icon';
 import { OriginChip } from '../ui/OriginMark';
 import { CharacterConversation, type CharacterAppearanceControls, type CharacterConversationToolsState } from './CharacterConversation';
@@ -170,7 +171,7 @@ export function AgentSessionDialog({ t, language, agents, state, onState, sessio
       <header className="session-dialog-head">
         <AgentPortrait characterId={shownAgent.id} appearance={look} identity={shownAgent.look} activity={shownAgent} />
         <div className="session-dialog-identity">
-          <h2 id={titleId}>{shownAgent.displayName}</h2>
+          <h2 id={titleId}>{shownSession?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{shownAgent.displayName}</h2>
           <p>
             {shownRole && <span>{shownRole}</span>}
             {shownAgent.title && <span className="session-dialog-task" title={shownAgent.title}>{shownAgent.title}</span>}
@@ -187,7 +188,7 @@ export function AgentSessionDialog({ t, language, agents, state, onState, sessio
           aria-label={t.team.openLabel(shownAgent.displayName)} title={t.team.openLabel(shownAgent.displayName)} onClick={() => setTeamOpen(true)}>
           <Icon name="users" />{team?.enabled ? t.team.status(team.size) : team ? t.team.statusOff : t.team.open}
         </button>}
-        {session && onOpenMissions && session.control === 'managed' && !session.runtime && !shownAgent.parentId && <button type="button" className="button small"
+        {session?.workspaceId && onOpenMissions && session.control === 'managed' && !session.runtime && !shownAgent.parentId && <button type="button" className="button small"
           aria-label={t.missions.linkLabel(shownAgent.displayName)} onClick={() => onOpenMissions(session)}><Icon name="mission" />{t.missions.link}</button>}
         {session && onOpenInChat && <button type="button" className="button small" onClick={() => onOpenInChat(session)}>
           <Icon name={session.control === 'observed' ? 'book' : 'chat'} />{session.control === 'observed' ? t.office.openObserved : t.office.openSession}
@@ -199,7 +200,7 @@ export function AgentSessionDialog({ t, language, agents, state, onState, sessio
           onState={onState} appearance={ended ? undefined : appearance} tab={tab} onTab={onTab} readOnlyReason={ended}
           onLocate={ended ? undefined : onLocate} onSelectCharacter={onSelectCharacter} onToolsStateChange={onToolsStateChange} onHandoverReady={onOpenInChat} onOpenSettings={onOpenSettings} />}
       </div>
-      {teamOpen && teamLead?.workspaceId && <TeamSetupDialog t={t} agents={agents} workspaceId={teamLead.workspaceId} sessionId={teamLead.id} leadName={shownAgent.displayName} officeNames={officeNames} savedLooks={savedLooks}
+      {teamOpen && teamLead && <TeamSetupDialog t={t} agents={agents} workspaceId={teamLead.workspaceId} sessionId={teamLead.id} leadName={shownAgent.displayName} officeNames={officeNames} savedLooks={savedLooks}
         onClose={() => setTeamOpen(false)} onState={onState} onSaved={() => { void agents.getState().then(onState, () => undefined); }} />}
     </div>
   </div>, host);

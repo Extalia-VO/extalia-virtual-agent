@@ -62,7 +62,7 @@ export function modelComboOptions(choices: PromptModelChoices | undefined, label
 }
 
 /** Managed sessions of a workspace the dock can continue, newest first. */
-export function workspaceTargets(sessions: readonly SessionSummary[], workspaceId: string | undefined, limit = 8): SessionSummary[] {
+export function workspaceTargets(sessions: readonly SessionSummary[], workspaceId: string | null | undefined, limit = 8): SessionSummary[] {
   return sessions.filter(session => session.workspaceId === workspaceId && session.control === 'managed')
     .sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt)).slice(0, limit);
 }

@@ -250,7 +250,8 @@ function SettingsPageContent({ t, platform, preferences, onChange, hostState, on
             <AutoWatchLocations t={t} agents={agents} onState={onHostState} />
             <IgnoredFolders t={t} agents={agents} picker={picker} onState={onHostState} />
           </>}
-          {item === 'gateway' && agents && hostState && <GatewaySettingsSection t={t} agents={agents} state={hostState} />}
+          {item === 'gateway' && agents && hostState && <GatewaySettingsSection t={t} agents={agents} state={hostState}
+            profileCatalogRevision={profileCatalogRevision} onOpenProfiles={() => selectSection('profiles')} />}
           {item === 'storage' && <>
             {agents && hostState && (
               <section className="card settings-section" aria-labelledby="settings-data-folder">

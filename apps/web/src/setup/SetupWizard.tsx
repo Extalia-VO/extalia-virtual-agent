@@ -45,11 +45,8 @@ function usePoster(src: string): boolean {
 }
 
 /**
- * Full-screen first run, shown instead of the app shell: welcome, profile and
- * appearance, connection (Extalia Native or Hermes Agent), workspace, an
- * optional pointer to agent-app hooks, then done. The workspace can be deferred;
- * setup completes through `completeSetup()` once a runtime is ready
- * on the last step (or observe mode on the first), never from cosmetic steps.
+ * First-time Native setup goes straight from the verified connection to Chat.
+ * The guided route remains available for appearance, Observe, Hermes and upgrades.
  */
 export function SetupWizard({ t, platform, agents, state, onState, preferences, onPreferences }: {
   t: Messages;
@@ -62,7 +59,8 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
 }) {
   // An older or interrupted setup resumes with what the host already has, preselected.
   const existing = useMemo(() => detectExistingSetup(state), []); // eslint-disable-line react-hooks/exhaustive-deps -- first render only
-  const [step, setStep] = useState<SetupStepId>('welcome');
+  const [quickSetup, setQuickSetup] = useState(!existing.workspace);
+  const [step, setStep] = useState<SetupStepId>(quickSetup ? 'connection' : 'welcome');
   const [connection, setConnection] = useState<ConnectionDraft>(() => existing.connection ? draftFromConnection(existing.connection) : draftFromPreset('openai'));
   const [workspace, setWorkspace] = useState<WorkspaceDraft>(() => existing.workspace ? draftFromWorkspace(existing.workspace) : emptyWorkspaceDraft(existing.connection?.id));
   const [displayName, setDisplayName] = useState('');
@@ -73,7 +71,7 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
   const [connectionTestReady, setConnectionTestReady] = useState(false);
   const [workspaceDeferred, setWorkspaceDeferred] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const shownStep = useRef<SetupStepId>('welcome');
+  const shownStep = useRef<SetupStepId>(step);
   const { runtimes, ready: runtimesReady, refresh: refreshRuntimes } = useRuntimeStatus(agents);
   const materialName = useId();
   const nameId = useId();
@@ -87,7 +85,8 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
   const finishDestination = resolveLandingPage({ agents: true, workflow: observeOnly ? 'observe' : 'managed', preference: preferences.landingPage });
   const hermesInstalled = Boolean(availableHermes(runtimes));
   const hermesBlocked = hermes && runtimesReady && !hermesInstalled;
-  const shownSteps = SETUP_STEPS.filter(item => !observeOnly || item !== 'connection');
+  const direct = quickSetup && !hermes && !observeOnly;
+  const shownSteps = SETUP_STEPS.filter(item => direct ? item === 'connection' : !observeOnly || item !== 'connection');
   const index = shownSteps.indexOf(step);
   const shownLabels = SETUP_STEPS.flatMap((item, position) => shownSteps.includes(item) ? [t.setup.steps[position]!] : []);
   const dataDirectory = dataDirectoryOf(state);
@@ -159,6 +158,11 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
     // The key now lives in the host; the form only remembers that one is stored.
     setConnection(draftFromConnection(saved));
     setWorkspace(current => ({ ...current, connectionId: saved.id }));
+    if (direct) {
+      onState(await agents.completeSetup('managed'));
+      return;
+    }
+    setQuickSetup(false);
     go('workspace');
   }, raw => {
     // Host validation text such as "model: expected a string" is not for users; known failures get plain wording.
@@ -229,7 +233,7 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
 
       <main className="setup-main">
         <section className="card setup-card" aria-labelledby="setup-title">
-          <div className="setup-progress">
+          {!quickSetup && <div className="setup-progress">
             <p className="muted small" id="setup-step-of">{t.setup.stepOf(index + 1, shownSteps.length)} · {shownLabels[index]}</p>
             <ol className="setup-steps" aria-label={t.setup.progress}>
               {shownLabels.map((label, position) => (
@@ -239,7 +243,7 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
                 </li>
               ))}
             </ol>
-          </div>
+          </div>}
 
           {step === 'welcome' && (
             <>
@@ -311,7 +315,8 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
           {step === 'connection' && (
             <>
               {title(t.setup.connectionTitle)}
-              <p className="lead">{t.setup.connectionLead}</p>
+              <p className="lead">{direct ? t.setup.directChat : t.setup.connectionLead}</p>
+              {quickSetup && <p className="note"><Icon name="shield" />{t.setup.secretStore[state.storage.secretStore]}</p>}
               {existingNote}
               <RuntimePicker t={t} legend={t.setup.runtimeLegend} value={hermes ? 'hermes' : 'extalia-native'} offered={RUNTIME_OPTIONS}
                 hermesInstalled={hermesInstalled} runtimesReady={runtimesReady} rechecking={rechecking} onRecheck={recheckRuntimes}
@@ -371,13 +376,15 @@ export function SetupWizard({ t, platform, agents, state, onState, preferences, 
           {step === 'workspace' && existing.workspace && <p className="note small">{t.setup.skipExistingWorkspace}</p>}
 
           <div className="actions setup-actions">
-            {step !== 'welcome' && <button type="button" disabled={busy} onClick={() => go(observeOnly && step === 'workspace' ? 'profile' : previousStep(step))}><Icon name="chevron" className="flip" />{t.common.back}</button>}
+            {quickSetup && <button type="button" disabled={busy} onClick={() => { setQuickSetup(false); go('welcome'); }}>{t.setup.guided}</button>}
+            {quickSetup && <button type="button" disabled={busy} onClick={() => { setQuickSetup(false); observe(); }}>{t.setup.observeOnly}</button>}
+            {!quickSetup && step !== 'welcome' && <button type="button" disabled={busy} onClick={() => go(observeOnly && step === 'workspace' ? 'profile' : previousStep(step))}><Icon name="chevron" className="flip" />{t.common.back}</button>}
             {step === 'welcome' && <button type="button" className="setup-observe" disabled={busy} onClick={observe} aria-describedby="setup-observe-hint">{t.setup.observeOnly}</button>}
             {step === 'workspace' && <button type="button" disabled={busy || (!observeOnly && (hermes ? !hermesInstalled : !savedConnection))} onClick={() => { setWorkspaceDeferred(true); go('agentApps'); }}>{t.setup.skipWorkspace}</button>}
             <span className="spacer" />
             {step === 'welcome' && <button type="button" className="primary" disabled={!advance} onClick={() => { setWorkspaceDeferred(false); setWorkspace(current => ({ ...current, mode: 'managed' })); go(nextStep(step)); }}>{t.setup.begin}<Icon name="chevron" /></button>}
             {step === 'profile' && <button type="button" className="primary" disabled={!advance} onClick={saveProfileStep}>{busy ? t.common.saving : t.common.next}<Icon name="chevron" /></button>}
-            {step === 'connection' && <button type="button" className="primary" disabled={!advance} onClick={hermes ? () => go('workspace') : saveConnection}>{busy ? t.common.saving : t.common.next}<Icon name="chevron" /></button>}
+            {step === 'connection' && <button type="button" className="primary" disabled={!advance} onClick={hermes ? () => { setQuickSetup(false); go('workspace'); } : saveConnection}>{busy ? t.common.saving : direct ? finishDestination === 'office' ? t.setup.finishOffice : t.setup.finish : t.common.next}<Icon name={direct ? 'chat' : 'chevron'} /></button>}
             {step === 'workspace' && <button type="button" className="primary" disabled={!advance} onClick={saveWorkspace}>{busy ? t.common.saving : t.common.next}<Icon name="chevron" /></button>}
             {step === 'agentApps' && <button type="button" className="primary" disabled={!advance} onClick={() => go('done')}>{t.setup.continue}<Icon name="chevron" /></button>}
             {step === 'done' && <button type="button" className="primary" disabled={busy || !ready} onClick={finish}>{busy ? t.setup.finishing : finishDestination === 'office' ? t.setup.finishOffice : t.setup.finish}<Icon name={finishDestination === 'office' ? 'monitor' : 'chat'} /></button>}

@@ -74,6 +74,19 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
   });
   const connection = state.connections.find(item => item.id === draft?.connectionId);
   const catalogWorkspace = nativeWorkspaces.find(workspace => workspace.id === catalogWorkspaceId) ?? nativeWorkspaces[0];
+  const catalogConnectionId = draft ? draft.connectionId || catalogWorkspace?.providerProfileId
+    || (state.connections.length === 1 ? state.connections[0]?.id : undefined) : undefined;
+  const [catalog, setCatalog] = useState<{ id: string; models: string[] }>();
+  useEffect(() => {
+    if (!catalogConnectionId || !agents.teamModelChoices) return;
+    let live = true;
+    void agents.teamModelChoices(null, catalogConnectionId).then(
+      result => { if (live) setCatalog({ id: catalogConnectionId, models: result.models }); },
+      () => { if (live) setCatalog(undefined); },
+    );
+    return () => { live = false; };
+  }, [agents, catalogConnectionId]);
+  const catalogModels = catalog && catalog.id === catalogConnectionId ? catalog.models : [];
   const loadingProfiles = loadedRefresh !== refresh;
   return <section className="card settings-section operating-profiles" aria-labelledby={`${id}-title`}>
     <div className="section-head"><div><h2 id={`${id}-title`}>{text.title}</h2><p className="muted small">{text.lead}</p></div>
@@ -97,7 +110,7 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
               ...(draft.connectionId && !connection ? [{ value: draft.connectionId, label: t.settings.missingConnection, disabled: true }] : [])]}
             onChange={connectionId => patch({ connectionId, model: '' })} /></div>
           <div className="field"><ComboBox id={`${id}-model`} label={text.model} value={draft.model} maxLength={200} disabled={busy} placeholder={connection?.model ?? ''}
-            options={[{ value: '', label: text.inheritEffort }, ...[...new Set([connection?.model, ...(draft.team?.allowedModels ?? [])].filter((model): model is string => Boolean(model)))].map(model => ({ value: model, label: model }))]}
+            options={[{ value: '', label: text.inheritEffort }, ...[...new Set([connection?.model, ...catalogModels, ...(draft.team?.allowedModels ?? [])].filter((model): model is string => Boolean(model)))].map(model => ({ value: model, label: model }))]}
             customLabel={t.connection.modelCustom} emptyLabel={t.connection.modelEmpty} describedBy={`${id}-model-help`} onChange={model => patch({ model })} />
             <small id={`${id}-model-help`} className="muted">{text.modelHint}</small></div>
           <div className="field"><Select id={`${id}-effort`} label={text.effort} value={draft.effort} disabled={busy}
@@ -115,10 +128,12 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
             onChange={mode => patch({ team: mode === 'inherit' ? undefined : mode === 'solo' ? null : draft.team ?? { enabled: true, allowedModels: [], members: [] } })} /></div>
           {draft.team && <>
             <p className="small">{text.teamSummary(draft.team.members.length)}</p>
-            {catalogWorkspace ? <><div className="field"><Select id={`${id}-catalog-project`} label={text.catalogWorkspace} value={catalogWorkspace.id} disabled={busy}
+            {catalogWorkspace && !draft.connectionId && <div className="field"><Select id={`${id}-catalog-project`} label={text.catalogWorkspace} value={catalogWorkspace.id} disabled={busy}
               options={nativeWorkspaces.map(workspace => ({ value: workspace.id, label: workspace.name }))} aria-describedby={`${id}-catalog-help`} onChange={setCatalogWorkspaceId} />
-              <small id={`${id}-catalog-help`} className="muted">{text.catalogHint}</small></div>
-              <button type="button" className="button" disabled={busy} onClick={() => setTeamOpen(true)}>{text.configureTeam}</button></> : <p className="muted">{text.noCatalogWorkspace}</p>}
+              <small id={`${id}-catalog-help`} className="muted">{text.catalogHint}</small></div>}
+            {catalogConnectionId
+              ? <button type="button" className="button" disabled={busy} onClick={() => setTeamOpen(true)}>{text.configureTeam}</button>
+              : <p className="muted">{text.noCatalogWorkspace}</p>}
           </>}
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -132,7 +147,7 @@ function ProfileEditor({ t, agents, state, onState, onCatalogChanged }: Props) {
         {error && <p className="form-error" role="alert">{error}</p>}
       </>}
       {status && <p role="status">{status}</p>}
-      {teamOpen && draft?.team && catalogWorkspace && <TeamSetupDialog key={`${draft.id ?? 'new'}-${catalogWorkspace.id}-${draft.connectionId}`} t={t} agents={agents} workspaceId={catalogWorkspace.id} scope="draft" pending={draft.team} profileDraft catalogConnectionId={draft.connectionId || undefined}
+      {teamOpen && draft?.team && catalogConnectionId && <TeamSetupDialog key={`${draft.id ?? 'new'}-${catalogWorkspace?.id}-${catalogConnectionId}`} t={t} agents={agents} workspaceId={catalogWorkspace?.id ?? null} scope="draft" pending={draft.team} profileDraft catalogConnectionId={catalogConnectionId}
         onSaved={team => patch({ team })} onClose={() => setTeamOpen(false)} />}
     </>}
   </section>;

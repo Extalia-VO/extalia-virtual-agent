@@ -99,6 +99,7 @@ export interface ProjectProvisionReviewSnapshot {
   parentPath: string;
   folderExists: boolean;
   workspaceName: string;
+  operatingProfile?: { id: string; name: string; revision: number };
   runtimeId: RuntimeId;
   connectionId?: string;
   runtimeProfileId?: string;
@@ -631,6 +632,7 @@ function fingerprint(snapshot: ProjectProvisionReviewSnapshot): string {
     snapshot.parentPath,
     snapshot.folderExists,
     snapshot.workspaceName,
+    snapshot.operatingProfile ?? null,
     snapshot.runtimeId,
     snapshot.connectionId ?? null,
     snapshot.runtimeProfileId ?? null,
@@ -696,6 +698,7 @@ export class ProjectProvisionReviews {
       targetPath: snapshot.targetPath,
       parentPath: snapshot.parentPath,
       workspaceName: snapshot.workspaceName,
+      ...(snapshot.operatingProfile ? { operatingProfile: { ...snapshot.operatingProfile } } : {}),
       runtimeId: snapshot.runtimeId,
       ...(snapshot.connectionId ? { connectionId: snapshot.connectionId } : {}),
       permissions: { ...snapshot.permissions },

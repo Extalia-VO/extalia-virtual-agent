@@ -22,12 +22,21 @@ export function VaultProfilesView({ t, catalog, draft, busy, error, notice, fold
   const indexed = draft.id === catalog.defaultProfileId;
   const learning = normalizeAutomaticLearningPolicy(draft.automaticLearning);
   const selected = catalog.profiles.find(profile => profile.id === draft.id);
+  const privateIds = new Set(catalog.profiles.flatMap(profile => profile.privateWorkspaceId ? profile.workspaceIds : []));
+  const lockBinding = (workspace: VaultProfilesCatalog['workspaces'][number]) => {
+    if (indexed && workspace.profileId === catalog.defaultProfileId) return true;
+    if (selected?.privateWorkspaceId) return workspace.id !== selected.privateWorkspaceId || !privateIds.has(workspace.id)
+      || workspace.profileId === selected.id;
+    if (privateIds.has(workspace.id)) return Boolean(selected || draft.workspaceIds.some(id => id !== workspace.id));
+    return draft.workspaceIds.some(id => privateIds.has(id));
+  };
   const selectedPath = indexed ? selected?.root : draft.vaultRoot ?? (selected?.kind === 'managed' ? selected.root : undefined);
   return <section className="card settings-section" aria-labelledby="settings-vault-profiles">
     <h2 id="settings-vault-profiles">{p.title}</h2><p className="muted">{p.lead}</p><p className="note">{p.scope}</p>
     <ul>{catalog.profiles.map(profile => <li key={profile.id}>
       <button type="button" className="button small" aria-pressed={profile.id === draft.id} disabled={busy} onClick={() => onSelect(profile)}>{profile.name}</button>{' '}
-      <span className="badge subtle">{profile.kind === 'indexed' ? p.indexed : p.notesOnly}</span><br /><code>{profile.root}</code>
+      <span className="badge subtle">{profile.kind === 'indexed' ? p.indexed : p.notesOnly}</span>
+      {profile.privateWorkspaceId && <span className="badge subtle">{t.workspace.crossAccess.privateVault}</span>}<br /><code>{profile.root}</code>
       <p className="muted small">{profile.workspaceIds.map(id => catalog.workspaces.find(workspace => workspace.id === id)?.name ?? id).join(', ') || p.noWorkspaces}</p>
     </li>)}</ul>
     <div className="actions"><button type="button" className="button small" disabled={busy} onClick={onNew}>{p.create}</button>
@@ -53,10 +62,10 @@ export function VaultProfilesView({ t, catalog, draft, busy, error, notice, fold
         <p className="muted small">{p.learningHint}</p><p className="muted small">{p.learningConsent}</p>
       </fieldset>
       <fieldset disabled={busy}><legend>{p.workspaces}</legend>{catalog.workspaces.map(workspace => <label className="field" key={workspace.id}>
-        <span><input type="checkbox" checked={draft.workspaceIds.includes(workspace.id)} disabled={indexed && workspace.profileId === catalog.defaultProfileId}
+        <span><input type="checkbox" checked={draft.workspaceIds.includes(workspace.id)} disabled={lockBinding(workspace)}
           onChange={() => onDraft(toggleVaultWorkspace(draft, workspace.id))} /> {workspace.name}</span>
       </label>)}</fieldset>
-      <p className="muted small">{p.bindingHint}</p><p className="muted small">{p.busyHint}</p>
+      <p className="muted small">{selected?.privateWorkspaceId ? t.workspace.crossAccess.privateHint : p.bindingHint}</p><p className="muted small">{p.busyHint}</p>
       <button type="submit" className="button small primary" disabled={busy || !draft.name.trim()}>{p.save}</button>
     </form>
     {notice && <p role="status">{notice}</p>}{error && <p className="form-error" role="alert">{error}</p>}

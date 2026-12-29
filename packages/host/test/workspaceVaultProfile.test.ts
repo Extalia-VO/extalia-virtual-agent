@@ -24,7 +24,9 @@ describe('workspace vault profile assignment', () => {
     'isolated', () => { throw new Error('must not generate'); });
     expect(result.created).toBe(false);
     expect(result.profileId).toBe(id);
-    expect(result.profiles.profiles).toEqual([profile]);
+    expect(result.profiles.profiles).toEqual([{ ...profile, privateWorkspaceId: 'isolated' }]);
+    expect(result.changed).toBe(true);
+    expect(assignWorkspaceVaultProfile({ ...result, defaultProfile: { id: 'default', name: 'Default' } }, 'isolated').changed).toBe(false);
   });
 
   it('creates a new profile when the current non-default profile is shared', () => {

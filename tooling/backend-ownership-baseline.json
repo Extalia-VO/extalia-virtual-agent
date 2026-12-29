@@ -506,9 +506,9 @@
     {
       "path": "packages/core/src/models.ts",
       "category": "shared-backend-review",
-      "sha256": "7390cf150de6c6e844790de51fcae2c47280c7f0f8768091ac69d3d2b05258bf",
-      "loc": 222,
-      "bytes": 12871,
+      "sha256": "ffe9bcccf6a9bf6df7893520d71d9d84400ceb10476e91ad53e57986b4bf978c",
+      "loc": 236,
+      "bytes": 13916,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -1155,6 +1155,41 @@
       "bytes": 110062,
       "effectKinds": [
         "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/discordChat.ts",
+      "category": "legacy-backend",
+      "sha256": "df9d9929acc4abf6becc3228257b54c603a57c29c18dc91e81c146ffe2de8eac",
+      "loc": 347,
+      "bytes": 17505,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/discordPicker.ts",
+      "category": "legacy-backend",
+      "sha256": "72b9d5f662d6ebedcc613da08f31891ac0ae6a104b49198c054e3e333f1383c1",
+      "loc": 219,
+      "bytes": 10899,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/discordTransport.ts",
+      "category": "legacy-backend",
+      "sha256": "4c046a077dc9f7fac0de801db47d9e58c4e5c7b5fd2e1f84b30967051aaed084",
+      "loc": 249,
+      "bytes": 11937,
+      "effectKinds": [
+        "node-builtin",
+        "runtime-call",
+        "runtime-constructor"
       ],
       "unresolvedRuntimeImports": 0
     },
@@ -2120,9 +2155,9 @@
     {
       "path": "packages/host/src/ownedDataSnapshot.ts",
       "category": "legacy-backend",
-      "sha256": "38355f4cada0695d67894cb8ff28b95b9d883c333d93b3621ae9c4b638db5225",
-      "loc": 532,
-      "bytes": 22588,
+      "sha256": "9c87e319fe75a0bc55c3824d2a6c779dd4d729c6f75146283cc2702004a0059f",
+      "loc": 533,
+      "bytes": 22736,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2198,9 +2233,9 @@
     {
       "path": "packages/host/src/projectProvisioning.ts",
       "category": "legacy-backend",
-      "sha256": "bf7ec920005f001ba7a027e8e6def6ca2997e052740a429ba11a207fc8925f61",
-      "loc": 749,
-      "bytes": 27176,
+      "sha256": "d8e1eb789df4c86bdf912f1925d17cd78f72bd20a03227c6d6f84ede41eaa4ed",
+      "loc": 752,
+      "bytes": 27384,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2302,9 +2337,9 @@
     {
       "path": "packages/host/src/service.ts",
       "category": "legacy-backend",
-      "sha256": "8725bb6e4d7b0c9b359de396e9d7d3da007e0bcc05f0d87a2c2c63f2ad54256b",
-      "loc": 8538,
-      "bytes": 568978,
+      "sha256": "07d1f359f6ccaa90d5cddd1b666d0bf06fce96fae3b442d47fe67b6b5d5e4a8c",
+      "loc": 8655,
+      "bytes": 577497,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2379,9 +2414,9 @@
     {
       "path": "packages/host/src/sessions.ts",
       "category": "legacy-backend",
-      "sha256": "a185da728948eabbd7163b66ca781f014bde7b0e21d7ea5d41f2a5c49d18bec8",
-      "loc": 307,
-      "bytes": 15293,
+      "sha256": "5009be2e425f5281fc21071567ffda493ae470fde60f57f79048ff2fec8ee8f0",
+      "loc": 309,
+      "bytes": 15472,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2559,9 +2594,9 @@
     {
       "path": "packages/host/src/vaultProfiles.ts",
       "category": "legacy-backend",
-      "sha256": "91b8d5e877d9026cf3895da8c645b27d076bc778af0389b9d61eeb50ebcb9864",
-      "loc": 281,
-      "bytes": 22649,
+      "sha256": "17bd6566233909dde22fa25dec92bb65dc6986ed0c4b4a33217d977a4ec9d781",
+      "loc": 325,
+      "bytes": 26204,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2649,9 +2684,9 @@
     {
       "path": "packages/host/src/workspaceKnowledge.ts",
       "category": "legacy-backend",
-      "sha256": "61f09d4b5e2bf968f8754aaf13668eb66a157ad39cb57cffed61876ff88299f1",
-      "loc": 96,
-      "bytes": 5309,
+      "sha256": "39b3ff8d90aa2dac3af472627b7ddbfc607c95f820a02c3404a83b690c7a517d",
+      "loc": 97,
+      "bytes": 5454,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2660,9 +2695,9 @@
     {
       "path": "packages/host/src/workspaceVaultProfile.ts",
       "category": "legacy-backend",
-      "sha256": "cc802db328ad80fe25343605de52946688cb4b49ea40d4f7ac29b33bb5a3b9d7",
-      "loc": 53,
-      "bytes": 2804,
+      "sha256": "f2516f7848f6a035ebb36a1b5d7f89c887d0bd1cf22c0c3b622a9e26d0512de6",
+      "loc": 68,
+      "bytes": 3817,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2767,9 +2802,9 @@
     {
       "path": "packages/platform/src/agentHost.ts",
       "category": "shared-backend-review",
-      "sha256": "22a898d00a7ae7bef3e7c27e53345beebeab3e7a0369b8314f2388432fedf04f",
-      "loc": 1398,
-      "bytes": 84694,
+      "sha256": "451093a54ba90651e4d646e1a8f64cffdf7fcf6a7d61d1e20888c52d445edc0d",
+      "loc": 1418,
+      "bytes": 85872,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -2821,9 +2856,9 @@
     {
       "path": "packages/platform/src/gateway.ts",
       "category": "shared-backend-review",
-      "sha256": "fd229032c4b4ad9aeac5e5dd00a5453dd1c514a5a58a679ebdba3b2337718b5f",
-      "loc": 951,
-      "bytes": 40668,
+      "sha256": "2c68faf67897ee7640d4d08a39de2b6cfd23e96a00782bd32ae621c33c8aca5e",
+      "loc": 1012,
+      "bytes": 42775,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -2956,9 +2991,9 @@
     {
       "path": "packages/platform/src/operatingProfiles.ts",
       "category": "shared-backend-review",
-      "sha256": "4cb583454019d504aa8065afe1d3ab210fa7b5076b89b630b4d37c02786b5c7b",
-      "loc": 30,
-      "bytes": 4266,
+      "sha256": "0a2ecff8c1ba1d49953d4fa8e098a638fe0ba66f377d55683684113a051e96a7",
+      "loc": 35,
+      "bytes": 4825,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -2974,9 +3009,9 @@
     {
       "path": "packages/platform/src/projectProvisioning.ts",
       "category": "shared-backend-review",
-      "sha256": "aa6ff65637e64b00af107eb0d938bd7f317bddff77f44b62bdcbdc5aa5a5395e",
-      "loc": 159,
-      "bytes": 5239,
+      "sha256": "b7539b04b87de48358fef3a21af2f09062585d01d1f15363058cb29d4d823db8",
+      "loc": 161,
+      "bytes": 5339,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3046,9 +3081,9 @@
     {
       "path": "packages/platform/src/vaultProfiles.ts",
       "category": "shared-backend-review",
-      "sha256": "dc8d847844afdf45a455da9ebd2e4ef053de14996f75eca08a024480ec8eb684",
-      "loc": 58,
-      "bytes": 4045,
+      "sha256": "af090baf974f445496a85fffabf9c3caa459ba065e50b7798edae0c2f3735ba5",
+      "loc": 60,
+      "bytes": 4146,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3769,7 +3804,7 @@
     {
       "path": "apps/web/src/chat/ChatPage.tsx",
       "category": "ui",
-      "runtimeSignature": "4b9f0abf62599eec62001c51fe3d3e46c9f0c0544902ed0cfe1a5130e6113932"
+      "runtimeSignature": "44997ddc2ef5e52d68229c805a4592f4a3111d35024a3fd965b0a952c6b31ad2"
     },
     {
       "path": "apps/web/src/chat/ChatSessionInfo.tsx",
@@ -3869,7 +3904,7 @@
     {
       "path": "apps/web/src/chat/ProjectProvisionDialog.tsx",
       "category": "ui",
-      "runtimeSignature": "acae801bb977075b17775496427b7e9b8f54d6ddc13682b90bf0317f9a8a8e69"
+      "runtimeSignature": "025a73a13a0e9c9722b251c8f561ff8f6de7061ad545be3a34e7cc08683bc0f9"
     },
     {
       "path": "apps/web/src/chat/PromptDeliveryStatus.tsx",
@@ -3949,7 +3984,7 @@
     {
       "path": "apps/web/src/chat/SessionList.tsx",
       "category": "ui",
-      "runtimeSignature": "48e86672b4ff5e0ac8cd5f8312ac8eed9f559d24b077142af432cb66b9896a13"
+      "runtimeSignature": "325f59eb33dffc4b8a3b83ccad3264b148109bd3312861842599f7989e215900"
     },
     {
       "path": "apps/web/src/chat/SessionMoveDialog.tsx",
@@ -4082,9 +4117,14 @@
       "runtimeSignature": "734ebf0b095afba20cfee776606b96909bed64e4ccc8e440584fca7225a4a8aa"
     },
     {
+      "path": "apps/web/src/host/mockDiscord.ts",
+      "category": "ui",
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
+    },
+    {
       "path": "apps/web/src/host/mockHost.ts",
       "category": "ui",
-      "runtimeSignature": "5ac72ee8f1e3b5218026fc6de7c8d5521e514ed5e223ea88cdf7a8e947f36814"
+      "runtimeSignature": "30aaea7242f9f6efe12b84cf62d83c8dc3c2141a0c997fbcd6c886deed662c79"
     },
     {
       "path": "apps/web/src/host/mockKnowledge.ts",
@@ -4664,7 +4704,7 @@
     {
       "path": "apps/web/src/office/AgentSessionDialog.tsx",
       "category": "ui",
-      "runtimeSignature": "1fe05ad9f33da3a556315b7c75acbb547260dae0f3e32be59c6bc021affb75f1"
+      "runtimeSignature": "9d2d6f8ea79fcc1d19bb2c91b74bdb57aa0bf39a85c4c08f9a2d55857b5ba6a7"
     },
     {
       "path": "apps/web/src/office/AppearanceEditor.tsx",
@@ -4799,7 +4839,7 @@
     {
       "path": "apps/web/src/office/OfficePromptDock.tsx",
       "category": "ui",
-      "runtimeSignature": "be628840d164f825d7a8f4cf6b5d30642e2591e379b8e66953439cb47224e333"
+      "runtimeSignature": "e1a4094fe38945030d89e9ac45435b360c83f0025b6631f9740c5fda4425d415"
     },
     {
       "path": "apps/web/src/office/OfficeTopbarControls.tsx",
@@ -6502,6 +6542,11 @@
       "runtimeSignature": "68eef922bb8c0611e67c594a0f09557c35ff9ffee777a5c605f70a5c55d7ef75"
     },
     {
+      "path": "apps/web/src/operatingProfiles/useProfileCatalog.ts",
+      "category": "ui",
+      "runtimeSignature": "0e46f63c0cf15d4cddf31deb8cac7832c0f46ad07a529657aa9bd66c5c5c5687"
+    },
+    {
       "path": "apps/web/src/operatingProfiles/WorkspaceProfilePicker.tsx",
       "category": "ui",
       "runtimeSignature": "32c473d63bdafa756d2ddf0ca18af941cef124e4adf7e1c439a5c3e81e5c8f68"
@@ -6577,9 +6622,14 @@
       "runtimeSignature": "1a1689c51609d39a127001860dfacd62eff7adf6f49b33736a40d0b6b47aad12"
     },
     {
+      "path": "apps/web/src/pages/settings/DiscordSettings.tsx",
+      "category": "ui",
+      "runtimeSignature": "4c813717bb826269d41733f6ad46fcc4fdadb3f1a85b45db6e4fcdd9e7ecbb7d"
+    },
+    {
       "path": "apps/web/src/pages/settings/GatewaySettingsSection.tsx",
       "category": "ui",
-      "runtimeSignature": "39a5195e564801d6ee627888a60161772b1caacfbc3b0e6aeac5ca6fb76e1238"
+      "runtimeSignature": "25837886b7bf4769619936b89cb71bae27aa474c8c6c8443b73fbe6259e0e7f7"
     },
     {
       "path": "apps/web/src/pages/settings/KnowledgeVaultSection.tsx",
@@ -6604,7 +6654,7 @@
     {
       "path": "apps/web/src/pages/settings/WorkspacesSection.tsx",
       "category": "ui",
-      "runtimeSignature": "8c01a6706a59b8d9d684930b8e3e06f150b049d89592b68e44fe5d29ec294823"
+      "runtimeSignature": "291933b4af3d5e7219d9841ab99e0ee6d7e5f2f87cfd68a6000e7f2d5986acaa"
     },
     {
       "path": "apps/web/src/pages/SettingsPage.tsx",
@@ -6940,6 +6990,11 @@
       "path": "apps/web/src/ui/DeleteConfirmation.tsx",
       "category": "ui",
       "runtimeSignature": "95a7b96dc1e626c838ed1ddda13da28f9882eb4f2f6f1ff382699afecac7b992"
+    },
+    {
+      "path": "apps/web/src/ui/DiscordMark.tsx",
+      "category": "ui",
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },
     {
       "path": "apps/web/src/ui/documentVisibility.ts",

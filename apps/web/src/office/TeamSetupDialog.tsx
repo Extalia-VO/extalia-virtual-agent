@@ -103,7 +103,7 @@ export function TeamSetupDialog({ t, agents, workspaceId, workspaceName, scope: 
   pending?: AgentTeam | undefined;
   /** v0.0.30: a team written into the prompt; merged (by name) into the shown team for review. */
   spec?: TeamSpec | undefined;
-  /** v0.0.30: the prompt asks for live Discord reporting (not supported yet; a note says so). */
+  /** v0.0.30: point Discord requests to channel settings. */
   discord?: boolean | undefined;
   /** v0.0.30: every name already used in the office; generated names avoid them. */
   officeNames?: ReadonlySet<string> | undefined;

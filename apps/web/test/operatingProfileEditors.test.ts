@@ -135,6 +135,20 @@ describe('operating profile editors', () => {
     expect(elements(tree).some(node => node.props.role === 'alert' && node.props.children === 'Profile changed. Refresh.')).toBe(true);
     page.close();
   });
+  it('configures a supervisor and worker catalog before creating any workspace', async () => {
+    const props = fixture();
+    props.state = { ...state, workspaces: [] };
+    props.agents.teamModelChoices = vi.fn(async () => ({ runtime: 'extalia-native' as const, models: ['supervisor-model', 'worker-model'], efforts: [] }));
+    const page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.add));
+    change(input(page.draw(), '-team-mode'), 'team');
+    await flush();
+    expect(input(page.draw(), '-model').props.options).toContainEqual({ value: 'supervisor-model', label: 'supervisor-model' });
+    click(button(page.draw(), props.t.operatingProfiles.configureTeam));
+    expect(elements(page.draw()).find(node => node.type === TeamSetupDialog)?.props).toMatchObject({ scope: 'draft', profileDraft: true, workspaceId: null, catalogConnectionId: 'c_example' });
+    page.close();
+  });
+
   it('edits team members as a draft using a real catalog project without project-save callbacks', async () => {
     const props = fixture(), page = mount(OperatingProfilesSection, props);
     page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.add));

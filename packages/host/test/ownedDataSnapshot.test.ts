@@ -217,6 +217,8 @@ describe('Host owned-data snapshot export & dry-run restore preview (AR-20, AR-2
     const ctx = await createTestHost(root, 'source', true);
     const seeded = await seedOwnedHostState(ctx);
 
+    const mapping = { projectLocation: seeded.workspace.projectLocation!, profileId: seeded.operatingProfile.id };
+    await ctx.host.setWorkspaceOperatingProfile!(seeded.workspace.id, mapping);
     const preview = await ctx.host.previewOwnedDataExport!({
       sections: ['schedules', 'missions', 'sessions', 'operatingProfiles', 'workspaces', 'settings'],
     });
@@ -245,6 +247,7 @@ describe('Host owned-data snapshot export & dry-run restore preview (AR-20, AR-2
     const exported = await ctx.host.exportOwnedDataSnapshot!({
       sections: ['schedules', 'missions', 'sessions', 'operatingProfiles', 'workspaces', 'settings'],
     });
+    expect(exported.bundle.entries.find(entry => entry.section === 'workspaces')?.payload.projectOperatingProfiles).toEqual([mapping]);
     expect(exported.omittedSecretFields).toBeGreaterThanOrEqual(2);
     expect(exported.byteLength).toBe(Buffer.byteLength(exported.bundleJson, 'utf8'));
     expect(exported.sha256).toBe(sha256Hex(exported.bundleJson));

@@ -489,6 +489,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   // The card's quick prompt goes into the character's own managed session (a worker's lead); observed agents have none.
   const observeOnly = state?.workflow === 'observe';
   const hasWorkspace = state?.workspaces.some(workspace => workspace.mode !== 'observe');
+  const canStartChat = Boolean(hasWorkspace || state?.connections.length);
   const filteredOut = sourceFilter !== 'all' && sessions.length > 0 && !filteredSessions.length;
   const emptyMessage = filteredOut ? t.office.sourceFilter.noMatches : observeOnly ? t.office.sourceFilter.observeEmpty : t.office.empty;
   const resetSource = () => {
@@ -634,8 +635,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           emptyMessage={!presences.length ? emptyMessage : composer.noneActive}
           emptyAction={filteredOut ? { label: t.office.sourceFilter.reset, onClick: resetSource }
             : board.earlierCount ? { label: composer.showOffline(board.earlierCount), onClick: revealOffline } : undefined}
-          chatLabel={observeOnly ? t.nav.observe : hasWorkspace ? t.office.fallback2d.openChat : t.office.configure}
-          onOpenChat={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}
+          chatLabel={observeOnly ? t.nav.observe : canStartChat ? t.office.fallback2d.openChat : t.office.configure}
+          onOpenChat={observeOnly || canStartChat ? onStartChat : onOpenSettings}
           onOpenMissions={onOpenMissions ? () => onOpenMissions() : undefined}
           onSwitchTo3D={switchTo3D}
         />
@@ -657,8 +658,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           <p>{emptyMessage}</p>
           <div className="row-actions">
             {filteredOut ? <button type="button" className="button" onClick={resetSource}>{t.office.sourceFilter.reset}</button> :
-              <button type="button" className="button" onClick={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}>
-                {observeOnly ? t.nav.observe : hasWorkspace ? t.office.startSession : t.office.configure}
+              <button type="button" className="button" onClick={observeOnly || canStartChat ? onStartChat : onOpenSettings}>
+                {observeOnly ? t.nav.observe : canStartChat ? t.office.startSession : t.office.configure}
               </button>}
             {agents && !filteredOut && <button type="button" className="button" onClick={onOpenAgentSettings ?? onOpenSettings}><Icon name="terminal" />{t.agentApps.title}</button>}
           </div>
@@ -682,8 +683,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           </>}
         {!observeOnly && !filteredOut && agents && <div className="office-team-guide">
           <div className="row-actions" ref={setTeamActionTarget}>
-            {presences.length > 0 && <button type="button" className="button" onClick={hasWorkspace ? onStartChat : onOpenSettings}>
-              <Icon name={hasWorkspace ? 'chat' : 'settings'} />{hasWorkspace ? t.office.openChat : t.office.configure}
+            {presences.length > 0 && <button type="button" className="button" onClick={canStartChat ? onStartChat : onOpenSettings}>
+              <Icon name={canStartChat ? 'chat' : 'settings'} />{canStartChat ? t.office.openChat : t.office.configure}
             </button>}
           </div>
           {hasWorkspace && !board.present.length && teamSupported(agents) && workspaceTeamSupported(agents) && <p className="office-team-guide-text">{composer.teamGuide}</p>}

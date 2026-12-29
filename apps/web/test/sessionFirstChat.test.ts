@@ -85,6 +85,19 @@ describe('Chat-first landing & Office lazy-loading (ADR 0096)', () => {
     expect(nav[0]?.pages).toEqual(['chat', 'office', 'observe']);
   });
 
+  it.each(['en', 'id'] as const)('opens connection setup first, with no folder or appearance step in %s', async locale => {
+    const platform = createMockPlatform({ seed: 'setup', host: 'bridge' });
+    const agents = platform.capabilities.agents!;
+    const t = MESSAGES[locale];
+    const html = renderToStaticMarkup(createElement(SetupWizard, {
+      t, platform, agents, state: await agents.getState(), preferences: DEFAULT_PREFERENCES, onState: vi.fn(), onPreferences: vi.fn(),
+    }));
+    expect(html).toContain('data-setup-step="connection"');
+    expect(html).toContain(t.setup.finish);
+    expect(html).toContain(t.setup.observeOnly);
+    expect(html).not.toContain(t.setup.workspaceTitle);
+  });
+
   it('imports App cleanly without eagerly evaluating OfficePage / WebGL scene modules', async () => {
     const officeModule = await import('../src/App');
     expect(typeof officeModule.App).toBe('function');

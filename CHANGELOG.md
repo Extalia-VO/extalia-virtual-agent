@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.390] - 2026-12-29
+
+- Go straight from a Native connection and model to Chat. Build reusable teams without a project and choose a profile for a workspace, a registered project folder or a session.
+- Clarify private workspace Knowledge boundaries and protect vault assignments across settings changes and restores.
+- Connect Discord in Gateway settings. Map channels by server and category, inherit the team in threads, choose missing assignments privately and identify Discord sessions and worker replies.
+
 ## [0.4.389] - 2026-12-28
 
 - Align the carpet with the floor in meeting rooms A and B and roll the chairs as participants sit down and stand up. Give each meeting a consistent mix of a facilitator, note-takers, listeners and laptop users. Participants pull a closed laptop from under the table before opening it and lighting the screen.

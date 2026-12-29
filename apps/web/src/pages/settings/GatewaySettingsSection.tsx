@@ -21,6 +21,7 @@ import type { Messages } from '../../i18n';
 import { CopyButton } from '../../ui/CopyButton';
 import { Icon } from '../../ui/Icon';
 import { Select } from '../../ui/Select';
+import { DiscordSettings } from './DiscordSettings';
 import './gatewaySettings.css';
 
 const HEALTH_DIMENSIONS = ['transport', 'host', 'runtime', 'progress', 'notification'] as const;
@@ -72,6 +73,8 @@ type Props = {
   t: Messages;
   agents: AgentHostApi;
   state: HostState;
+  profileCatalogRevision?: number;
+  onOpenProfiles?: () => void;
   initialOverview?: GatewayOverview;
   initialInbox?: WorkspaceReportsInboxView;
   initialDiagnostics?: GatewayDiagnosticsView;
@@ -97,7 +100,15 @@ export function GatewaySettingsSection(props: Props) {
       revision,
     });
   }
-  return <GatewaySettingsContent key={revision} {...props} />;
+  const { agents, state, t } = props;
+  const gateway = <GatewaySettingsContent key={revision} {...props} />;
+  if (!agents.discordOverview || !agents.configureDiscord || !agents.discordChannels || !agents.mapDiscordChannel
+    || !agents.unmapDiscordChannel || !agents.listOperatingProfiles) return gateway;
+  return <>
+    <DiscordSettings key={JSON.stringify([revision, props.profileCatalogRevision, state.host.instanceId])} t={t}
+      agents={agents} workspaces={state.workspaces} onOpenProfiles={props.onOpenProfiles} />
+    <details className="discord-advanced"><summary>{t.gatewaySettings.discord.advanced}</summary>{gateway}</details>
+  </>;
 }
 
 function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbox, initialDiagnostics }: Props) {

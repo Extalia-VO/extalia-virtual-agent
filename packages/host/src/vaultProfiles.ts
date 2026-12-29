@@ -5,7 +5,7 @@ import { workspaceCrossAccess, type Workspace } from '@extalia/core';
 import { normalizeAutomaticLearningPolicy, normalizeSaveVaultProfile, type AutomaticLearningPolicy, type SaveVaultProfileInput, type VaultProfilesCatalog } from '@extalia/platform';
 import { validateVaultRoot } from './knowledgeVault.js';
 
-export interface StoredVaultProfiles { profiles: { id: string; name: string; vaultRoot: string | null; minutesEnabled?: boolean; minutesRoot?: string; automaticLearning?: AutomaticLearningPolicy; learningRoot?: string }[] }
+export interface StoredVaultProfiles { profiles: { id: string; name: string; vaultRoot: string | null; privateWorkspaceId?: string; minutesEnabled?: boolean; minutesRoot?: string; automaticLearning?: AutomaticLearningPolicy; learningRoot?: string }[] }
 interface Snapshot { profiles?: StoredVaultProfiles; workspaces: readonly Workspace[]; defaultProfile: { id: string; name: string }; defaultRoot: string }
 export interface VaultProfilesOptions {
   dataDirectory: string;
@@ -58,6 +58,9 @@ export class VaultProfiles {
       || (profile.minutesEnabled !== undefined && typeof profile.minutesEnabled !== 'boolean') || (profile.minutesRoot !== undefined && (typeof profile.minutesRoot !== 'string' || !path.isAbsolute(profile.minutesRoot)))) || new Set(profiles.map(profile => profile.id)).size !== profiles.length)
       throw error('The vault profile registry is invalid. It was left unchanged.');
     for (const profile of profiles) {
+      if (profile.privateWorkspaceId !== undefined && (typeof profile.privateWorkspaceId !== 'string' || !profile.privateWorkspaceId.trim()
+        || profile.id === snapshot.defaultProfile.id))
+        throw error('The private vault reservation is invalid. It was left unchanged.');
       try { normalizeAutomaticLearningPolicy(profile.automaticLearning); }
       catch { throw error('The vault profile learning policy is invalid. It was left unchanged.'); }
       if (profile.learningRoot !== undefined && (typeof profile.learningRoot !== 'string' || !path.isAbsolute(profile.learningRoot)))
@@ -77,6 +80,7 @@ export class VaultProfiles {
       const learningNotesApproved = profile.learningRoot === root
         || (profile.id === defaultId ? this.indexedOwned(snapshot, data, root) : profile.vaultRoot === null);
       return { id: profile.id, name: profile.name,
+      ...(profile.privateWorkspaceId ? { privateWorkspaceId: profile.privateWorkspaceId } : {}),
       kind: profile.id === defaultId ? 'indexed' as const : profile.vaultRoot ? 'custom' as const : 'managed' as const,
       root,
       minutesEnabled: profile.minutesEnabled === false ? false : profile.id === defaultId
@@ -97,7 +101,7 @@ export class VaultProfiles {
   }
   private revision(snapshot: Snapshot): string {
     return createHash('sha256').update(JSON.stringify({ profiles: this.stored(snapshot), defaultProfile: snapshot.defaultProfile,
-      root: snapshot.defaultRoot, workspaces: snapshot.workspaces.map(workspace => [workspace.id, workspace.profileId]).sort() })).digest('hex');
+      root: snapshot.defaultRoot, workspaces: snapshot.workspaces.map(workspace => [workspace.id, workspace.profileId, workspaceCrossAccess(workspace)]).sort() })).digest('hex');
   }
   async list(): Promise<VaultProfilesCatalog> {
     const snapshot = this.options.read();
@@ -110,6 +114,7 @@ export class VaultProfiles {
     if (!path.isAbsolute(root)) throw error('Enter the full path of the vault folder.');
     const snapshot = this.options.read();
     const candidate = await canonical(root);
+    this.assertVaultLocation(snapshot.workspaces, candidate);
     if ((await this.roots(snapshot)).some(profile => profile.id !== snapshot.defaultProfile.id && overlap(candidate, profile.root)))
       throw error('Each profile needs a separate vault folder; vault folders cannot overlap.');
   }
@@ -148,7 +153,12 @@ export class VaultProfiles {
           ? this.indexedOwned(snapshot, await canonical(path.resolve(this.options.dataDirectory)), await canonical(targetRoot))
           : root === null)
         ? await canonical(targetRoot) : learningRoot;
+      const owner = snapshot.workspaces.find(workspace => input.workspaceIds.includes(workspace.id) && workspaceCrossAccess(workspace) === 'isolated');
+      if (owner && input.id && owner.profileId !== id && previous?.privateWorkspaceId !== owner.id)
+        throw error('An isolated workspace can use its own private vault or a new vault.');
+      const privateWorkspaceId = previous?.privateWorkspaceId ?? owner?.id;
       const next = { id, name: input.name, vaultRoot: root, minutesEnabled: input.minutesEnabled, automaticLearning,
+        ...(privateWorkspaceId ? { privateWorkspaceId } : {}),
         ...(approvedLearningRoot !== undefined ? { learningRoot: approvedLearningRoot } : {}),
         ...(isDefault && input.minutesEnabled ? { minutesRoot: await canonical(snapshot.defaultRoot) } : {}) };
       const profiles = { profiles: [...stored.profiles.filter(profile => profile.id !== id), next] };
@@ -160,7 +170,8 @@ export class VaultProfiles {
       const workspaces = snapshot.workspaces.map(workspace => ({ ...workspace,
         profileId: input.workspaceIds.includes(workspace.id) ? id : workspace.profileId === id && !isDefault ? snapshot.defaultProfile.id : workspace.profileId,
       }));
-      this.assertWorkspaceProfileIsolation(workspaces, snapshot.defaultProfile.id);
+      this.assertWorkspaceProfileIsolation(workspaces, snapshot.defaultProfile.id, profiles);
+      if (root) this.assertVaultLocation(workspaces, root, privateWorkspaceId);
       if (this.options.busy()) throw error('Agent work started. Finish it before changing vault profiles.');
       if (this.revision(this.options.read()) !== input.expectedRevision) throw error('Vault profiles changed. Refresh before saving.');
       await this.options.commit(profiles, workspaces);
@@ -168,7 +179,28 @@ export class VaultProfiles {
     } finally { this.changing = false; }
   }
 
-  private assertWorkspaceProfileIsolation(workspaces: readonly Workspace[], defaultProfileId: string): void {
+  // Registered project folders and selected custom vaults are canonicalized by the host.
+  // Neither nesting direction may expose a private folder to the other side.
+  private assertVaultLocation(workspaces: readonly Workspace[], root: string, privateWorkspaceId?: string): void {
+    for (const workspace of workspaces) {
+      const isolated = workspaceCrossAccess(workspace) === 'isolated';
+      if (isolated ? workspace.id === privateWorkspaceId : !privateWorkspaceId) continue;
+      if ([workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])].some(folder => folder && overlap(root, folder)))
+        throw error('A private Knowledge vault or project cannot overlap folders outside its workspace.');
+    }
+  }
+
+  /** Check creation, workspace changes and restores as well as edits made in the vault editor. */
+  assertWorkspaceLayout(workspaces: readonly Workspace[], profiles?: StoredVaultProfiles): void {
+    const snapshot = this.options.read();
+    this.assertWorkspaceProfileIsolation(workspaces, snapshot.defaultProfile.id, profiles);
+    if (!samePath(snapshot.defaultRoot, path.resolve(this.options.dataDirectory, 'vaults', 'default')))
+      this.assertVaultLocation(workspaces, snapshot.defaultRoot);
+    for (const profile of profiles?.profiles ?? []) if (profile.vaultRoot)
+      this.assertVaultLocation(workspaces, profile.vaultRoot, profile.privateWorkspaceId);
+  }
+
+  private assertWorkspaceProfileIsolation(workspaces: readonly Workspace[], defaultProfileId: string, profiles?: StoredVaultProfiles): void {
     const members = new Map<string, Workspace[]>();
     for (const workspace of workspaces) members.set(workspace.profileId, [...(members.get(workspace.profileId) ?? []), workspace]);
     for (const workspace of workspaces) {
@@ -177,12 +209,18 @@ export class VaultProfiles {
       if (workspaceCrossAccess(workspace) === 'isolated' && members.get(workspace.profileId)!.length !== 1)
         throw error('An isolated workspace must be the only workspace assigned to its vault profile.');
     }
+    for (const profile of profiles?.profiles ?? []) {
+      if (!profile.privateWorkspaceId) continue;
+      if (members.get(profile.id)?.some(workspace => workspace.id !== profile.privateWorkspaceId || workspaceCrossAccess(workspace) !== 'isolated'))
+        throw error('A private vault is reserved for its isolated workspace.');
+    }
   }
 
   /** Resolve the current workspace's Knowledge vault without requiring automatic-learning consent. */
   async knowledgeTarget(workspaceId?: string): Promise<{ profileId: string; root: string; revision: string; custom: boolean }> {
     if (this.changing) throw error('Vault profiles are changing. Try again when they have finished.');
     const snapshot = this.options.read();
+    this.assertWorkspaceProfileIsolation(snapshot.workspaces, snapshot.defaultProfile.id, snapshot.profiles);
     const workspace = snapshot.workspaces.find(item => item.id === workspaceId);
     if (workspaceId !== undefined && !workspace) throw error('That workspace no longer exists.');
     // Only an explicitly unbound global observer uses the default. Invalid or
@@ -204,6 +242,9 @@ export class VaultProfiles {
       root = check.path ?? owned;
       if (check.path && !samePath(root, await canonical(selected))) throw error('The vault folder identity changed. Choose it again in Settings.');
       custom = Boolean(check.path);
+      this.assertVaultLocation(snapshot.workspaces, root, stored?.privateWorkspaceId);
+      if ((await this.roots(snapshot)).some(other => other.id !== profileId && overlap(root, other.root)))
+        throw error('Vault folders overlap. Choose separate folders in Settings.');
     }
     const revision = this.revision(snapshot);
     if (this.changing || this.revision(this.options.read()) !== revision) throw error('Vault profiles changed while resolving the workspace Knowledge vault.');
@@ -214,6 +255,7 @@ export class VaultProfiles {
   async policyFor(workspaceId?: string): Promise<{ profileId: string; revision: string; policy: AutomaticLearningPolicy }> {
     if (this.changing) throw error('Vault profiles are changing. Try again when they have finished.');
     const snapshot = this.options.read();
+    this.assertWorkspaceProfileIsolation(snapshot.workspaces, snapshot.defaultProfile.id, snapshot.profiles);
     const workspace = snapshot.workspaces.find(item => item.id === workspaceId);
     if (workspaceId !== undefined && !workspace) throw error('That workspace no longer exists.');
     const profileId = workspace?.profileId ?? snapshot.defaultProfile.id;
@@ -243,6 +285,7 @@ export class VaultProfiles {
     if (purpose !== 'minutes' && purpose !== 'learning') throw error('Choose a supported vault purpose.');
     if (this.changing) throw error('Vault profiles are changing. Try again when they have finished.');
     const snapshot = this.options.read();
+    this.assertWorkspaceProfileIsolation(snapshot.workspaces, snapshot.defaultProfile.id, snapshot.profiles);
     const workspace = snapshot.workspaces.find(item => item.id === workspaceId);
     if (workspaceId !== undefined && !workspace) throw error('That workspace no longer exists.');
     const profile = (await this.roots(snapshot)).find(item => item.id === (workspace?.profileId ?? snapshot.defaultProfile.id));
@@ -256,6 +299,7 @@ export class VaultProfiles {
       const selected = profile.kind === 'indexed' ? snapshot.defaultRoot : this.stored(snapshot).profiles.find(item => item.id === profile.id)!.vaultRoot!;
       const check = await validateVaultRoot(selected, { dataDirectory: data, homeDirectory: this.options.homeDirectory, profile: profile.kind === 'indexed' ? 'default' : profile.id });
       root = check.path ?? owned;
+      this.assertVaultLocation(snapshot.workspaces, root, profile.privateWorkspaceId);
       if (root !== path.resolve(selected)) throw error('The vault folder identity changed. Choose it again in Settings.');
     } else {
       const parent = path.join(data, 'vaults');

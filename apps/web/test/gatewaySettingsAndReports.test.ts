@@ -18,6 +18,7 @@ import { ChatSystemReportCard } from '../src/chat/ChatSystemReportCard';
 import { createMockPlatform } from '../src/host/mockHost';
 import { MESSAGES } from '../src/i18n';
 import { SettingsPage } from '../src/pages/SettingsPage';
+import { DiscordChannelEditor } from '../src/pages/settings/DiscordSettings';
 import { GatewaySettingsSection } from '../src/pages/settings/GatewaySettingsSection';
 import { availableSettingsSections, SETTINGS_SECTIONS } from '../src/pages/settings/settingsSections';
 import { DEFAULT_PREFERENCES } from '../src/preferences';
@@ -106,6 +107,40 @@ afterEach(() => {
 });
 
 describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mocks (GW-WP-17)', () => {
+  it('uses folder suggestions only after selection and clears the folder on workspace changes', async () => {
+    const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
+    const { workspaces } = await agents.getState();
+    const guildId = (await agents.discordOverview!()).guilds[0]!.id;
+    const channel = (await agents.discordChannels!(guildId)).find(item => item.name === 'demo-app')!;
+    const workspace = workspaces.find(item => item.name === channel.name)!;
+    const profile = { id: 'review', name: 'Review' };
+    const onApply = vi.fn();
+    const t = MESSAGES.id;
+    hooks.enabled = true;
+    const render = () => {
+      hooks.index = 0;
+      const form = DiscordChannelEditor({ t, guildId, channel, workspaces, profiles: [profile], busy: false, onApply });
+      const controls = elements(form);
+      return {
+        select: (label: string, value: string) => (controls.find(item => item.props.label === label)!.props.onChange as (value: string) => void)(value),
+        suggest: controls.find(item => String(item.props.className).includes('discord-suggestion'))?.props.onClick as (() => void) | undefined,
+        submit: () => form.props.onSubmit({ preventDefault: vi.fn() }),
+      };
+    };
+    render().submit();
+    expect(onApply).not.toHaveBeenCalled();
+    render().select(t.gatewaySettings.discord.profile, profile.id);
+    const base = { guildId, channelId: channel.id, operatingProfileId: profile.id };
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith(base);
+    render().suggest!();
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith({ ...base, workspaceId: workspace.id, projectLocation: workspace.projectLocation });
+    render().select(t.gatewaySettings.discord.workspace, '');
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith(base);
+  });
+
   it('registers all GATEWAY_HOST_METHODS in AGENT_HOST_METHODS and mockHost', async () => {
     for (const method of GATEWAY_HOST_METHODS) {
       expect(AGENT_HOST_METHODS).toContain(method);

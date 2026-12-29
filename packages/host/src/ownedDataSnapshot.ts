@@ -120,6 +120,7 @@ function toWorkspacePayload(workspace: Workspace): Record<string, unknown> {
     ...(workspace.providerProfileId !== undefined ? { providerProfileId: workspace.providerProfileId } : {}),
     ...(workspace.missionConnectionIds !== undefined ? { missionConnectionIds: [...workspace.missionConnectionIds] } : {}),
     ...(workspace.defaultAgentId !== undefined ? { defaultAgentId: workspace.defaultAgentId } : {}),
+    ...(workspace.projectOperatingProfiles !== undefined ? { projectOperatingProfiles: structuredClone(workspace.projectOperatingProfiles) } : {}),
     ...(workspace.operatingProfileId !== undefined ? { operatingProfileId: workspace.operatingProfileId } : {}),
     ...(workspace.operatingProfileOverrides !== undefined ? { operatingProfileOverrides: structuredClone(workspace.operatingProfileOverrides) } : {}),
     ...(workspace.permissions !== undefined ? { permissions: { ...workspace.permissions } } : {}),

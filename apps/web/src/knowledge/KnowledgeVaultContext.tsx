@@ -45,6 +45,7 @@ export function KnowledgeVaultContext({ t, workspaces, workspaceId, onWorkspace,
         <div className="knowledge-folder-location"><code>{profile!.root}</code><CopyButton text={profile!.root} label={stale ? k.previousLocation : k.location} /></div>
       </dd></div></dl>
       {!stale && <p className="muted small knowledge-connection-browse">{k.browseHint}</p>}
+      {!stale && profile!.privateWorkspaceId && <p className="knowledge-connection-shared"><Icon name="shield" />{t.workspace.crossAccess.privateHint}</p>}
       {!stale && others.length > 0 && <p className="knowledge-connection-shared"><Icon name="users" />{k.shared(others.join(', '))}</p>}
       {configurable && !stale && <details className="knowledge-connection-config">
         <summary aria-disabled={locked || undefined}>{k.configure}</summary>

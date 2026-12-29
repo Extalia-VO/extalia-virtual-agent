@@ -15,9 +15,9 @@ export function workspaceTargetChanged(workspace: Workspace, session?: SessionSu
 }
 
 /** Invalidates suggestions after an in-place settings change without discarding the typed prompt. */
-export function modelChoicesKey(state: Pick<HostState, 'profile' | 'connections'>, workspace?: Workspace, session?: SessionSummary, fallbackConnectionId?: string): string {
+export function modelChoicesKey(state: Pick<HostState, 'profile' | 'connections'>, workspace?: Workspace, session?: SessionSummary, draftConnectionId?: string): string {
   const runtime = sessionRuntime(workspace, session);
-  const connectionId = session ? session.connectionId : workspace ? workspace.providerProfileId : fallbackConnectionId;
+  const connectionId = session ? session.connectionId : draftConnectionId ?? workspace?.providerProfileId;
   const connection = runtime === 'extalia-native' ? state.connections.find(item => item.id === connectionId) : undefined;
   const profile = runtime === 'hermes' ? session?.runtime?.profile ?? workspace?.runtimeProfileId ?? 'default' : undefined;
   const workspaceModel = runtime === 'hermes' && workspace?.runtimeId === 'hermes' && (workspace.runtimeProfileId ?? 'default') === profile ? workspace.runtimeModel : undefined;

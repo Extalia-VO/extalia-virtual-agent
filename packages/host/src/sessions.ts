@@ -9,6 +9,8 @@ import { appendLine, CorruptFileError, isNotFound, readJson, writeJsonAtomic } f
 import { PRIVATE_FILE_MODE } from './paths.js';
 
 export interface SessionRecord {
+  /** Set only at creation by the host-owned Discord connector. */
+  discordOrigin?: boolean;
   operatingProfile?: SessionOperatingProfile;
   id: string;
   /** Owning workspace id, or `null` for an unassigned Extalia Native session. */
@@ -97,7 +99,7 @@ function isRecord(value: unknown): value is SessionRecord {
     ? record.projectLocation === undefined && runtime === undefined
     : typeof record.workspaceId === 'string' && record.workspaceId.length > 0;
   return typeof record.id === 'string' && SESSION_ID_PATTERN.test(record.id)
-    && validWorkspace
+    && validWorkspace && (record.discordOrigin === undefined || typeof record.discordOrigin === 'boolean')
     && ['connectionId', 'title', 'createdAt', 'lastActiveAt'].every(key => typeof record[key] === 'string')
     && (origin === undefined || (Boolean(origin) && typeof origin === 'object' && typeof origin.sourceId === 'string' && typeof origin.title === 'string'))
     && (runtime === undefined || (Boolean(runtime) && typeof runtime === 'object' && runtime.id === 'hermes' && typeof runtime.profile === 'string'

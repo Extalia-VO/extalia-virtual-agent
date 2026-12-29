@@ -4,6 +4,7 @@
  *
  * Browser-safe: zero Node built-ins or runtime/provider imports.
  */
+import type { Workspace } from '@extalia/core';
 import type { GatewayConformanceReport, HostWatchdogStatus } from './gatewayAdapter.js';
 
 export type GatewayProvider = 'discord' | 'telegram' | 'whatsapp' | (string & {});
@@ -936,7 +937,67 @@ export interface GatewayDiagnosticsView {
   whatsappPosture: GatewayWhatsAppPosture;
 }
 
+/** The credential is write-only. Omitting it preserves the configured bot. */
+export interface DiscordConfigInput {
+  enabled: boolean;
+  botToken?: string;
+  /** Opt in to the privileged Message Content intent. Defaults to mentions only. */
+  readAllMessages?: boolean;
+  allowedUserIds: string[];
+}
+
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  category?: string;
+}
+
+/** The channel owns the mapping. Threads inherit it, with independent histories. */
+export interface DiscordMapping {
+  guildId: string;
+  channelId: string;
+  operatingProfileId: string;
+  workspaceId?: string;
+  projectLocation?: string;
+}
+
+export interface DiscordOverview {
+  configured: boolean;
+  enabled: boolean;
+  readAllMessages?: boolean;
+  status: 'disabled' | 'connecting' | 'connected' | 'error';
+  botName?: string;
+  allowedUserIds: string[];
+  guilds: { id: string; name: string }[];
+  mappings: DiscordMapping[];
+}
+
+function projectSlug(name: string): string {
+  return name.normalize('NFC').toLowerCase().replace(/^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s_-]+/u, '').replace(/[\s_-]+/g, '-');
+}
+
+/** A name match is only a suggestion. It never grants access or creates a binding. */
+export function suggestDiscordProject(channelName: string, workspaces: readonly Workspace[]) {
+  const slug = projectSlug(channelName);
+  if (!slug) return undefined;
+  let match: Pick<Required<DiscordMapping>, 'workspaceId' | 'projectLocation'> | undefined;
+  for (const workspace of workspaces) {
+    if (workspace.mode === 'observe' || workspace.runtimeId === 'hermes') continue;
+    for (const location of [workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])]) {
+      if (!location || projectSlug(location.split(/[\\/]/).filter(Boolean).at(-1) ?? '') !== slug) continue;
+      if (match) return undefined;
+      match = { workspaceId: workspace.id, projectLocation: location };
+    }
+  }
+  return match;
+}
+
 export const GATEWAY_HOST_METHODS = [
+  'discordOverview',
+  'configureDiscord',
+  'discordChannels',
+  'mapDiscordChannel',
+  'unmapDiscordChannel',
   'gatewayOverview',
   'gatewayDiagnostics',
   'saveGatewayConnector',

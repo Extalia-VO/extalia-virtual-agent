@@ -2,7 +2,7 @@ import type { AgentHostApi, WorkspaceKnowledgeMethod } from '@extalia/platform';
 import type { DaemonOp, DaemonOperations, DaemonKnowledgeOrdinaryOp, KnowledgeScopedParams } from '@extalia/protocol';
 import { DaemonUnavailableError, type DaemonSidecar } from './daemon/index.js';
 import { KnowledgeService, knowledgeHostMethods, type KnowledgeClient } from './knowledge.js';
-import { KnowledgeEditService, knowledgeEditHostMethods } from './knowledgeEdit.js';
+import { KNOWLEDGE_IMPORT_OP, KnowledgeEditService, knowledgeEditHostMethods } from './knowledgeEdit.js';
 import path from 'node:path';
 
 /** One knowledge thread: spend request deadlines on execution, never on another profile's host queue. */
@@ -48,7 +48,8 @@ export class WorkspaceKnowledge {
       const client = await this.options.daemon.connect();
       if (!client.capabilities.includes('knowledge.scoped')) throw new DaemonUnavailableError('missing_capability');
       return {
-        capabilities: client.capabilities,
+        capabilities: this.options.workspaces(target.profileId).length ? client.capabilities
+          : client.capabilities.filter(op => op !== KNOWLEDGE_IMPORT_OP),
         request: async <O extends Exclude<DaemonOp, 'hello'>>(op: O, params: DaemonOperations[O]['params'], deadlineMs?: number): Promise<DaemonOperations[O]['result']> => {
           if (!op.startsWith('knowledge.') || op === 'knowledge.scoped') throw new Error('Unsupported workspace Knowledge operation.');
           const result = await client.request('knowledge.scoped', {

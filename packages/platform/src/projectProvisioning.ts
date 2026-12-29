@@ -58,6 +58,7 @@ export interface ProjectProvisionPreviewInput {
   folderName?: string;
   targetPath?: string;
   workspaceName?: string;
+  operatingProfileId?: string;
   runtimeId?: RuntimeId;
   connectionId?: string;
   runtimeProfileId?: string;
@@ -76,6 +77,7 @@ export interface ProjectProvisionPreview {
   targetPath: string;
   parentPath: string;
   workspaceName: string;
+  operatingProfile?: { id: string; name: string; revision: number };
   runtimeId: RuntimeId;
   connectionId?: string;
   permissions: WorkspacePermissions;

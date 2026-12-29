@@ -1,3 +1,4 @@
+import { DiscordChat, type DiscordTransportOptions } from './gateway/discordChat.js';
 import { SessionBrowser } from './sessionBrowser.js';
 import { sessionBrowserProject } from '@extalia/platform';
 import { decodeSessionOperatingProfile, decodeOperatingProfile, normalizeOwnedDataBackupId, OPERATING_PROFILE_LIMITS, resolveOperatingProfile, type AgentPersona, type OwnedDataSnapshotSection, type SessionOperatingProfile, type OperatingProfileOverrides } from '@extalia/core';
@@ -183,6 +184,8 @@ interface KnowledgeMeetingSource {
 }
 
 export interface AgentHostOptions {
+  /** Isolated transports for the Discord connector test harness. */
+  discordTransport?: DiscordTransportOptions;
   /** Test harness only; normal hosts poll observed transcripts every two seconds. */
   observationIntervalMs?: number;
   /** Isolated test transport; normal hosts connect only through Codex's existing-server proxy. */
@@ -532,7 +535,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let assigned = false;
   for (const workspace of config.workspaces) if (workspace.crossWorkspaceAccess === 'isolated') {
     const result = assignWorkspaceVaultProfile({ profiles: assignedProfiles, workspaces: assignedWorkspaces, defaultProfile: config.profile }, workspace.id);
-    assignedProfiles = result.profiles; assignedWorkspaces = result.workspaces; assigned ||= result.created;
+    assignedProfiles = result.profiles; assignedWorkspaces = result.workspaces; assigned ||= result.changed;
   }
   if (assigned) {
     config = { ...config, vaultProfiles: assignedProfiles, workspaces: assignedWorkspaces };
@@ -620,6 +623,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   });
   worktreeStore.catch(() => undefined);
   const worktreeFailure = (error: unknown): Error => userError(error instanceof WorktreeError || error instanceof WorkerLeaseError ? error.message : 'The isolated worktree for a write-capable task could not be prepared.');
+  let discord: DiscordChat | undefined;
   let gatewayBridge: GatewayHostBridge | undefined;
   try {
   await missions.initialize(await savedSessions.list());
@@ -973,7 +977,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
   });
   const workspaceKnowledge = new WorkspaceKnowledge({ daemon: knowledgePort,
-    workspaces: profileId => config.workspaces.filter(workspace => workspace.profileId === profileId).map(workspace => workspace.id),
+    // The daemon's legacy import reads only "memory", never the separate isolated memory directory.
+    workspaces: profileId => config.workspaces.filter(workspace => workspace.profileId === profileId && workspaceCrossAccess(workspace) !== 'isolated').map(workspace => workspace.id),
   });
   const knowledgePortFor = (workspaceId?: string) => ({ workspaceId: workspaceId ?? GLOBAL_OBSERVE_WORKSPACE_ID,
     resolve: () => vaultProfiles.knowledgeTarget(workspaceId),
@@ -2055,6 +2060,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     continuedFrom?: SessionRecord['continuedFrom'];
     workspaceBoundary?: string;
     workspaceFileRoot?: string;
+    projectLocation?: string;
     runtime?: SessionRecord['runtime'];
     continuity?: boolean;
     reservedId?: string;
@@ -2082,6 +2088,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       // Names stay unique in the Office: members of a copied default team that another session already uses get new names.
       const ownTeam = input.team ? withDistinctMemberNames(input.team, taken, id) : undefined;
       const created: SessionRecord = {
+        ...(discord?.isCreating(input.clientRequestId) ? { discordOrigin: true } : {}),
         ...(Object.keys(input.operatingSnapshot).length ? { operatingProfile: structuredClone(input.operatingSnapshot) } : {}),
         id,
         workspaceId: input.workspaceId,
@@ -2095,6 +2102,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         ...(input.continuity ? { continuity: true } : {}),
         ...(input.workspaceBoundary !== undefined ? { workspaceBoundary: input.workspaceBoundary } : {}),
         ...(input.workspaceFileRoot !== undefined ? { workspaceFileRoot: input.workspaceFileRoot } : {}),
+        ...(input.projectLocation ? { projectLocation: input.projectLocation } : {}),
         ...(input.continuedFrom ? { continuedFrom: input.continuedFrom } : {}),
         ...(input.runtime ? { runtime: input.runtime } : {}),
         ...(Object.keys(input.options).length ? { options: input.options } : {}),
@@ -2133,14 +2141,26 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     const creationRevision = workspaceChangeRevision;
     const creationOperatingRevision = operatingChangeRevision;
+    const { operatingProfile: leadOverride, clientRequestId, connectionId, operatingProfileId, projectLocation, ...plainOptions } = sessionOptions;
+    if (connectionId !== undefined) throw userError('Connection overrides apply only to unassigned sessions.');
+    if ((projectLocation || operatingProfileId) && workspaceRuntime(workspace) !== 'extalia-native') {
+      throw userError('Project folders and agent profiles require Extalia Native.');
+    }
+    if (projectLocation) {
+      try { workspace = sessionProjectWorkspace(workspace, { projectLocation }); }
+      catch (error) { throw userError((error as Error).message); }
+    }
     workspace = effectiveOperatingWorkspace(workspace);
+    // A reviewed handover keeps its reviewed defaults. New chats can override the
+    // folder preset, which in turn supersedes workspace persona overrides.
+    const selectedProfile = operatingProfileId ?? (!reservedHandoverId && !continuedFrom
+      ? workspace.projectOperatingProfiles?.find(row => row.projectLocation === workspace.projectLocation)?.profileId : undefined);
+    if (selectedProfile) {
+      workspace = effectiveOperatingWorkspace({ ...workspace, operatingProfileId: selectedProfile, operatingProfileOverrides: {} });
+    }
     team = initialSessionTeam(workspace.team, team);
     if (explicitConnectionId) workspace = { ...workspace, providerProfileId: explicitConnectionId };
     const operating = operatingResolution(workspace);
-    const { operatingProfile: leadOverride, clientRequestId, connectionId: ignoredConnectionId, operatingProfileId: ignoredProfileId, ...plainOptions } = sessionOptions;
-    if (ignoredConnectionId !== undefined || ignoredProfileId !== undefined) {
-      throw userError('Connection and operating profile overrides apply only to unassigned sessions.');
-    }
     if (leadOverride && workspaceRuntime(workspace) !== 'extalia-native') throw userError('Operating personalities require an Extalia Native session.');
     // Handover options were reviewed against their explicit target connection. Omitted
     // effort means that connection's own default, never an unrelated preset's effort.
@@ -2164,6 +2184,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     const model = sessionOptions.model ?? (hermes ? workspace.runtimeModel : undefined);
     const createFingerprint = clientRequestId ? continuityDigest({
       workspaceId: workspace.id, connectionId: connection?.id ?? '', options: sessionOptions,
+      ...(projectLocation ? { projectLocation } : {}),
       operatingProfile: operatingSnapshot, team: team ?? null,
     }) : undefined;
     return persistNewManagedSession({
@@ -2175,6 +2196,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       options: sessionOptions,
       continuedFrom,
       ...(!hermes ? { workspaceBoundary: workspaceSessionBoundaryKey(workspace.id, config.workspaces), workspaceFileRoot: workspace.projectLocation } : {}),
+      ...(projectLocation ? { projectLocation } : {}),
       ...(hermes ? { runtime: { id: 'hermes' as const, profile: workspace.runtimeProfileId ?? 'default' } } : {}),
       ...(reservedHandoverId ? { continuity: true, reservedId: reservedHandoverId } : {}),
       ...(clientRequestId ? { clientRequestId, createFingerprint } : {}),
@@ -2194,6 +2216,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   /** Create an unassigned Extalia Native session with zero workspace or filesystem grants. */
   async function openUnassignedSession(title: string, sessionOptions: SessionOptions = {}): Promise<SessionRecord> {
     if (operatingMutations) throw userError('Operating defaults are changing. Retry after the preset is saved.');
+    const creationOperatingRevision = operatingChangeRevision;
+    if (sessionOptions.projectLocation !== undefined) throw userError('Choose a workspace before selecting a project folder.');
     const { connectionId, operatingProfileId, clientRequestId, operatingProfile: leadOverride, team: requestedTeam, ...plainOptions } = sessionOptions;
     let resolvedOperating: ReturnType<typeof resolveOperatingProfile> | undefined;
     if (operatingProfileId) {
@@ -2232,6 +2256,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       options: checkedOptions,
       workspaceBoundary: UNASSIGNED_SESSION_BOUNDARY,
       ...(clientRequestId ? { clientRequestId, createFingerprint } : {}),
+      assertFresh: () => {
+        if (operatingProfileId && creationOperatingRevision !== operatingChangeRevision) throw userError('Operating defaults changed. Review the profile and retry.');
+      },
       startedEvent: { ...(checkedOptions.model ? { model: checkedOptions.model } : {}) },
     });
   }
@@ -2429,7 +2456,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (!grant || member.models.some(model => !grant.allowedModels.includes(model))) throw userError('A profile member needs an approved saved connection and model.');
       }
     }
-    if (defaults.model && defaults.team?.allowedModels.length && !defaults.team.allowedModels.includes(defaults.model)) throw userError('The lead model must belong to the team approved model list.');
+    // The supervisor model comes from the selected connection or its explicit
+    // override. The worker allowlist is validated separately by decodeAgentTeam.
   }
   function applyLeadPersona(snapshot: SessionOperatingProfile | undefined, patch: { lead?: AgentPersona | null }): SessionOperatingProfile | undefined {
     if (patch.lead === undefined) return snapshot;
@@ -2685,6 +2713,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     let permissions: WorkspacePermissions;
     let crossWorkspaceAccess: WorkspaceCrossAccess;
     let workspaceName: string;
+    const preset = rawInput.operatingProfileId !== undefined ? operatingProfiles.find(item => item.id === rawInput.operatingProfileId) : undefined;
+    if (rawInput.operatingProfileId !== undefined) {
+      if (!preset || rawInput.runtimeId === 'hermes') throw userError('Choose a saved Extalia Native profile.');
+      if (inspected.existingWorkspace) throw userError('An existing workspace keeps its profile. Clear this choice or change it in Settings.');
+      validateOperatingReferences(preset.defaults);
+    }
 
     if (inspected.existingWorkspace) {
       const existing = effectiveOperatingWorkspace(inspected.existingWorkspace);
@@ -2746,6 +2780,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         updatedAt: dryRunStamp,
       });
       if (!dryRun.ok) throw userError(dryRun.errors.join(' '));
+      // Reject conflicts before any project folders, templates or Git metadata are written.
+      if (crossWorkspaceAccess === 'isolated') dryRun.value.profileId = 'private-preview';
+      vaultProfiles.assertWorkspaceLayout([...config.workspaces, dryRun.value], config.vaultProfiles);
     }
 
     const plannedActions: ProjectPlannedAction[] = [];
@@ -2773,6 +2810,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       parentPath: inspected.parentPath,
       folderExists: inspected.folderExists,
       workspaceName,
+      ...(preset ? { operatingProfile: { id: preset.id, name: preset.name, revision: preset.revision } } : {}),
       runtimeId,
       ...(connectionId ? { connectionId } : {}),
       ...(runtimeProfileId ? { runtimeProfileId } : {}),
@@ -2855,7 +2893,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (workspace.mode === 'observe') throw userError('Enable full Extalia for this workspace in Settings before starting a managed session.');
     let normalized: SessionOptions;
     try { normalized = normalizeSessionOptions(raw); } catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid session options.'); }
-    const { connectionId: _connectionId, operatingProfileId: _operatingProfileId, clientRequestId: _clientRequestId, ...checked } = normalized;
+    const { connectionId: _connectionId, operatingProfileId: _operatingProfileId, projectLocation: _projectLocation, clientRequestId: _clientRequestId, ...checked } = normalized;
     if (checked.permissionMode && workspaceRuntime(workspace) === 'hermes' && !HERMES_PERMISSION_MODES.includes(checked.permissionMode)) {
       throw userError('Hermes Agent manages its own approvals, so only the workspace permission mode applies to Hermes sessions.');
     }
@@ -4128,6 +4166,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
   });
 
+  const discordChat = () => {
+    assertHostOpen();
+    if (!discord) throw userError('Discord storage is unavailable.');
+    return discord;
+  };
   const host: AgentHostApi = {
     async listOperatingProfiles() { assertHostOpen(); return structuredClone(operatingProfiles); },
     async saveOperatingProfile(raw) {
@@ -4152,7 +4195,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       assertHostOpen();
       await withOperatingChange(async () => {
         await persistence.run(() => operatingProfileStore.delete(id, expectedRevision, () => {
-          if (config.workspaces.some(workspace => workspace.operatingProfileId === id)) throw userError('Choose another operating profile for its workspaces before deleting it.');
+          if (config.workspaces.some(workspace => workspace.operatingProfileId === id || workspace.projectOperatingProfiles?.some(row => row.profileId === id))) throw userError('Choose another operating profile for its workspaces before deleting it.');
         }));
         operatingProfiles = operatingProfiles.filter(item => item.id !== id);
       });
@@ -4164,8 +4207,22 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const current = config.workspaces.find(item => item.id === workspaceId);
         if (!current) throw userError('That workspace no longer exists.');
         if (current.mode === 'observe' || workspaceRuntime(current) !== 'extalia-native') throw userError('Operating profiles require a managed Extalia Native workspace.');
-        const { operatingProfileId: _id, operatingProfileOverrides: _overrides, ...base } = current;
-        const next = { ...base, ...(selection.profileId ? { operatingProfileId: selection.profileId, operatingProfileOverrides: selection.overrides ?? {} } : {}), updatedAt: now() };
+        let next: Workspace;
+        if (selection.projectLocation) {
+          const { projectOperatingProfiles, ...base } = current;
+          const roots = [current.projectLocation, ...(current.additionalProjectLocations ?? [])];
+          if (!roots.includes(selection.projectLocation)) throw userError('Choose a registered project folder in this workspace.');
+          const rows = (projectOperatingProfiles ?? []).filter(row => row.projectLocation !== selection.projectLocation);
+          if (selection.profileId) {
+            const preset = operatingResolution({ ...base, operatingProfileId: selection.profileId, operatingProfileOverrides: {} });
+            validateOperatingReferences(preset.defaults);
+            rows.push({ projectLocation: selection.projectLocation, profileId: selection.profileId });
+          }
+          next = { ...base, ...(rows.length ? { projectOperatingProfiles: rows } : {}), updatedAt: now() };
+        } else {
+          const { operatingProfileId: _id, operatingProfileOverrides: _overrides, ...base } = current;
+          next = { ...base, ...(selection.profileId ? { operatingProfileId: selection.profileId, operatingProfileOverrides: selection.overrides ?? {} } : {}), updatedAt: now() };
+        }
         const effective = effectiveOperatingWorkspace(next);
         validateOperatingReferences(operatingResolution(next).defaults);
         if (effective.providerProfileId) findConnection(effective.providerProfileId);
@@ -4320,7 +4377,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         }
         const stamp = now();
         const inherited = existing?.operatingProfileId ? effectiveOperatingWorkspace(existing) : undefined;
-        if (inherited && (mode === 'observe' || hermes)) throw userError('Remove the operating profile before changing this workspace to another runtime or observe mode.');
+        if (input.operatingProfileId !== undefined && existing) throw userError('Use the profile picker to update an existing workspace.');
+        const projectOperatingProfiles = existing?.projectOperatingProfiles?.filter(row => folderSet.has(row.projectLocation));
+        if ((inherited || input.operatingProfileId || projectOperatingProfiles?.length) && (mode === 'observe' || hermes)) throw userError('Remove the operating profile before changing this workspace to another runtime or observe mode.');
         const operatingOverrides = existing?.operatingProfileId ? { ...existing.operatingProfileOverrides,
           ...(input.connectionId !== undefined && input.connectionId !== inherited?.providerProfileId ? { connectionId: input.connectionId } : {}),
           ...(input.runtimeModel && input.runtimeModel !== inherited?.runtimeModel ? { model: input.runtimeModel } : {}) } : undefined;
@@ -4330,12 +4389,15 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...runtime, ...(allowed !== undefined ? { missionConnectionIds: allowed } : {}), permissions: input.permissions ?? DEFAULT_PERMISSIONS,
           additionalProjectLocations, crossWorkspaceAccess: input.crossWorkspaceAccess ?? existing?.crossWorkspaceAccess ?? 'read-only',
           ...(existing?.operatingProfileId ? { operatingProfileId: existing.operatingProfileId, operatingProfileOverrides: operatingOverrides } : {}),
+          ...(input.operatingProfileId !== undefined ? { operatingProfileId: input.operatingProfileId } : {}),
+          ...(projectOperatingProfiles?.length ? { projectOperatingProfiles } : {}),
           // The default team is edited with `saveWorkspaceTeam`; editing the workspace keeps it.
           ...(existing?.team ? { team: existing.team } : {}),
           ...(integrationGate ? { integrationGate } : {}),
           createdAt: existing?.createdAt ?? stamp, updatedAt: stamp,
         });
         if (!result.ok) throw userError(result.errors.join(' '));
+        if (input.operatingProfileId) validateOperatingReferences(operatingResolution(result.value).defaults);
         validateTeamConnections(result.value.team, result.value);
         await validateHermesTeam(result.value.team, result.value);
         if (existing && effectiveMissionPolicy(effectiveOperatingWorkspace(existing)) !== effectiveMissionPolicy(effectiveOperatingWorkspace(result.value))) assertMissionPolicyEditable(existing.id, await sessions.list());
@@ -4343,10 +4405,15 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           if (existing?.providerProfileId) result.value.providerProfileId = existing.providerProfileId;
           else delete result.value.providerProfileId;
         }
+        // Changing visibility switches the destination, never the contents of either vault.
+        // In particular an open single-member Obsidian profile is not a private vault.
+        if (existing && (workspaceCrossAccess(existing) === 'isolated') !== (workspaceCrossAccess(result.value) === 'isolated'))
+          result.value.profileId = config.profile.id;
         const nextWorkspaces = existing ? config.workspaces.map(item => item.id === result.value.id ? result.value : item) : [...config.workspaces, result.value];
         if (workspaceBoundaryKey(config.workspaces) !== workspaceBoundaryKey(nextWorkspaces)) await assertWorkspaceBoundaryEditable();
         const assignment = result.value.crossWorkspaceAccess === 'isolated'
           ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, result.value.id) : undefined;
+        vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
         const previous = config;
         const next = { ...config, workspaces: assignment?.workspaces ?? nextWorkspaces,
           ...(assignment ? { vaultProfiles: assignment.profiles } : {}) };
@@ -4490,6 +4557,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               profileId: config.profile.id,
               name: snapshot.workspaceName,
               projectLocation: canonicalTarget,
+              ...(snapshot.operatingProfile ? { operatingProfileId: snapshot.operatingProfile.id } : {}),
               ...runtimeFields,
               permissions: snapshot.permissions,
               additionalProjectLocations: [],
@@ -4505,6 +4573,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const assignment = decoded.value.crossWorkspaceAccess === 'isolated'
               ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, decoded.value.id)
               : undefined;
+            vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
             const previous = config;
             const next = {
               ...config,
@@ -5085,6 +5154,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       let normalizedInput: SessionOptions;
       try { normalizedInput = normalizeSessionOptions(sessionOptions); }
       catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid session options.'); }
+      if (normalizedInput.projectLocation !== undefined) throw userError('Change the folder through session settings.');
       if (normalizedInput.connectionId !== undefined || normalizedInput.operatingProfileId !== undefined || normalizedInput.clientRequestId !== undefined) {
         throw userError('Connection, operating profile preset and request id cannot be changed after session creation.');
       }
@@ -6211,6 +6281,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       try {
       const record = await sessions.get(sessionId);
       if (!record) throw userError('That session no longer exists.');
+      // Bind replies only to the exact host-created request. Local follow-ups,
+      // schedules and unrelated sessions never publish to a Discord channel.
+      const discordTurn = discord?.admission(clientRequestId);
+      if (discordTurn) discordTurn.check(summary(record));
       if (clientRequestId && record.lastAcceptedRequestId === clientRequestId) {
         if (record.lastAcceptedRequestFingerprint !== requestFingerprint) {
           throw userError('That request id was already used for a different prompt.');
@@ -6326,6 +6400,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (closing || controller.signal.aborted) throw userError('The host is shutting down.');
         // Both built-in Native provider APIs accept typed images. Persist exactly the composed text,
         // including attachment notices, while retaining no image bytes in saved model history.
+        if (discordTurn) discordTurn.check(summary(record));
         const acceptedText = composeTurn(prompt, turnAttachments(files), { images: true }).text;
         await sessions.writeMessages(sessionId, [...history, { role: 'user', text: acceptedText }]);
         if (clientRequestId && requestFingerprint) {
@@ -6545,8 +6620,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             return result;
           },
         }));
-        const sessionGrants = grants.get(sessionId) ?? new Set<ToolAccess>();
-        grants.set(sessionId, sessionGrants);
+        // Discord owners may share a conversation. Never inherit or publish another actor's write approvals.
+        const sessionGrants = discordTurn ? new Set<ToolAccess>() : grants.get(sessionId) ?? new Set<ToolAccess>();
+        if (!discordTurn) grants.set(sessionId, sessionGrants);
         /** Approvals of the lead and of write members share the session's one pending slot (writers run one at a time). */
         const askUser = (request: ApprovalRequest) => new Promise<ApprovalOutcome>(resolve => {
           const current = runs.get(sessionId);
@@ -6563,6 +6639,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             generation: workspaceChangeRevision,
           });
           current.pending = { approvalId: request.approvalId, resolve: outcome => { delete current.pending; resolve(outcome); } };
+          discordTurn?.reply(discordTurn.copy.approval);
         });
         const verifyApprovalEffect = async (request: ApprovalRequest & { decision: ApprovalOutcome }): Promise<{ ok: true } | { ok: false; message: string }> => {
           const argumentsJson = canonicalArgumentsJson(request.input);
@@ -6770,7 +6847,14 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         }) : undefined;
         if (contextArchive) tools.push(contextArchive.readTool());
         const providers = new Map<TaskTier, ModelProvider>();
+        const workerReply = (id: string, text: string) => {
+          const member = liveTeam?.members.find(item => item.id === id);
+          if (discordTurn && member && text.trim()) discordTurn.reply(text, member.name);
+        };
         const delegationOptions: DelegationOptions = {
+          onWorkerResult: (id, outcome, text) => {
+            if (outcome === 'completed') workerReply(id, text);
+          },
           ...(operatingSnapshot ? { operatingProfile: { purpose: operatingSnapshot.purpose, personality: operatingSnapshot.personality } } : {}),
           prepareWorkerRequest: (member: TeamMember | undefined, agentId: string) => prepareContextFor(member?.connectionId ?? record.connectionId, true, agentId),
           contextForWorker: (member, agentId) => {
@@ -6874,6 +6958,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(delegationOptions.operatingProfile ? { operatingProfile: delegationOptions.operatingProfile } : {}),
           emit: async (body, agentId) => {
             if (workspace && body.type === 'meeting.started') await prepareMeetingNote();
+            if (agentId && body.type === 'meeting.contribution') workerReply(agentId, body.text);
             await publish(sessionId, body, agentId, undefined, { strict: true });
           },
           emitWorkerEvent: delegationOptions.emit,
@@ -7015,6 +7100,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             await releaseNotes();
             await sessions.update(sessionId, { lastActiveAt: now() }).catch(() => undefined);
             await writeChains.get(sessionId);
+            if (discordTurn && !closing) {
+              const final = completed?.history.at(-1);
+              discordTurn.reply(final?.role === 'assistant' && final.text.trim()
+                ? final.text : completed ? discordTurn.copy.done : discordTurn.copy.failed);
+            }
             const savedScheduledFailure = scheduledFailurePublication ? await scheduledFailurePublication : false;
             if (retryHistory && savedScheduledFailure && scheduledAdmission && scheduledProviderGate?.retryableBeforeResponse
               && !closing && !controller.signal.aborted && runs.get(sessionId) === run) {
@@ -8019,10 +8109,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (config.workspaces.some(item => item.id === decoded.value.id)) {
         throw new Error(`Workspace "${decoded.value.id}" already exists.`);
       }
+      // Backups carry workspace metadata, not authority to adopt another workspace's vault.
+      if (decoded.value.crossWorkspaceAccess === 'isolated') decoded.value.profileId = config.profile.id;
       const nextWorkspaces = [...config.workspaces, decoded.value];
       const assignment = decoded.value.crossWorkspaceAccess === 'isolated'
         ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, decoded.value.id)
         : undefined;
+      vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
       config = {
         ...config,
         workspaces: assignment?.workspaces ?? nextWorkspaces,
@@ -8257,6 +8350,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       await Promise.all(observations.summaries().map(source => observedMemory?.afterPersisted(source.id, observedMemoryHint(source.id))));
       return result;
     }),
+    discordOverview: async () => discordChat().overview(),
+    configureDiscord: async input => discordChat().configure(input),
+    discordChannels: async guild => discordChat().channels(guild),
+    mapDiscordChannel: async input => discordChat().map(input),
+    unmapDiscordChannel: async (guild, channel) => discordChat().unmap(guild, channel),
     gatewayOverview: async () => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
@@ -8406,7 +8504,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         throw userError(error instanceof Error ? error.message : 'Could not revoke mission waiver.');
       }
     },
-  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
+  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'unmapDiscordChannel' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
 
   workMemory = new WorkMemory({ backend: rustLearning, directory: path.join(layout.state, 'work-memory-outbox'),
     resolve: resolveWorkMemory, authorizeCapture: authorizeWorkMemoryCapture, persist: operation => persistence.run(operation),
@@ -8427,6 +8525,24 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await Promise.all(observations.summaries().map(source => observedMemory!.afterPersisted(source.id, observedMemoryHint(source.id))));
   await workMemory.replayPending(undefined, 64).catch(() => undefined);
   await learningRecovery.restoreQueued();
+  if (gatewayBridge) {
+    try {
+      discord = new DiscordChat(gatewayBridge.store, secrets, {
+        api: host, profiles: () => operatingProfiles, workspaces: () => config.workspaces,
+        boundary: id => {
+          const { profileId } = findWorkspace(id);
+          const vault = profileId === config.profile.id ? config.knowledge?.vaultRoot ?? knowledgeVault.defaultRoot()
+            : config.vaultProfiles?.profiles.find(profile => profile.id === profileId)?.vaultRoot;
+          return continuityDigest([workspaceSessionBoundaryKey(id, config.workspaces), profileId, vault]);
+        },
+        session: async id => {
+          const record = await sessions.get(id);
+          return record ? summary(record) : undefined;
+        },
+      }, options.discordTransport);
+      void discord.start();
+    } catch { console.warn('Discord chat storage unavailable.'); }
+  }
 
   let closePromise: Promise<void> | undefined;
   return {
@@ -8441,6 +8557,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     close() { return closePromise ??= (async () => {
       closing = true;
+      discord?.close();
       for (const evaluation of skillEvaluationRuns.values()) evaluation.abort();
       const schedulesClosed = generalSchedules?.close();
       const learningClosed = learningSchedule.close();

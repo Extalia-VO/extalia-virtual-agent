@@ -20,6 +20,8 @@ export interface VaultProfile {
   minutesEnabled: boolean;
   automaticLearning: AutomaticLearningPolicy;
   workspaceIds: string[];
+  /** Host-owned reservation persists while the workspace is open. */
+  privateWorkspaceId?: string;
 }
 export interface VaultProfilesCatalog {
   revision: string;

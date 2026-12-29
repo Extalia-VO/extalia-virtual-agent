@@ -54,9 +54,9 @@ or claiming a live-provider certification.
 
 ```
 First install
-  launch → Splash → setup only (no sidebar, Office or Chat)
-         → (1) Extalia Native connection or (2) Hermes Agent
-           or (3) Observe only: profile → optional project folder → agent apps
+  launch → Splash → Native connection → test → select model → Chat without a folder
+         → or guided setup for appearance, projects and Hermes Agent
+           or Observe only: profile → optional project folder → agent apps
          → 3D Office
 
 Observe only → Settings → Set up full Extalia
@@ -64,8 +64,8 @@ Observe only → Settings → Set up full Extalia
              → same project identity and retained observed history
 
 Already set up
-  launch → Splash → 3D Office, every time (the last page is not remembered;
-  the last-used workspace is, while it still exists)
+  launch → Splash → Chat by default for managed sessions, Office by preference or for Observe
+  (remember the last-used workspace while it exists)
 
 Host unreachable or slow
   launch → Splash → recovery panel (Retry, copyable diagnostics)
@@ -392,6 +392,8 @@ for example when one runs out of quota.
    `pnpm check`.
 
 ## 11. Status tracker
+
+- Implemented locally (Codex, 2026-12-29) · [Native teams and Discord](../adr/0102-discord-channel-teams.md) in SetupWizard, Chat, Office, VaultProfiles and the Gateway host. Native setup finishes in Chat. Folder and session choices can override a workspace team. Private vaults retain ownership across mode changes. Simulated Discord and inference tests cover five workers, distinct thread sessions, restart and unmapped choices. Next, verify [live server delivery](../getting-started/discord.md) and responsive layouts on a host with browser access.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · Meeting rooms A and B. Align chair and foot support, animate arrival and departure, and assign stable meeting equipment with hand contacts. Verified entry and departure for 24 seats and checked the laptop opening sequence in a 3D preview.
 

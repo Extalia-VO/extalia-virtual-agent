@@ -16,6 +16,23 @@
 
 > **Aturan interpretasi:** Dokumen ini mendeskripsikan *target state* dan perubahan yang diusulkan. Tidak boleh digunakan untuk mengklaim kemampuan yang belum lulus acceptance. PRD/ADR existing tetap kanonis untuk kontrak keamanan dan kapabilitas; perubahan yang bertentangan harus diputuskan melalui ADR dan pembaruan tracker, bukan diganti diam-diam. Contoh nama organisasi, kanal, dan project di bawah adalah ilustrasi konfigurasi pengguna, bukan data yang perlu di-hardcode ke kode atau fixture repository publik.
 
+### Hasil implementasi lokal v0.4.390 · 29 Desember 2026
+
+- Instalasi Native dimulai dari koneksi dan pemilihan model. Chat tanpa project
+  membuat sesi dan karakter Office. Profil tim dapat disiapkan sebelum ada folder.
+- Pilihan profil per sesi atau channel mengungguli pilihan folder, lalu default
+  workspace. Sesi lama menyimpan konfigurasi tim saat sesi dibuat.
+- Workspace privat memakai vault tersendiri. Saat beralih ke mode terbuka,
+  catatan privat tetap di vault asal. Mode terbuka mendukung vault Obsidian bersama.
+- Bot Discord mengenali pemilik yang didaftarkan di Extalia. Pengaturan menampilkan
+  kategori dan channel. Thread mewarisi profil dan project dari channel induk,
+  dengan riwayat terpisah. Pemilihan pertama dilakukan secara privat di Discord.
+  Nama folder yang cocok hanya menjadi saran sampai pemilik mengonfirmasinya.
+- [ADR 0102](../adr/0102-discord-channel-teams.md) mencatat batas akses.
+  Pengujian lokal memakai host Native dan simulasi transport untuk lima worker.
+  [Uji langsung](../getting-started/discord.md) dengan bot dan provider eksternal
+  masih diperlukan. Bagian baseline berikut mendokumentasikan kondisi versi lama.
+
 ### Catatan Rekonsiliasi Baseline (v0.4.353)
 
 Audit terhadap `main` pada `v0.4.353` menunjukkan fondasi yang sudah tersedia dan celah utama menuju target di atas:

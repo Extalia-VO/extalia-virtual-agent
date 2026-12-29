@@ -50,13 +50,21 @@ export function createMockOperatingProfiles(options: { state: HostState; snapsho
     async deleteOperatingProfile(id, expectedRevision) {
       await options.latency();
       if (profiles.get(id)?.revision !== expectedRevision) throw new Error('Profile changed. Refresh before deleting.');
-      if (options.state.workspaces.some(item => item.operatingProfileId === id)) throw new Error('Remove project assignments before deleting this profile.');
+      if (options.state.workspaces.some(item => item.operatingProfileId === id || item.projectOperatingProfiles?.some(row => row.profileId === id))) throw new Error('Remove project assignments before deleting this profile.');
       profiles.delete(id);
     },
     async setWorkspaceOperatingProfile(id, raw) {
       await options.latency();
       const selected = normalizeWorkspaceOperatingProfile(raw), item = workspace(id);
       if (selected.profileId && !profiles.has(selected.profileId)) throw new Error('That agent profile no longer exists.');
+      if (selected.projectLocation) {
+        if (![item.projectLocation, ...(item.additionalProjectLocations ?? [])].includes(selected.projectLocation)) throw new Error('Choose a registered project folder.');
+        const rows = (item.projectOperatingProfiles ?? []).filter(row => row.projectLocation !== selected.projectLocation);
+        if (selected.profileId) rows.push({ projectLocation: selected.projectLocation, profileId: selected.profileId });
+        if (rows.length) item.projectOperatingProfiles = rows; else delete item.projectOperatingProfiles;
+        item.updatedAt = new Date().toISOString();
+        return options.snapshot();
+      }
       if (!base.has(id)) base.set(id, { connectionId: item.providerProfileId, ...(item.team ? { team: structuredClone(item.team) } : {}) });
       if (selected.profileId) {
         validate(profiles.get(selected.profileId)!); item.operatingProfileId = selected.profileId;
@@ -84,9 +92,15 @@ export function createMockOperatingProfiles(options: { state: HostState; snapsho
   };
   return {
     api,
-    prepareSession(item: SessionSummary, project: Workspace, requested: SessionOptions) {
-      if (!project.operatingProfileId && requested.operatingProfile === undefined) return;
-      const resolved = resolveOperatingProfile(source(project), project.operatingProfileOverrides);
+    preset(id: string) {
+      const profile = profiles.get(id);
+      if (!profile) throw new Error('That agent profile no longer exists.');
+      validate(profile);
+      return profile;
+    },
+    prepareSession(item: SessionSummary, project: Workspace | null, requested: SessionOptions, preset?: OperatingProfile) {
+      if (!preset && !project?.operatingProfileId && requested.operatingProfile === undefined) return;
+      const resolved = resolveOperatingProfile(preset ?? (project ? source(project) : undefined), preset ? undefined : project?.operatingProfileOverrides);
       const snapshot = resolved.snapshot;
       if (requested.operatingProfile?.lead === null) delete snapshot.lead;
       else if (requested.operatingProfile?.lead) snapshot.lead = { ...snapshot.lead, ...requested.operatingProfile.lead };
@@ -96,11 +110,23 @@ export function createMockOperatingProfiles(options: { state: HostState; snapsho
       item.options = { ...(resolved.defaults.model ? { model: resolved.defaults.model } : {}), ...(resolved.defaults.effort ? { effort: resolved.defaults.effort } : {}), ...options };
     },
     beforeWorkspaceSave(item: Workspace | undefined, input: WorkspaceInput) {
-      if (!item?.operatingProfileId) return;
+      if (input.operatingProfileId !== undefined) {
+        if (item || input.mode === 'observe' || input.runtimeId === 'hermes') throw new Error('Choose a new managed Native workspace.');
+        this.preset(input.operatingProfileId);
+      }
+      if (!item?.operatingProfileId && !item?.projectOperatingProfiles?.length) return;
       if (input.mode === 'observe' || input.runtimeId === 'hermes') throw new Error('Remove the agent profile before changing runtime.');
-      if (input.connectionId !== undefined && input.connectionId !== item.providerProfileId) item.operatingProfileOverrides = { ...item.operatingProfileOverrides, connectionId: input.connectionId };
+      if (item.operatingProfileId && input.connectionId !== undefined && input.connectionId !== item.providerProfileId) item.operatingProfileOverrides = { ...item.operatingProfileOverrides, connectionId: input.connectionId };
     },
-    afterWorkspaceSave(item: Workspace) { if (item.operatingProfileId) apply(item); },
+    afterWorkspaceSave(item: Workspace, initialId?: string) {
+      if (initialId) {
+        base.set(item.id, { connectionId: item.providerProfileId });
+        item.operatingProfileId = initialId;
+      }
+      const roots = [item.projectLocation, ...(item.additionalProjectLocations ?? [])];
+      if (item.projectOperatingProfiles) item.projectOperatingProfiles = item.projectOperatingProfiles.filter(row => roots.includes(row.projectLocation));
+      if (item.operatingProfileId) apply(item);
+    },
     savedWorkspaceTeam(item: Workspace, team: Workspace['team'] | null) {
       if (!item.operatingProfileId) return;
       item.operatingProfileOverrides = { ...item.operatingProfileOverrides, team: team ?? null }; apply(item);
