@@ -2393,9 +2393,9 @@
     {
       "path": "packages/host/src/service.ts",
       "category": "legacy-backend",
-      "sha256": "9aa2c75979d2a54a1836d02fd56338dd785767b30bf200a61298a8adcc42c778",
-      "loc": 8701,
-      "bytes": 580006,
+      "sha256": "9307694ddd4c6408ca040af040ed6553eab02d35c81c83fb4b0ddccb622d9a45",
+      "loc": 8703,
+      "bytes": 580158,
       "effectKinds": [
         "node-builtin",
         "runtime-call"

@@ -7115,11 +7115,6 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             await releaseNotes();
             await sessions.update(sessionId, { lastActiveAt: now() }).catch(() => undefined);
             await writeChains.get(sessionId);
-            if (gatewayTurn && !closing) {
-              const final = completed?.history.at(-1);
-              gatewayTurn.reply(final?.role === 'assistant' && final.text.trim()
-                ? final.text : completed ? gatewayTurn.copy.done : gatewayTurn.copy.failed);
-            }
             const savedScheduledFailure = scheduledFailurePublication ? await scheduledFailurePublication : false;
             if (retryHistory && savedScheduledFailure && scheduledAdmission && scheduledProviderGate?.retryableBeforeResponse
               && !closing && !controller.signal.aborted && runs.get(sessionId) === run) {
@@ -7152,6 +7147,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               if (!closing) await publish(sessionId, { type: 'tool.completed', tool: 'automatic_learning', kind: 'knowledge', label: 'Learning capture not confirmed', ok: false,
                 output: 'The completed task remains saved. Its deferred learning capture was not confirmed; inspect retained learning records before retrying.' }).catch(() => undefined);
             } finally { finishRun(sessionId); settleRun(); }
+            // A recipient can reply or reset immediately. Publish only once
+            // both the transcript and the host's busy state have settled.
+            if (gatewayTurn && !closing) {
+              const final = completed?.history.at(-1);
+              gatewayTurn.reply(final?.role === 'assistant' && final.text.trim()
+                ? final.text : completed ? gatewayTurn.copy.done : gatewayTurn.copy.failed);
+            }
             if (completed && anchor && !controller.signal.aborted) {
               const answer = completed.history.at(-1);
               if (answer?.role === 'assistant' && answer.text.trim()) followupSuggestions.prepareNative({

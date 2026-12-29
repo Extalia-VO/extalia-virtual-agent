@@ -35,7 +35,7 @@ class Socket {
   }
 }
 
-async function setup(workerCount = 0, hooks = true) {
+async function setup(workerCount = 0, hooks = true, echo = false) {
   const root = await temp(), home = path.join(root, 'home'), project = path.join(root, 'sample');
   const data = path.join(root, 'data'), base = path.join(root, 'main');
   await Promise.all([home, project, base].map(dir => mkdir(dir)));
@@ -54,10 +54,12 @@ async function setup(workerCount = 0, hooks = true) {
         const body = JSON.parse(String(init?.body)) as { model: string; messages: { role: string; content: string }[] };
         requests.push(body.model);
         const worker = body.model === 'worker-model';
+        const latest = body.messages.filter(item => item.role === 'user').at(-1)?.content;
+        const answer = echo ? 'Reply ' + JSON.stringify(latest ?? '').match(/case-\d+/)?.[0] : 'Final answer.';
         const call = workerCount && !worker && !body.messages.some(msg => msg.role === 'tool');
         const delta = call ? { tool_calls: members.map((member, index) => ({
           index, id: 'call-' + index, function: { name: 'delegate_task', arguments: JSON.stringify({ member: member.id, task: 'Review this example.' }) },
-        })) } : { content: worker ? 'Worker findings.' : 'Final answer.' };
+        })) } : { content: worker ? 'Worker findings.' : answer };
         return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
           { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -106,7 +108,7 @@ async function setup(workerCount = 0, hooks = true) {
   await runtime.host.configureDiscord!({ enabled: true, botToken: token, allowedUserIds: [user] });
   sockets.at(-1)!.ready();
   const send = (id: string, target = thread, data = {}) => sockets.at(-1)!.frame(0, {
-    id, channel_id: target, guild_id: guild, author: { id: user }, content: `<@${bot}> Review this example`, type: 0, ...data,
+    id, channel_id: target, guild_id: guild, author: { id: user }, content: `<@${bot}> Review this example${echo ? ' case-' + id : ''}`, type: 0, ...data,
   }, 'MESSAGE_CREATE');
   return {
     data, sent, requests, sockets, send, mapping, members, get host() { return runtime.host; },
@@ -124,7 +126,7 @@ async function setup(workerCount = 0, hooks = true) {
 }
 
 it('discovers categories, rejects unregistered roots, isolates each thread and resumes only its own binding after restart', async () => {
-  const h = await setup();
+  const h = await setup(0, true, true);
   expect(await h.host.discordChannels!(guild)).toEqual([{ id: channel, name: parent.name, category: 'Projects', categoryId: '10' }]);
   await expect(h.host.mapDiscordChannel!({ ...h.mapping, projectLocation: '/outside' })).rejects.toThrow();
   await expect(h.host.mapDiscordChannel!({ ...h.mapping, channelId: thread })).rejects.toThrow();
@@ -136,18 +138,21 @@ it('discovers categories, rejects unregistered roots, isolates each thread and r
   h.send('102', thread, { content: 'No mention' });
   h.send('103');
   h.send('103');
-  expect((await h.wait(1)).content).toBe('Final answer.');
+  expect((await h.wait(1)).content).toBe('Reply case-103');
+  expect(h.requests).toEqual(['lead-model']);
   h.send('104', channel);
-  await h.wait(2);
+  expect((await h.wait(2)).content).toBe('Reply case-104');
+  expect(h.requests).toEqual(['lead-model', 'lead-model']);
   expect(h.sent.map(s => s.route)).toEqual([`/channels/${thread}/messages`, `/channels/${channel}/messages`]);
   const sessions = (await h.host.getState()).sessions;
   expect(sessions).toHaveLength(2);
+  expect(sessions.every(session => !session.running)).toBe(true);
   for (const item of sessions) expect(item).toMatchObject({ discordOrigin: true, workspaceId: h.mapping.workspaceId,
     projectLocation: h.mapping.projectLocation, operatingProfile: { id: h.mapping.operatingProfileId } });
   await h.restart();
   h.send('103');
   h.send('105');
-  expect((await h.wait(3)).content).toBe('Final answer.');
+  expect((await h.wait(3)).content).toBe('Reply case-105');
   expect(h.requests).toHaveLength(3);
   expect((await h.host.getState()).sessions.map(s => s.id).sort()).toEqual(sessions.map(s => s.id).sort());
   const db = await readFile(path.join(h.data, 'state', 'gateway.sqlite'));
