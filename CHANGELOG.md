@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.390] - 2026-12-29
+
+- Use simpler room, tree and character geometry at building scale. Zoom in for detail. The FPS readout now offers Auto, Normal and Light graphics on Web and Desktop.
+- Explore the 2D Office from a fixed angle without WebGL. Select an agent at a desk, check current work or pending approvals and open the session.
+
 ## [0.4.389] - 2026-12-28
 
 - Align the carpet with the floor in meeting rooms A and B and roll the chairs as participants sit down and stand up. Give each meeting a consistent mix of a facilitator, note-takers, listeners and laptop users. Participants pull a closed laptop from under the table before opening it and lighting the screen.

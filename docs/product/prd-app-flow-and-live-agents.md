@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-29) · Office graphics profiles, distance-based building detail and fixed-angle 2D studios. Verified reduced WebGL submissions and keyboard selection, paging and session opening without WebGL. [Measurements and physical-device checks](../bench/office-adaptive.md) track the open 30, 60 and 100 FPS targets.
+
 - Implemented locally (GPT and Gemini, 2026-12-28) · Meeting rooms A and B. Align chair and foot support, animate arrival and departure, and assign stable meeting equipment with hand contacts. Verified entry and departure for 24 seats and checked the laptop opening sequence in a 3D preview.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · Tailored the three published Office garments in Blender with Astra review. The GLBs contain the collar, lining, waist, sleeve weights and seated skirt shapes. Removed arm weights from suit trousers and checked both typing views. Refined the casual trouser seat, cuffs and soles. Only the shared neck edge and undershirt need runtime fitting. Reviewed the production avatar components from front, side and back, including walking, typing and sitting at several heights.

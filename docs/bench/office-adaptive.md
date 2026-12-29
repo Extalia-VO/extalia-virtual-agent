@@ -1,11 +1,35 @@
 # Progressive Office rendering
 
-The Office starts at the 1080-pixel render tier, then attempts sharper tiers when
-foreground throughput permits. It adapts to observed frame throughput, not
-network bandwidth or a device-model allowlist. This is a rendering change;
-agent execution, sessions and GLB files are unchanged.
+## Graphics profiles
 
-## Resolution policy
+The selector beside the FPS counter persists Auto, Normal or Light locally. Web
+and Desktop share the same renderer. Agent execution, session state, seating and
+walking simulation remain independent of graphics quality.
+
+- **Auto** starts with a WebGL renderer hint. Integrated, mobile and software
+  renderers generally start on Light. An explicit high-end match such as
+  Apple M3 Max starts on Normal. When the renderer is unknown, Auto uses display
+  density and hardware concurrency. Three consecutive foreground samples below
+  30 FPS after warm-up and outside asset loading switch Auto to Light for the
+  remainder of the application session. Either manual selection overrides Auto.
+- **Normal** starts at 1080 pixels and targets 60 FPS. After observing at least
+  97 FPS in a foreground window it uses 100 FPS as a stretch target. The display
+  refresh rate and browser timing still bound the number of presented frames.
+- **Light** targets 30 FPS with a fixed ceiling of 720 pixels on the short edge,
+  921,600 total pixels and native DPR up to 1. It disables directional shadows,
+  live fixture beams and screen spill lights, uses simple vehicle models and
+  allows up to four road cars. Baked lighting remains available on detailed floors.
+
+In Building view, below 18 CSS pixels per metre, two merged surfaces show the
+room layout, stairs, desks, chairs and lights through the facade. At 22 px/m or
+when opening a floor, the original interior returns. The gap prevents flicker.
+Distant planting uses instanced foliage and trunks. Normal keeps foreground
+specimens detailed. Unselected avatars below 27 CSS pixels use one animated
+draw each and recover their detailed rigs at 32 pixels or on selection.
+Detailed interiors stay mounted for instant access, so memory savings can be
+smaller than reductions in rendering work.
+
+## Normal resolution policy
 
 | Physical short-edge ceiling | Live fixture beams | Shadow map | Maximum traffic cars |
 | --- | --- | --- | --- |
@@ -22,15 +46,14 @@ not be supersampled to claim 4K. DOM text and controls keep their native
 resolution. Higher quality is a ceiling, not a promise that every device can
 reach it.
 
-The controller pursues 60 FPS; it does not cap the frame loop or higher display
-refresh rates. Three stable slow foreground windows permit an adjacent resolution
+The controller leaves the frame loop uncapped. Three stable slow foreground windows permit an adjacent resolution
 trial. The lower resolution survives only when three warmed candidate windows
 save both at least 10% and 2 ms per frame. Ineffective or unstable trials restore
 the confirmed resolution and wait 60 foreground windows before retrying.
 Lights, shadow settings, geometry detail and traffic remain fixed across these
 pixel-only trials. The old 480-pixel fallback has been removed.
 
-Six windows near 60 FPS can start a sharper-resolution trial. A periodic trial
+Six windows near the active target can start a sharper-resolution trial. A periodic trial
 also checks whether sharpness can be restored when a CPU-bound scene remains
 below 60 FPS. An expensive restoration rolls back and waits 60 foreground
 windows. Camera, composition, size, visibility and context changes invalidate
@@ -136,6 +159,49 @@ deletion warnings when surviving meshes release pre-restoration listeners.
 These cleanup warnings require separate observation from JavaScript errors,
 missing geometry or stopped frames; successful rendering alone does not prove
 the absence of a memory leak.
+
+## Building measurement on 2026-12-29
+
+These are WebGL submissions per frame from Chromium with SwiftShader, using
+the same noon camera (zoom 8.96), 1366 × 768 viewport, 1268 × 632 drawing
+buffer, DPR 1, one mock agent plus two staff, traffic seed 20261030 and
+automatic camera off. The initial and Normal captures below include the
+directional shadow refresh. Light has no directional shadow pass.
+
+| Settled sample | Draw calls | Triangles |
+| --- | ---: | ---: |
+| 0.4.389 (f8a6966) | 2,849 | 10,744,218 |
+| Normal | 1,069 | 1,938,284 |
+| Light | 571 | 850,619 |
+
+Main-pass samples without a shadow refresh were about 2,128 draws and 5.89M
+triangles on the original build and 717 draws and 1.17M triangles on Normal.
+Counts can vary with movement, avatar assets and traffic. SwiftShader is a
+software renderer. These measurements establish workload reductions only.
+FPS on integrated graphics and Apple Silicon, crowded scenes, night lighting
+and close-up views still require physical-device testing.
+
+### Hardware checks
+
+For a live profile test, serve the QA build and run each graphics setting on
+the target laptop. The example uses 24 mock agents. Repeat at the display's
+actual DPR, also with one agent, and compare with the visible foreground
+counter on the shipped application. Keep automatic camera off. Check both
+the median and slowest windows, renderer identity, visibility and resolution.
+Inspect each report for software rendering and errors before using its FPS.
+
+```sh
+for profile in light normal auto; do
+  node tooling/bench/office-frame-cost.mjs --url http://127.0.0.1:5400 \
+    --graphics "$profile" --views campus --times day,night --office-load 24 \
+    --dpr 1 --windows 3 --seconds 10 --output "output/office/$profile.json"
+done
+```
+
+Using `--graphics` alone preserves the live drawing-buffer policy. The
+original `--ratios` experiment pins Normal, as does the resolution controller
+test in `office-adaptive.mjs`. A 100 FPS presentation check requires a
+high-refresh display with its high-refresh mode enabled.
 
 ## Reproducible browser comparison
 
