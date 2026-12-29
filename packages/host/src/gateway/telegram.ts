@@ -1,7 +1,7 @@
 /**
  * Official Telegram Bot API Connector (Universal Gateway v2 M2, Issue #139: GW-WP-11..12).
  *
- * Implements PRD §9, §12, §15, §18.3, and §20.3 (GW-AT-036..055):
+ * Implements PRD `9, `12, `15, `18.3, and `20.3 (GW-AT-036..055):
  * - Verified `getMe` bot identity with opaque `secretRef` (never raw token persistence).
  * - Mutually exclusive transport per connector (`webhook` with timingSafeEqual secret header
  *   validation & payload bounds OR single-leader `getUpdates` polling advancing offset only
@@ -431,7 +431,7 @@ export function isTelegramForwardedMessage(message: TelegramMessage): boolean {
 }
 
 /**
- * Strict slash command parser (PRD §9.5): `/command` or `/command@BotUsername`.
+ * Strict slash command parser (PRD `9.5): `/command` or `/command@BotUsername`.
  * Rejects fuzzy prefixes and commands explicitly targeted at a different bot.
  */
 export function parseTelegramCommand(
@@ -457,7 +457,7 @@ export function parseTelegramCommand(
 }
 
 /**
- * Evaluates P0 text-first / P1 bounded media policy (PRD §9.6, GW-AT-050).
+ * Evaluates P0 text-first / P1 bounded media policy (PRD `9.6, GW-AT-050).
  * Never performs any workspace file write.
  */
 export function evaluateTelegramMedia(
@@ -618,11 +618,12 @@ export function formatTelegramText(
     while (cursor < textToChunk.length) {
       let end = Math.min(cursor + maxLength, textToChunk.length);
       if (end < textToChunk.length) {
-        const lastNewline = textToChunk.lastIndexOf('\n', end);
+        const lastNewline = textToChunk.lastIndexOf('\n', end - 1);
         if (lastNewline > cursor + Math.floor(maxLength / 2)) {
           end = lastNewline + 1;
         }
       }
+      if (end < textToChunk.length && /[\uD800-\uDBFF]/u.test(textToChunk[end - 1]!)) end--;
       chunks.push(textToChunk.slice(cursor, end));
       cursor = end;
     }
@@ -632,7 +633,7 @@ export function formatTelegramText(
 }
 
 /**
- * Renders an honest heartbeat summary (PRD §9.7, §12.2, GW-AT-054).
+ * Renders an honest heartbeat summary (PRD `9.7, `12.2, GW-AT-054).
  * Distinguishes a valid live runtime lease from observed progress; never claims
  * fake progress or declares failure solely from silence.
  */
@@ -670,7 +671,7 @@ export function renderTelegramHeartbeat(input: {
 
 /**
  * Renders a concise Telegram milestone summary for an autonomous Knowledge/Skills/Meeting/Schedule
- * report (PRD §11.7, GW-AT-055). Preserves indexed vs unindexed and candidate vs active truth.
+ * report (PRD `11.7, GW-AT-055). Preserves indexed vs unindexed and candidate vs active truth.
  */
 export function renderTelegramAutonomousReport(report: WorkspaceSystemReport): string {
   const lines = [
@@ -716,7 +717,7 @@ export function renderTelegramAutonomousReport(report: WorkspaceSystemReport): s
 
 /**
  * Evaluates whether a milestone or heartbeat should be emitted under the chat's
- * notification profile and coalescing thresholds (PRD §9.7).
+ * notification profile and coalescing thresholds (PRD `9.7).
  */
 export function shouldEmitTelegramUpdate(input: {
   profile: TelegramNotificationProfile;
@@ -983,7 +984,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Rotates bot token: increments lease epoch & policyVersion, verifies new `getMe`,
-   * fences stale transport owners, and invalidates stale callbacks (PRD §9.8).
+   * fences stale transport owners, and invalidates stale callbacks (PRD `9.8).
    */
   async rotateBotToken(input: {
     connectorId: string;
@@ -1077,7 +1078,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Authenticates an inbound Telegram webhook request (PRD §9.2, GW-AT-037, GW-AT-039).
+   * Authenticates an inbound Telegram webhook request (PRD `9.2, GW-AT-037, GW-AT-039).
    * Enforces webhook-only mode, payload size bounds, and `timingSafeEqual` comparison
    * of `X-Telegram-Bot-Api-Secret-Token`.
    */
@@ -1143,7 +1144,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Single-leader `getUpdates` polling loop step (PRD §9.2, GW-AT-038, GW-AT-039).
+   * Single-leader `getUpdates` polling loop step (PRD `9.2, GW-AT-038, GW-AT-039).
    * Persists `committed_offset = update_id + 1` ONLY AFTER durable inbox admission succeeds.
    */
   async pollUpdates(input: {
@@ -1241,7 +1242,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Checks group privacy mode admission (PRD §9.2, §9.5, GW-AT-044).
+   * Checks group privacy mode admission (PRD `9.2, `9.5, GW-AT-044).
    * In group/supergroup chats, admits ONLY explicit `/command[@BotUsername]`,
    * explicit `@BotUsername` mention, or reply to a bot-owned message.
    */
@@ -1389,7 +1390,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Issues a short, single-use opaque server-side callback token bound to actor, chat,
-   * thread, workspace, session, action, policyRevision, and expiry (PRD §9.4, GW-AT-047).
+   * thread, workspace, session, action, policyRevision, and expiry (PRD `9.4, GW-AT-047).
    */
   issueCallbackAction(input: {
     connectorId: string;
@@ -1562,7 +1563,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Handles all 18 Telegram commands (PRD §9.4, GW-AT-040, GW-AT-041, GW-AT-045, GW-AT-048).
+   * Handles all 18 Telegram commands (PRD `9.4, GW-AT-040, GW-AT-041, GW-AT-045, GW-AT-048).
    */
   async handleCommand(ctx: TelegramCommandContext): Promise<TelegramCommandResponse> {
     const state = this.getTransportState(ctx.connectorId);
@@ -2318,7 +2319,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Permanently disables a blocked/kicked Telegram destination without falling back
-   * to any other chat or topic (PRD §9.8, GW-AT-053).
+   * to any other chat or topic (PRD `9.8, GW-AT-053).
    */
   handleDestinationBlocked(input: {
     connectorId: string;
@@ -2437,6 +2438,15 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     method: string,
     body?: Record<string, unknown>,
   ): Promise<T> {
+    return new TelegramBotApi(this.fetchImpl, this.apiBaseUrl).call<T>(token, method, body);
+  }
+}
+
+/** Shared Bot API response classification for the adapter and interactive Native chat. */
+export class TelegramBotApi {
+  constructor(private fetchImpl: TelegramFetch, private apiBaseUrl = 'https://api.telegram.org') {}
+
+  async call<T>(token: string, method: string, body?: Record<string, unknown>): Promise<T> {
     const url = `${this.apiBaseUrl}/bot${token}/${method}`;
     let response: Awaited<ReturnType<TelegramFetch>>;
     try {
@@ -2444,12 +2454,9 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         method: body ? 'POST' : 'GET',
         ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
       });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new TelegramApiError(
-        'ambiguous-timeout',
-        `Telegram ${method} transport error: ${sanitizeGatewayText(message, { maxLength: 300 }).text}`,
-      );
+    } catch {
+      // A thrown fetch error may contain the entire token-bearing request URL.
+      throw new TelegramApiError('ambiguous-timeout', 'Telegram ' + method + ' transport error');
     }
 
     let parsed: {

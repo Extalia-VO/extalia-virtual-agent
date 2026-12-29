@@ -89,7 +89,7 @@ export class DiscordRest {
     return rows.filter(row => snowflake(row.id) && parentTypes.has(row.type) && (!row.guild_id || row.guild_id === guildId))
       .sort((a, b) => (categories.get(a.parent_id ?? '')?.position ?? -1) - (categories.get(b.parent_id ?? '')?.position ?? -1)
         || (a.position ?? 0) - (b.position ?? 0))
-      .map(({ id, name, parent_id }) => ({ id, name, category: categories.get(parent_id ?? '')?.name }));
+      .map(({ id, name, parent_id }) => ({ id, name, category: categories.get(parent_id ?? '')?.name, categoryId: parent_id }));
   }
 
   async destination(guildId: string, target: string): Promise<DiscordDestination> {

@@ -1,5 +1,5 @@
-import type { OperatingProfile, Workspace } from '@extalia/core';
-import type { AgentHostApi, DiscordConfigInput, DiscordMapping, DiscordOverview, SessionSummary } from '@extalia/platform';
+import type { DiscordConfigInput, DiscordMapping, DiscordOverview } from '@extalia/platform';
+import { NativeChat, nativeChatBoundary, type NativeChatHost } from './nativeChat.js';
 import { randomUUID } from 'node:crypto';
 import type { SecretStore } from '../secrets.js';
 import type { GatewayStore } from './store.js';
@@ -8,14 +8,6 @@ import { DiscordPicker, discordMessages, type IncomingPrompt } from './discordPi
 import { connectDiscord, discordError, DiscordRest, snowflake, type DiscordSocketFactory } from './discordTransport.js';
 
 export interface DiscordTransportOptions { fetch?: DiscordFetchFn; socket?: DiscordSocketFactory }
-interface Host {
-  api: Pick<AgentHostApi, 'createSession' | 'sendPrompt' | 'getProfile'>;
-  session: (id: string) => Promise<SessionSummary | undefined>;
-  profiles: () => readonly OperatingProfile[];
-  workspaces: () => readonly Workspace[];
-  /** Returns the authoritative host boundary including all folder grants. */
-  boundary: (id: string) => string;
-}
 interface Bot {
   botId: string;
   botName: string;
@@ -33,12 +25,6 @@ interface Message {
   content: string;
 }
 interface Route { mapping: DiscordMapping; revision: string; boundary: string }
-interface Turn {
-  copy: typeof discordMessages.en;
-  check: (session: SessionSummary) => void;
-  reply: (text: string, worker?: string) => void;
-}
-
 const tokenRef = (id: string) => `discord.bot.${id}`;
 const missing = () => discordError('Choose a current Native workspace, registered folder and agent profile.');
 const unavailable = () => discordError('Discord is unavailable. Check your bot token, connection and server permissions.');
@@ -54,13 +40,12 @@ export class DiscordChat {
   private generation = 0;
   private closed = false;
   private editing = false;
-  private readonly creating = new Set<string>();
-  private readonly admissions = new Map<string, Turn>();
+  private readonly native: NativeChat;
   private readonly lanes = new Map<string, Promise<void>>();
-  private readonly deliveries = new Map<string, Promise<void>>();
 
-  constructor(private store: GatewayStore, private secrets: SecretStore, private host: Host,
+  constructor(private store: GatewayStore, private secrets: SecretStore, private host: NativeChatHost,
     private transport: DiscordTransportOptions = {}) {
+    this.native = new NativeChat('discord', store, host);
     store.database.exec(`
       CREATE TABLE IF NOT EXISTS discord_chat_config (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings TEXT NOT NULL
@@ -86,8 +71,8 @@ export class DiscordChat {
     }
   }
 
-  isCreating(id?: string) { return !!id && this.creating.has(id); }
-  admission(id?: string) { return id ? this.admissions.get(id) : undefined; }
+  isCreating(id?: string) { return this.native.isCreating(id); }
+  admission(id?: string) { return this.native.admission(id); }
 
   private invalidate() {
     this.generation++;
@@ -113,6 +98,7 @@ export class DiscordChat {
         prompt => prompt.priorRevision !== this.route(prompt)?.revision, async (prompt, mapping) => {
           if (!authorized(prompt.userId) || prompt.priorRevision !== this.route(prompt)?.revision) return;
           this.save(mapping, prompt.userId);
+          if (!prompt.text) return;
           const revision = this.route(prompt)?.revision;
           await this.enqueue(prompt.target, async () => {
             if (this.route(prompt)?.revision === revision) await this.submit(prompt, rest);
@@ -144,7 +130,11 @@ export class DiscordChat {
     const bot = this.config;
     const mappings = bot ? this.store.database.prepare('SELECT mapping FROM discord_chat_channels WHERE bot = ?')
       .all(bot.botId).map(row => JSON.parse(String(row.mapping)) as DiscordMapping) : [];
-    return { enabled: !!bot?.enabled, configured: !!bot, status: this.status, botName: bot?.botName,
+    const reviewChannelIds = mappings.filter(mapping => {
+      const route = this.route(mapping);
+      return !route || !this.valid(route);
+    }).map(mapping => mapping.channelId);
+    return { reviewChannelIds, enabled: !!bot?.enabled, configured: !!bot, status: this.status, botName: bot?.botName,
       allowedUserIds: [...bot?.allowedUserIds ?? []], readAllMessages: !!bot?.readAllMessages, guilds: [], mappings };
   }
 
@@ -206,15 +196,8 @@ export class DiscordChat {
   }
 
   private validate(m: DiscordMapping) {
-    if (!snowflake(m?.guildId) || !snowflake(m.channelId) || !this.host.profiles().some(p => p.id === m.operatingProfileId)) throw missing();
-    if (m.workspaceId === undefined) {
-      if (m.projectLocation !== undefined) throw missing();
-      return '';
-    }
-    const w = this.host.workspaces().find(w => w.id === m.workspaceId);
-    if (!w || w.mode === 'observe' || w.runtimeId === 'hermes'
-      || (m.projectLocation !== undefined && (!m.projectLocation || ![w.projectLocation, ...w.additionalProjectLocations ?? []].includes(m.projectLocation)))) throw missing();
-    return this.host.boundary(w.id);
+    if (!snowflake(m?.guildId) || !snowflake(m.channelId)) throw missing();
+    return nativeChatBoundary(this.host, m, missing);
   }
 
   private valid(route: Route) {
@@ -228,18 +211,36 @@ export class DiscordChat {
       .run(this.config.botId, guild, channel);
   }
 
-  private save(input: DiscordMapping, actor: string) {
+  private save(input: DiscordMapping, actor: string, inTransaction = false) {
     const boundary = this.validate(input);
     const { guildId, channelId, operatingProfileId, workspaceId, projectLocation } = input;
     const mapping = JSON.stringify({ guildId, channelId, operatingProfileId, workspaceId, projectLocation });
     const previous = this.route(input);
     if (previous && JSON.stringify(previous.mapping) === mapping && previous.boundary === boundary) return;
-    this.store.transaction(() => {
+    const write = () => {
       this.remove(guildId, channelId);
       this.store.database.prepare('INSERT INTO discord_chat_channels VALUES(?,?,?,?,?,?)')
         .run(this.config!.botId, guildId, channelId, randomUUID(), mapping, boundary);
       this.store.recordAudit({ actor, action: 'discord.chat.map', resource: channelId, outcome: 'saved', at: new Date().toISOString() });
+    };
+    if (inTransaction) write();
+    else this.store.transaction(write);
+  }
+
+  async assign(rows: DiscordMapping[]) {
+    const guild = rows?.[0]?.guildId;
+    if (!guild || !Array.isArray(rows) || rows.length > 500 || rows.some(row => row?.guildId !== guild)
+      || new Set(rows.map(row => row.channelId)).size !== rows.length) throw missing();
+    const generation = this.generation;
+    const available = new Set((await this.channels(guild)).map(channel => channel.id));
+    if (this.generation !== generation) throw paused();
+    this.store.transaction(() => {
+      for (const row of rows) {
+        if (!available.has(row.channelId) || this.route(row)) throw paused();
+        this.save(row, 'local', true);
+      }
     });
+    return this.overview();
   }
 
   async map(input: DiscordMapping) {
@@ -277,6 +278,26 @@ export class DiscordChat {
       const route = this.route(to);
       const prompt: IncomingPrompt = { ...to, userId: m.author!.id, priorRevision: route?.revision, text,
         language: profile.preferences.language === 'id' ? 'id' : 'en' };
+      const copy = discordMessages[prompt.language];
+      const command = text.toLowerCase();
+      if (command === '!help') return rest.bot(prompt.target, copy.help);
+      if (command === '!team') return picker.ask({ ...prompt, text: '' });
+      if (command === '!new') {
+        if (!route || !this.valid(route)) return picker.ask({ ...prompt, text: '' });
+        const db = this.store.database;
+        const row = db.prepare('SELECT session FROM discord_chat_sessions WHERE revision = ? AND target = ?')
+          .get(route.revision, to.target);
+        if (row) {
+          const session = await this.host.session(String(row.session));
+          if (this.rest !== rest || route.revision !== this.route(to)?.revision) return;
+          if (session?.running) return rest.bot(to.target, copy.busy);
+          db.prepare('DELETE FROM discord_chat_sessions WHERE revision = ? AND target = ? AND session = ?')
+            .run(route.revision, to.target, String(row.session));
+          this.store.recordAudit({ actor: prompt.userId, action: 'discord.chat.reset', resource: to.target,
+            outcome: 'saved', at: new Date().toISOString() });
+        }
+        return rest.bot(to.target, copy.reset);
+      }
       if (!route || !this.valid(route)) return picker.ask(prompt);
       return this.submit(prompt, rest);
     });
@@ -296,52 +317,12 @@ export class DiscordChat {
       catch { return false; }
     };
     if (!current()) return rest.bot(prompt.target, copy.review);
-    try {
-      const db = this.store.database;
-      const binding = db.prepare('SELECT session FROM discord_chat_sessions WHERE revision = ? AND target = ?').get(revision, prompt.target);
-      const { workspaceId, projectLocation, operatingProfileId } = mapping;
-      let session = binding ? await this.host.session(String(binding.session)) : undefined;
-      if (!current()) return;
-      if (!session) {
-        const id = randomUUID();
-        this.creating.add(id);
-        try {
-          session = await this.host.api.createSession(workspaceId ?? null, {
-            operatingProfileId, projectLocation, clientRequestId: id, permissionMode: 'ask',
-          });
-        } finally { this.creating.delete(id); }
-        if (!current()) return;
-        db.prepare('INSERT OR REPLACE INTO discord_chat_sessions VALUES(?,?,?)').run(revision, prompt.target, session.id);
-      }
-      const sessionId = session.id;
-      const check = (record: SessionSummary) => {
-        if (!current() || record.id !== sessionId || !record.discordOrigin || record.workspaceId !== (workspaceId ?? null)
-          || record.runtime || record.projectLocation !== projectLocation || record.workspaceReviewRequired
-          || record.operatingProfile?.id !== operatingProfileId || record.options?.permissionMode !== 'ask') throw paused();
-      };
-      check(session);
-      if (session.running) return rest.bot(prompt.target, copy.busy);
-      const requestId = randomUUID();
-      this.admissions.set(requestId, {
-        check, copy,
-        reply: (answer, worker) => {
-          if (!current()) return;
-          const next = (this.deliveries.get(sessionId) ?? Promise.resolve())
-            .then(() => rest.reply(prompt, bot.botId, answer, current, worker))
-            .catch(() => this.auditFailure('send', generation));
-          this.deliveries.set(sessionId, next);
-          void next.then(() => { if (this.deliveries.get(sessionId) === next) this.deliveries.delete(sessionId); });
-        },
-      });
-      try {
-        this.store.recordAudit({ actor: prompt.userId, action: 'discord.chat.submit', resource: prompt.target,
-          metadata: { guildId: prompt.guildId, channelId: prompt.channelId, sessionId }, outcome: 'requested', at: new Date().toISOString() });
-        await this.host.api.sendPrompt(sessionId, prompt.text, { clientRequestId: requestId });
-      }
-      finally { this.admissions.delete(requestId); }
-    } catch {
-      this.auditFailure('admission', generation);
-      if (current()) await rest.bot(prompt.target, copy.error);
-    }
+    await this.native.submit({
+      revision, mapping, copy, actor: prompt.userId, target: prompt.target, text: prompt.text,
+      metadata: { guildId: prompt.guildId, channelId: prompt.channelId },
+      authorized: current,
+      deliver: (text, active, worker) => rest.reply(prompt, bot.botId, text, active, worker),
+      failure: action => this.auditFailure(action, generation),
+    });
   }
 }

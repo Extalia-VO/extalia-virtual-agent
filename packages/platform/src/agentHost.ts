@@ -77,6 +77,9 @@ import { VAULT_PROFILE_HOST_METHODS, type VaultProfilesCatalog, type SaveVaultPr
 import {
   GATEWAY_HOST_METHODS,
   type ChatSystemReportsView,
+  type TelegramConfigInput,
+  type TelegramMapping,
+  type TelegramOverview,
   type DiscordChannel,
   type DiscordConfigInput,
   type DiscordMapping,
@@ -332,6 +335,8 @@ export interface SessionContextUsage {
 export interface SessionSummary {
   /** Host-verified Discord origin, independent of the editable session title. */
   discordOrigin?: boolean;
+  /** Only set for a host-created Telegram session. */
+  telegramOrigin?: boolean;
   operatingProfile?: Pick<SessionOperatingProfile, 'id' | 'name' | 'revision'>;
   id: string;
   /** Owning workspace id, or `null` for an unassigned Extalia Native session. */
@@ -1324,10 +1329,17 @@ export interface AgentHostApi extends ObservedMemoryApi {
   scheduleRunDetail?(runId: string): Promise<ScheduleRunDetail>;
   previewScheduleNextRuns?(trigger: ScheduleTrigger, count?: number): Promise<NextRunPreview>;
   reviewUnknownScheduleRun?(runId: string, expectedRevision: number, decision: ScheduleReviewDecision): Promise<ScheduleRunDetail>;
+  /** Telegram chat inventory and routing are local administrative operations. */
+  telegramOverview?(): Promise<TelegramOverview>;
+  configureTelegram?(input: TelegramConfigInput): Promise<TelegramOverview>;
+  mapTelegramChat?(input: TelegramMapping): Promise<TelegramOverview>;
+  unmapTelegramChat?(chatId: string): Promise<TelegramOverview>;
   /** Discord management and server inventory are restricted to host administrators. */
   discordOverview?(): Promise<DiscordOverview>;
   configureDiscord?(input: DiscordConfigInput): Promise<DiscordOverview>;
   discordChannels?(guildId: string): Promise<DiscordChannel[]>;
+  /** One server, unassigned channels only. Conflicts roll back the entire selection. */
+  assignDiscordChannels?(input: DiscordMapping[]): Promise<DiscordOverview>;
   mapDiscordChannel?(input: DiscordMapping): Promise<DiscordOverview>;
   unmapDiscordChannel?(guildId: string, channelId: string): Promise<DiscordOverview>;
   gatewayOverview?(): Promise<GatewayOverview>;

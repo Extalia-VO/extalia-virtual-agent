@@ -3,6 +3,7 @@ import type { AgentHostApi, ApprovalDecisionInput, FileSystemCapability, HostSta
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
+import { TelegramMark } from '../ui/TelegramMark';
 import { DiscordMark } from '../ui/DiscordMark';
 import { Icon } from '../ui/Icon';
 import { Composer, type ComposerSend } from './Composer';
@@ -325,7 +326,7 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
               <Icon name={listOpen ? 'close' : 'menu'} />{listOpen ? t.chat.hideSessions : t.chat.showSessions}
             </button>
             <button type="button" className="icon-button small chat-inspector-toggle" aria-label={t.observer.inspector} title={t.observer.inspector} aria-expanded={drawerOpen} aria-controls={inspectorId} onClick={() => openInspector()}><Icon name="users" /></button>
-            <h1 id="chat-title" className="chat-title">{session?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{session ? session.title || t.chat.untitled : t.chat.newSession}</h1>
+            <h1 id="chat-title" className="chat-title">{session?.telegramOrigin && <TelegramMark label={t.gatewaySettings.telegram.origin} />}{session?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{session ? session.title || t.chat.untitled : t.chat.newSession}</h1>
             {profileName && <span className="badge">{profileName}</span>}
             {session?.continuedFrom && <span className="badge">{t.handoff.badge(sourceLabel(session.continuedFrom.sourceId))}</span>}
             {session?.transient && <span className="badge warn" title={t.handoff.notSavedHint}>{t.handoff.notSaved}</span>}

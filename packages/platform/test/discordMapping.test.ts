@@ -10,7 +10,7 @@ const space: Workspace = {
 
 describe('Discord management boundary', () => {
   it('only exposes the server directory, trusted owners and mapping commands to administrators', () => {
-    for (const method of ['discordOverview', 'configureDiscord', 'discordChannels', 'mapDiscordChannel', 'unmapDiscordChannel'] as const) {
+    for (const method of ['discordOverview', 'configureDiscord', 'discordChannels', 'mapDiscordChannel', 'assignDiscordChannels', 'unmapDiscordChannel'] as const) {
       expect(AGENT_HOST_METHODS).toContain(method);
       expect(requiredBridgeScopeForMethod(method)).toBe('admin');
     }

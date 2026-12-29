@@ -1161,9 +1161,9 @@
     {
       "path": "packages/host/src/gateway/discordChat.ts",
       "category": "legacy-backend",
-      "sha256": "df9d9929acc4abf6becc3228257b54c603a57c29c18dc91e81c146ffe2de8eac",
-      "loc": 347,
-      "bytes": 17505,
+      "sha256": "93443a7baadf5dc1553e33c2eb97da640f360f9fcc10b96e9d94f8df03ba2975",
+      "loc": 328,
+      "bytes": 16482,
       "effectKinds": [
         "node-builtin"
       ],
@@ -1172,9 +1172,9 @@
     {
       "path": "packages/host/src/gateway/discordPicker.ts",
       "category": "legacy-backend",
-      "sha256": "72b9d5f662d6ebedcc613da08f31891ac0ae6a104b49198c054e3e333f1383c1",
-      "loc": 219,
-      "bytes": 10899,
+      "sha256": "1c66b847af124fe17e08dae0987c6686818cb6a1fed1c8e98a696e5807e10400",
+      "loc": 227,
+      "bytes": 11719,
       "effectKinds": [
         "node-builtin"
       ],
@@ -1183,9 +1183,9 @@
     {
       "path": "packages/host/src/gateway/discordTransport.ts",
       "category": "legacy-backend",
-      "sha256": "4c046a077dc9f7fac0de801db47d9e58c4e5c7b5fd2e1f84b30967051aaed084",
+      "sha256": "180de564f0239b87a1f39a4b6edfafb511076b76bf80f00dd559e57edbdd164a",
       "loc": 249,
-      "bytes": 11937,
+      "bytes": 11960,
       "effectKinds": [
         "node-builtin",
         "runtime-call",
@@ -1222,6 +1222,17 @@
       "loc": 13,
       "bytes": 411,
       "effectKinds": [],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/nativeChat.ts",
+      "category": "legacy-backend",
+      "sha256": "62c5f1dafb49d3f272309145c6f896610a9140516424c1e87d0540367ccd763f",
+      "bytes": 5865,
+      "loc": 137,
+      "effectKinds": [
+        "node-builtin"
+      ],
       "unresolvedRuntimeImports": 0
     },
     {
@@ -1271,11 +1282,34 @@
     {
       "path": "packages/host/src/gateway/telegram.ts",
       "category": "legacy-backend",
-      "sha256": "d923cfef6a6d1790a10d5fd8c63d8bffa39b3c13138cbaaeda3bd3cabb5c670d",
-      "loc": 2526,
-      "bytes": 93975,
+      "sha256": "79f45904092ee009981c42c12928f6d72421edf654541f1c266c135c1e398f38",
+      "loc": 2533,
+      "bytes": 94384,
       "effectKinds": [
         "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/telegramChat.ts",
+      "category": "legacy-backend",
+      "sha256": "4cc0ee239f914590809dd9c237d94ec28e3fa788c7ccb9de028504ecbed9df49",
+      "bytes": 14676,
+      "loc": 270,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/telegramTransport.ts",
+      "category": "legacy-backend",
+      "sha256": "a20a51aef8d47419ab9ef4678527e7f8b6e5edd6f3e22174658d331f98bbd2bc",
+      "bytes": 6467,
+      "loc": 121,
+      "effectKinds": [
+        "node-builtin",
+        "runtime-call"
       ],
       "unresolvedRuntimeImports": 0
     },
@@ -2337,9 +2371,9 @@
     {
       "path": "packages/host/src/service.ts",
       "category": "legacy-backend",
-      "sha256": "07d1f359f6ccaa90d5cddd1b666d0bf06fce96fae3b442d47fe67b6b5d5e4a8c",
-      "loc": 8655,
-      "bytes": 577497,
+      "sha256": "647633cfdd1b99f84c60f17cb78d8623a0656e09a82a134d32e99d1232de202c",
+      "loc": 8677,
+      "bytes": 578730,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2414,9 +2448,9 @@
     {
       "path": "packages/host/src/sessions.ts",
       "category": "legacy-backend",
-      "sha256": "5009be2e425f5281fc21071567ffda493ae470fde60f57f79048ff2fec8ee8f0",
-      "loc": 309,
-      "bytes": 15472,
+      "sha256": "98901db1d6888efb95b9f87b0986576b01501de0b8f85356f9444664f5e7d867",
+      "loc": 312,
+      "bytes": 15647,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2802,9 +2836,9 @@
     {
       "path": "packages/platform/src/agentHost.ts",
       "category": "shared-backend-review",
-      "sha256": "451093a54ba90651e4d646e1a8f64cffdf7fcf6a7d61d1e20888c52d445edc0d",
-      "loc": 1418,
-      "bytes": 85872,
+      "sha256": "97e4d9579021449a2da96d71ed43214b4a0a3bf73cc9bb8bec232f72c018e0e4",
+      "loc": 1430,
+      "bytes": 86543,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -2856,9 +2890,9 @@
     {
       "path": "packages/platform/src/gateway.ts",
       "category": "shared-backend-review",
-      "sha256": "2c68faf67897ee7640d4d08a39de2b6cfd23e96a00782bd32ae621c33c8aca5e",
-      "loc": 1012,
-      "bytes": 42775,
+      "sha256": "90cb08edec4712ecd58b58ae4035ae383a7830856e29b5aa894ef2d5d6ef5605",
+      "loc": 1050,
+      "bytes": 43775,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3804,7 +3838,7 @@
     {
       "path": "apps/web/src/chat/ChatPage.tsx",
       "category": "ui",
-      "runtimeSignature": "44997ddc2ef5e52d68229c805a4592f4a3111d35024a3fd965b0a952c6b31ad2"
+      "runtimeSignature": "53ded5e1b3506230ccef8ea331362223546200c1172140c1956e53632a89d047"
     },
     {
       "path": "apps/web/src/chat/ChatSessionInfo.tsx",
@@ -3984,7 +4018,7 @@
     {
       "path": "apps/web/src/chat/SessionList.tsx",
       "category": "ui",
-      "runtimeSignature": "325f59eb33dffc4b8a3b83ccad3264b148109bd3312861842599f7989e215900"
+      "runtimeSignature": "5bfe7f9a1ec863bc5f5e84841229a2d1dfe3efcbfa42ef5a951be4733386a0c4"
     },
     {
       "path": "apps/web/src/chat/SessionMoveDialog.tsx",
@@ -4124,7 +4158,7 @@
     {
       "path": "apps/web/src/host/mockHost.ts",
       "category": "ui",
-      "runtimeSignature": "30aaea7242f9f6efe12b84cf62d83c8dc3c2141a0c997fbcd6c886deed662c79"
+      "runtimeSignature": "ebaf54148002d029ac4ad5d388fcd39f14f37f219b46a01c2e012fd2040e8331"
     },
     {
       "path": "apps/web/src/host/mockKnowledge.ts",
@@ -4170,6 +4204,11 @@
       "path": "apps/web/src/host/mockSkillRegistry.ts",
       "category": "ui",
       "runtimeSignature": "f19300491d48bf66f34b28b69dfbbe998774a9e70151f16b61dd52854bfce893"
+    },
+    {
+      "path": "apps/web/src/host/mockTelegram.ts",
+      "category": "ui",
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },
     {
       "path": "apps/web/src/host/mockVaultProfiles.ts",
@@ -4704,7 +4743,7 @@
     {
       "path": "apps/web/src/office/AgentSessionDialog.tsx",
       "category": "ui",
-      "runtimeSignature": "9d2d6f8ea79fcc1d19bb2c91b74bdb57aa0bf39a85c4c08f9a2d55857b5ba6a7"
+      "runtimeSignature": "7c638299c6d30cc7847ff6c2f4102942541a87503601f3d493c9a8a3efa2b857"
     },
     {
       "path": "apps/web/src/office/AppearanceEditor.tsx",
@@ -6639,7 +6678,7 @@
     {
       "path": "apps/web/src/pages/settings/GatewaySettingsSection.tsx",
       "category": "ui",
-      "runtimeSignature": "25837886b7bf4769619936b89cb71bae27aa474c8c6c8443b73fbe6259e0e7f7"
+      "runtimeSignature": "b42c754ea562f4f4b2ca082f86b90f9ad80987b879d57a94259bfa028a059326"
     },
     {
       "path": "apps/web/src/pages/settings/KnowledgeVaultSection.tsx",
@@ -6655,6 +6694,11 @@
       "path": "apps/web/src/pages/settings/settingsSections.ts",
       "category": "ui",
       "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
+    },
+    {
+      "path": "apps/web/src/pages/settings/TelegramSettings.tsx",
+      "category": "ui",
+      "runtimeSignature": "3426bbb552c052b2f57d9239d05802a5e1a0bc938ed939d0e794d049dfe0a4c0"
     },
     {
       "path": "apps/web/src/pages/settings/VaultProfilesSection.tsx",
@@ -7060,6 +7104,11 @@
       "path": "apps/web/src/ui/Select.tsx",
       "category": "ui",
       "runtimeSignature": "68edbeb172ab286c3fb40add5beea7c7ac18c44100c202a3a0cd24b11facb6cc"
+    },
+    {
+      "path": "apps/web/src/ui/TelegramMark.tsx",
+      "category": "ui",
+      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
     },
     {
       "path": "apps/web/src/updates/UpdateAvailableDialog.tsx",

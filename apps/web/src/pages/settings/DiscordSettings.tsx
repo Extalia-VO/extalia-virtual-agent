@@ -23,6 +23,7 @@ type DirectoryProps = Omit<Props, 'agents'> & {
   guildId: string;
   channels: DiscordChannel[];
   busy: boolean;
+  onAssign?: (mappings: DiscordMapping[]) => Promise<boolean>;
   onMap: (mapping: DiscordMapping | undefined, channelId: string) => Promise<boolean>;
 };
 
@@ -95,12 +96,14 @@ export function DiscordSettings({ t, agents, workspaces, onOpenProfiles }: Props
     {showForm && <DiscordBotForm key={revision} t={t} overview={overview} busy={busy || loading}
       onConfigure={input => update(() => agents.configureDiscord!(input), 'retry')} />}
     {overview?.enabled && snapshot && !editing && overview.status === 'connected' && <>
+      <p className="muted small">{d.commands}</p>
       {guildId ? <>
         <Select label={d.guild} value={guildId} disabled={busy} onChange={select}
           options={overview.guilds.map(item => ({ value: item.id, label: item.name, description: item.id }))} />
         <ChannelLoader key={guildId} t={t} agents={agents} busy={busy} guildId={guildId} overview={overview}
           workspaces={workspaces.filter(item => item.mode !== 'observe' && item.runtimeId !== 'hermes')}
           profiles={snapshot.profiles} onOpenProfiles={onOpenProfiles}
+          onAssign={agents.assignDiscordChannels ? rows => update(() => agents.assignDiscordChannels!(rows), 'mapError') : undefined}
           onMap={(mapping, channelId) => update(() => mapping ? agents.mapDiscordChannel!(mapping) : agents.unmapDiscordChannel!(guildId, channelId), 'mapError')} />
       </> : <p className="muted small">{d.noGuild}</p>}
     </>}
@@ -165,17 +168,30 @@ function ChannelLoader({ agents, ...props }: Omit<DirectoryProps, 'channels'> & 
   return <DiscordDirectory {...props} channels={channels} />;
 }
 
-export function DiscordDirectory({ t, overview, channels, profiles, guildId, workspaces, onOpenProfiles, busy, onMap }: DirectoryProps) {
+export function DiscordDirectory({ t, overview, channels, profiles, guildId, workspaces, onOpenProfiles, busy, onMap, onAssign }: DirectoryProps) {
   const d = t.gatewaySettings.discord;
   const [query, search] = useState('');
   const [editing, edit] = useState<string>();
+  const [batch, setBatch] = useState<string>();
+  const [filter, setFilter] = useState('all');
   const mappings = new Map(overview.mappings.filter(row => row.guildId === guildId).map(row => [row.channelId, row]));
+  const needsReview = new Set(overview.reviewChannelIds);
+  for (const saved of mappings.values()) {
+    const workspace = workspaces.find(item => item.id === saved.workspaceId);
+    if (!profiles.some(item => item.id === saved.operatingProfileId) || (saved.workspaceId && !workspace)
+      || (saved.projectLocation && (!workspace || !registeredSessionFolders(workspace).includes(saved.projectLocation)))) {
+      needsReview.add(saved.channelId);
+    }
+  }
   const groups = new Map<string, DiscordChannel[]>();
   for (const channel of channels) {
     const category = channel.category || d.channels;
     if (!(category + ' ' + channel.name).toLowerCase().includes(query.trim().toLowerCase())) continue;
-    if (!groups.has(category)) groups.set(category, []);
-    groups.get(category)!.push(channel);
+    const status = !mappings.has(channel.id) ? 'unassigned' : needsReview.has(channel.id) ? 'review' : 'assigned';
+    if (filter !== 'all' && filter !== status) continue;
+    const key = channel.categoryId ?? category;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(channel);
   }
   return <div className="discord-directory">
     {!profiles.length && <div className="actions">
@@ -183,18 +199,29 @@ export function DiscordDirectory({ t, overview, channels, profiles, guildId, wor
       {onOpenProfiles && <button type="button" className="button small" onClick={onOpenProfiles}>{d.addProfile}</button>}
     </div>}
     <div className="discord-search">
-      <input type="search" aria-label={d.search} placeholder={d.search} value={query} disabled={busy} onChange={event => search(event.target.value)} />
+      <input type="search" aria-label={d.search} placeholder={d.search} value={query} disabled={busy} onChange={event => { search(event.target.value); setBatch(undefined); }} />
+      <Select label={d.filter} value={filter} disabled={busy} onChange={value => { setFilter(value); setBatch(undefined); }}
+        options={(['all', 'assigned', 'unassigned', 'review'] as const).map(value => ({ value, label: d[value] }))} />
       <span className="muted small" role="status">{d.mapped(channels.filter(item => mappings.has(item.id)).length, channels.length)}</span>
     </div>
     {!groups.size && <p className="muted small">{d.empty}</p>}
-    {Array.from(groups, ([category, rows]) => <section key={category}>
-      <h3>{category}</h3>
+    {Array.from(groups, ([key, rows]) => {
+      const available = rows.filter(channel => !mappings.has(channel.id));
+      const showBatch = profiles.length > 0 && available.length > 1;
+      return <section key={key}>
+      <div className="gateway-subcard-head">
+        <h3>{rows[0]?.category || d.channels}</h3>
+        {onAssign && showBatch && <button type="button" className="button small" disabled={busy} aria-expanded={batch === key}
+          onClick={() => { edit(undefined); setBatch(batch === key ? undefined : key); }}>{batch === key ? t.common.cancel : d.batch}</button>}
+      </div>
+      {onAssign && showBatch && batch === key && <DiscordBatch key={JSON.stringify(available.map(item => item.id))} t={t} guildId={guildId}
+        channels={available} profiles={profiles} workspaces={workspaces} busy={busy}
+        onAssign={async mappings => { const done = await onAssign(mappings); if (done) setBatch(undefined); return done; }} />}
       {rows.map(channel => {
         const saved = mappings.get(channel.id);
         const profile = profiles.find(item => item.id === saved?.operatingProfileId);
         const workspace = workspaces.find(item => item.id === saved?.workspaceId);
-        const stale = saved && (!profile || (saved.workspaceId && !workspace)
-          || (saved.projectLocation && (!workspace || !registeredSessionFolders(workspace).includes(saved.projectLocation))));
+        const stale = needsReview.has(channel.id);
         const summary = !saved ? d.ask : stale ? d.missing : [profile?.name, workspace?.name ?? d.noProject, sessionBrowserProject(saved.projectLocation)?.name].filter(Boolean).join(' · ');
         const open = editing === channel.id;
         const action = open ? t.common.cancel : saved ? d.edit : d.map;
@@ -203,13 +230,14 @@ export function DiscordDirectory({ t, overview, channels, profiles, guildId, wor
             <strong title={channel.id}><span aria-hidden="true"># </span>{channel.name}</strong>
             <span className={stale ? 'badge warn' : 'muted small'}>{summary}</span>
             <button type="button" className="button small" aria-expanded={open} disabled={busy || (!profiles.length && !saved)}
-              aria-label={action + ' · #' + channel.name} onClick={() => edit(open ? undefined : channel.id)}>{action}</button>
+              aria-label={action + ' · #' + channel.name} onClick={() => { setBatch(undefined); edit(open ? undefined : channel.id); }}>{action}</button>
           </div>
           {open && <DiscordChannelEditor t={t} guildId={guildId} channel={channel} saved={saved} workspaces={workspaces} profiles={profiles} busy={busy}
             onApply={async mapping => { if (await onMap(mapping, channel.id)) edit(undefined); }} />}
         </div>;
       })}
-    </section>)}
+    </section>;
+    })}
   </div>;
 }
 
@@ -248,5 +276,51 @@ export function DiscordChannelEditor({ t, channel, guildId, saved, profiles, wor
       <button className="button small primary" type="submit" disabled={busy || !valid}>{d.apply}</button>
       {saved && <button className="button small" type="button" disabled={busy} onClick={() => void onApply()}>{d.unmap}</button>}
     </div>
+  </form>;
+}
+
+/** The preview is also the submitted list. Only unique registered folder matches are proposed. */
+export function DiscordBatch({ t, guildId, channels, profiles, workspaces, busy, onAssign }:
+  Pick<DirectoryProps, 't' | 'guildId' | 'channels' | 'profiles' | 'workspaces' | 'busy'> & Required<Pick<DirectoryProps, 'onAssign'>>) {
+  const d = t.gatewaySettings.discord;
+  const [profile, selectProfile] = useState('');
+  const [workspaceId, selectWorkspace] = useState('');
+  const [match, setMatch] = useState(false);
+  const [excluded, exclude] = useState<string[]>([]);
+  const workspace = workspaces.find(item => item.id === workspaceId);
+  const preview = channels.map(channel => {
+    const folder = workspace && match ? suggestDiscordProject(channel.name, [workspace])?.projectLocation : undefined;
+    const mapping: DiscordMapping = {
+      guildId, channelId: channel.id, operatingProfileId: profile,
+      ...(workspace ? { workspaceId } : {}), ...(folder ? { projectLocation: folder } : {}),
+    };
+    return { channel, mapping };
+  });
+  const selected = preview.filter(row => !excluded.includes(row.channel.id)).map(row => row.mapping);
+  const valid = selected.length > 0 && profiles.some(item => item.id === profile) && (!workspaceId || workspace);
+  return <form className="gateway-form discord-editor" onSubmit={event => {
+    event.preventDefault();
+    if (valid && !busy) void onAssign(selected);
+  }}>
+    <p className="small muted">{d.batchHelp}</p>
+    <div className="gateway-form-grid">
+      <Select label={d.profile} value={profile} disabled={busy} onChange={selectProfile} placeholder={d.choose}
+        options={profiles.map(item => ({ value: item.id, label: item.name }))} />
+      <Select label={d.workspace} value={workspaceId} onChange={id => { selectWorkspace(id); setMatch(false); }} disabled={busy}
+        options={[{ value: '', label: d.noProject }, ...workspaces.map(item => ({ value: item.id, label: item.name, description: item.projectLocation }))]} />
+    </div>
+    {workspace && <label className="check"><input type="checkbox" disabled={busy} checked={match}
+      onChange={event => setMatch(event.target.checked)} />{d.match}</label>}
+    <div className="discord-batch-preview">
+      {preview.map(({ channel, mapping }) => <label key={channel.id} className="check">
+        <input type="checkbox" disabled={busy} checked={!excluded.includes(channel.id)}
+          onChange={event => exclude(event.target.checked ? excluded.filter(id => id !== channel.id) : [...excluded, channel.id])} />
+        <span title={channel.id}>#{channel.name}</span>
+        <span className="small muted" title={mapping.projectLocation}>{workspace
+          ? workspace.name + ' · ' + (sessionBrowserProject(mapping.projectLocation)?.name ?? d.root)
+          : d.noProject}</span>
+      </label>)}
+    </div>
+    <div className="actions"><button type="submit" className="button primary small" disabled={!valid || busy}>{d.selected(selected.length)}</button></div>
   </form>;
 }

@@ -116,7 +116,7 @@ export class DiscordPicker {
     if (item.step === 'confirm' && profile) {
       if (action === 'confirm') {
         this.pending.delete(nonce!);
-        await respond(copy.saving, [], true);
+        await respond(item.prompt.text ? copy.saving : copy.mapping, [], true);
         return this.commit(item.prompt, {
           guildId: item.prompt.guildId, channelId: item.prompt.channelId, operatingProfileId: profile.id,
           ...(workspace ? { workspaceId: workspace.id } : {}), ...(item.project ? { projectLocation: item.project } : {}),
@@ -124,7 +124,7 @@ export class DiscordPicker {
       }
       const summary = [label(profile.name), workspace ? label(workspace.name) : copy.without, item.project && label(folder(item.project))].filter(Boolean).join(' → ');
       return respond(`${summary}\n${copy.confirmRoute(item.prompt.channelId)}`,
-        [row(button(prefix + 'confirm', copy.confirm, 1), button(prefix + 'cancel', copy.cancel))], update);
+        [row(button(prefix + 'confirm', item.prompt.text ? copy.confirm : copy.apply, 1), button(prefix + 'cancel', copy.cancel))], update);
     }
 
     let title: string;
@@ -166,6 +166,10 @@ export const discordMessages = {
     invalid: 'Choose a listed option.',
     cancelled: 'Cancelled. No prompt sent.',
     changed: 'Settings changed. Send your prompt again.',
+    help: 'Mention me with a prompt. Use !team to choose a team for this channel and its threads, or !new to start fresh in this conversation. Approve actions in Extalia.',
+    reset: 'Your next prompt starts a new conversation here. The team stays assigned and previous sessions remain in Extalia.',
+    apply: 'Save mapping',
+    mapping: 'Applying this channel mapping…',
     saving: 'Saving this channel and starting your prompt…',
     without: 'No workspace',
     confirm: 'Save and send',
@@ -195,6 +199,10 @@ export const discordMessages = {
     invalid: 'Pilih salah satu opsi yang tersedia.',
     cancelled: 'Dibatalkan. Pesan belum dikirim.',
     changed: 'Pengaturan berubah. Kirim ulang pesan Anda.',
+    help: 'Sebut bot saat mengirim pesan. Gunakan !team untuk memilih tim kanal beserta thread-nya, atau !new untuk memulai sesi baru di percakapan ini. Tinjau tindakan di Extalia.',
+    reset: 'Pesan berikutnya akan membuka sesi baru di sini. Tim tetap sama dan sesi lama tetap tersedia di Extalia.',
+    apply: 'Simpan pemetaan',
+    mapping: 'Menerapkan pemetaan kanal…',
     saving: 'Menyimpan pengaturan kanal dan memulai tugas…',
     without: 'Tanpa workspace',
     confirm: 'Simpan dan kirim',

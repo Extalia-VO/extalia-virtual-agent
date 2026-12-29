@@ -40,6 +40,7 @@ import {
   normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type PromptAttachment,
 } from '@extalia/platform';
 import { createEvent, type EventBody, type ExtaliaEvent, type RiskLevel, type Usage } from '@extalia/protocol';
+import { createMockTelegram } from './mockTelegram';
 import { createMockDiscord } from './mockDiscord';
 import { createMockAppearances } from './mockAppearances';
 import { createMockLibrary } from './mockLibrary';
@@ -1781,6 +1782,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     + restoredMissions.size;
 
   return {
+    ...createMockTelegram(state, listMockOperatingProfiles, options.seed === 'ready'),
     ...createMockDiscord(state, listMockOperatingProfiles, options.seed === 'ready'),
     ...operatingProfiles.api,
     ...mockQueues,

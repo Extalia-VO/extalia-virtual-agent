@@ -938,6 +938,36 @@ export interface GatewayDiagnosticsView {
 }
 
 /** The credential is write-only. Omitting it preserves the configured bot. */
+export interface TelegramConfigInput {
+  enabled: boolean;
+  /** Write only. Omit to keep the previously verified bot. */
+  botToken?: string;
+  allowedUserIds: string[];
+}
+
+export interface TelegramMapping {
+  chatId: string;
+  operatingProfileId: string;
+  workspaceId?: string;
+  projectLocation?: string;
+}
+
+/** Only chats seen in addressed messages from trusted owners can be assigned. */
+export interface TelegramOverview {
+  configured: boolean;
+  enabled: boolean;
+  status: 'disabled' | 'connecting' | 'connected' | 'retrying' | 'conflict' | 'error';
+  botName?: string;
+  allowedUserIds: string[];
+  chats: {
+    id: string;
+    title: string;
+    kind: 'private' | 'group' | 'forum';
+    mapping?: TelegramMapping;
+    needsReview?: boolean;
+  }[];
+}
+
 export interface DiscordConfigInput {
   enabled: boolean;
   botToken?: string;
@@ -950,6 +980,7 @@ export interface DiscordChannel {
   id: string;
   name: string;
   category?: string;
+  categoryId?: string;
 }
 
 /** The channel owns the mapping. Threads inherit it, with independent histories. */
@@ -970,6 +1001,8 @@ export interface DiscordOverview {
   allowedUserIds: string[];
   guilds: { id: string; name: string }[];
   mappings: DiscordMapping[];
+  /** Includes stale grants and mappings with removed profiles. */
+  reviewChannelIds?: string[];
 }
 
 function projectSlug(name: string): string {
@@ -993,10 +1026,15 @@ export function suggestDiscordProject(channelName: string, workspaces: readonly 
 }
 
 export const GATEWAY_HOST_METHODS = [
+  'telegramOverview',
+  'configureTelegram',
+  'mapTelegramChat',
+  'unmapTelegramChat',
   'discordOverview',
   'configureDiscord',
   'discordChannels',
   'mapDiscordChannel',
+  'assignDiscordChannels',
   'unmapDiscordChannel',
   'gatewayOverview',
   'gatewayDiagnostics',

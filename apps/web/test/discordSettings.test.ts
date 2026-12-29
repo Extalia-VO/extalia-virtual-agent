@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionList } from '../src/chat/SessionList';
 import { createMockPlatform } from '../src/host/mockHost';
 import { MESSAGES } from '../src/i18n';
-import { DiscordBotForm, DiscordChannelEditor, DiscordDirectory } from '../src/pages/settings/DiscordSettings';
+import { DiscordBatch, DiscordBotForm, DiscordChannelEditor, DiscordDirectory } from '../src/pages/settings/DiscordSettings';
 
 async function fixture() {
   const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
@@ -69,6 +69,22 @@ describe('Discord settings', () => {
     const unassigned = { guildId: mapping.guildId, channelId: mapping.channelId, operatingProfileId: mapping.operatingProfileId };
     expect((await agents.mapDiscordChannel!(unassigned)).mappings).toEqual([other, unassigned]);
     expect((await agents.unmapDiscordChannel!(mapping.guildId, mapping.channelId)).mappings).toEqual([other]);
+  });
+
+  it('previews unassigned channels together and preserves assignments if any selection conflicts', async () => {
+    const { agents, channels, profile, guildId, state, mapping } = await fixture();
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const html = renderToStaticMarkup(createElement(DiscordBatch, {
+        t, guildId, profiles: [profile], workspaces: state.workspaces, channels, busy: false, onAssign: vi.fn(),
+      }));
+      for (const item of channels) expect(html).toContain(item.name);
+      expect(html).toContain(t.gatewaySettings.discord.batchHelp);
+    }
+    await agents.mapDiscordChannel!(mapping);
+    const open = channels.filter(item => item.id !== mapping.channelId).map(item => ({ ...mapping, channelId: item.id }));
+    await expect(agents.assignDiscordChannels!([...open, mapping])).rejects.toThrow();
+    expect((await agents.discordOverview!()).mappings).toEqual([mapping]);
+    expect((await agents.assignDiscordChannels!(open)).mappings).toEqual([mapping, ...open]);
   });
 
   it('shows the Discord mark only on host-identified sessions, even after a rename', async () => {

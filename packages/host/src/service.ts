@@ -1,3 +1,6 @@
+import { TelegramChat } from './gateway/telegramChat.js';
+import type { TelegramFetch } from './gateway/telegram.js';
+import type { NativeChatHost } from './gateway/nativeChat.js';
 import { DiscordChat, type DiscordTransportOptions } from './gateway/discordChat.js';
 import { SessionBrowser } from './sessionBrowser.js';
 import { sessionBrowserProject } from '@extalia/platform';
@@ -184,6 +187,7 @@ interface KnowledgeMeetingSource {
 }
 
 export interface AgentHostOptions {
+  telegramFetch?: TelegramFetch;
   /** Isolated transports for the Discord connector test harness. */
   discordTransport?: DiscordTransportOptions;
   /** Test harness only; normal hosts poll observed transcripts every two seconds. */
@@ -623,6 +627,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   });
   worktreeStore.catch(() => undefined);
   const worktreeFailure = (error: unknown): Error => userError(error instanceof WorktreeError || error instanceof WorkerLeaseError ? error.message : 'The isolated worktree for a write-capable task could not be prepared.');
+  let telegram: TelegramChat | undefined;
   let discord: DiscordChat | undefined;
   let gatewayBridge: GatewayHostBridge | undefined;
   try {
@@ -2088,6 +2093,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       // Names stay unique in the Office: members of a copied default team that another session already uses get new names.
       const ownTeam = input.team ? withDistinctMemberNames(input.team, taken, id) : undefined;
       const created: SessionRecord = {
+        ...(telegram?.isCreating(input.clientRequestId) ? { telegramOrigin: true } : {}),
         ...(discord?.isCreating(input.clientRequestId) ? { discordOrigin: true } : {}),
         ...(Object.keys(input.operatingSnapshot).length ? { operatingProfile: structuredClone(input.operatingSnapshot) } : {}),
         id,
@@ -4166,6 +4172,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
   });
 
+  const telegramChat = () => {
+    assertHostOpen();
+    if (!telegram) throw userError('Telegram storage is unavailable.');
+    return telegram;
+  };
   const discordChat = () => {
     assertHostOpen();
     if (!discord) throw userError('Discord storage is unavailable.');
@@ -6282,9 +6293,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       const record = await sessions.get(sessionId);
       if (!record) throw userError('That session no longer exists.');
       // Bind replies only to the exact host-created request. Local follow-ups,
-      // schedules and unrelated sessions never publish to a Discord channel.
-      const discordTurn = discord?.admission(clientRequestId);
-      if (discordTurn) discordTurn.check(summary(record));
+      // schedules and unrelated sessions never publish to a gateway conversation.
+      const gatewayTurn = discord?.admission(clientRequestId) ?? telegram?.admission(clientRequestId);
+      if (gatewayTurn) gatewayTurn.check(summary(record));
       if (clientRequestId && record.lastAcceptedRequestId === clientRequestId) {
         if (record.lastAcceptedRequestFingerprint !== requestFingerprint) {
           throw userError('That request id was already used for a different prompt.');
@@ -6400,7 +6411,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (closing || controller.signal.aborted) throw userError('The host is shutting down.');
         // Both built-in Native provider APIs accept typed images. Persist exactly the composed text,
         // including attachment notices, while retaining no image bytes in saved model history.
-        if (discordTurn) discordTurn.check(summary(record));
+        if (gatewayTurn) gatewayTurn.check(summary(record));
         const acceptedText = composeTurn(prompt, turnAttachments(files), { images: true }).text;
         await sessions.writeMessages(sessionId, [...history, { role: 'user', text: acceptedText }]);
         if (clientRequestId && requestFingerprint) {
@@ -6620,9 +6631,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             return result;
           },
         }));
-        // Discord owners may share a conversation. Never inherit or publish another actor's write approvals.
-        const sessionGrants = discordTurn ? new Set<ToolAccess>() : grants.get(sessionId) ?? new Set<ToolAccess>();
-        if (!discordTurn) grants.set(sessionId, sessionGrants);
+        // Gateway owners may share a conversation. Never inherit or publish another actor's write approvals.
+        const sessionGrants = gatewayTurn ? new Set<ToolAccess>() : grants.get(sessionId) ?? new Set<ToolAccess>();
+        if (!gatewayTurn) grants.set(sessionId, sessionGrants);
         /** Approvals of the lead and of write members share the session's one pending slot (writers run one at a time). */
         const askUser = (request: ApprovalRequest) => new Promise<ApprovalOutcome>(resolve => {
           const current = runs.get(sessionId);
@@ -6639,7 +6650,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             generation: workspaceChangeRevision,
           });
           current.pending = { approvalId: request.approvalId, resolve: outcome => { delete current.pending; resolve(outcome); } };
-          discordTurn?.reply(discordTurn.copy.approval);
+          gatewayTurn?.reply(gatewayTurn.copy.approval);
         });
         const verifyApprovalEffect = async (request: ApprovalRequest & { decision: ApprovalOutcome }): Promise<{ ok: true } | { ok: false; message: string }> => {
           const argumentsJson = canonicalArgumentsJson(request.input);
@@ -6849,7 +6860,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const providers = new Map<TaskTier, ModelProvider>();
         const workerReply = (id: string, text: string) => {
           const member = liveTeam?.members.find(item => item.id === id);
-          if (discordTurn && member && text.trim()) discordTurn.reply(text, member.name);
+          if (gatewayTurn && member && text.trim()) gatewayTurn.reply(text, member.name);
         };
         const delegationOptions: DelegationOptions = {
           onWorkerResult: (id, outcome, text) => {
@@ -7100,10 +7111,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             await releaseNotes();
             await sessions.update(sessionId, { lastActiveAt: now() }).catch(() => undefined);
             await writeChains.get(sessionId);
-            if (discordTurn && !closing) {
+            if (gatewayTurn && !closing) {
               const final = completed?.history.at(-1);
-              discordTurn.reply(final?.role === 'assistant' && final.text.trim()
-                ? final.text : completed ? discordTurn.copy.done : discordTurn.copy.failed);
+              gatewayTurn.reply(final?.role === 'assistant' && final.text.trim()
+                ? final.text : completed ? gatewayTurn.copy.done : gatewayTurn.copy.failed);
             }
             const savedScheduledFailure = scheduledFailurePublication ? await scheduledFailurePublication : false;
             if (retryHistory && savedScheduledFailure && scheduledAdmission && scheduledProviderGate?.retryableBeforeResponse
@@ -8350,9 +8361,14 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       await Promise.all(observations.summaries().map(source => observedMemory?.afterPersisted(source.id, observedMemoryHint(source.id))));
       return result;
     }),
+    telegramOverview: async () => telegramChat().overview(),
+    configureTelegram: async input => telegramChat().configure(input),
+    mapTelegramChat: async input => telegramChat().map(input),
+    unmapTelegramChat: async id => telegramChat().unmap(id),
     discordOverview: async () => discordChat().overview(),
     configureDiscord: async input => discordChat().configure(input),
     discordChannels: async guild => discordChat().channels(guild),
+    assignDiscordChannels: async input => discordChat().assign(input),
     mapDiscordChannel: async input => discordChat().map(input),
     unmapDiscordChannel: async (guild, channel) => discordChat().unmap(guild, channel),
     gatewayOverview: async () => {
@@ -8504,7 +8520,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         throw userError(error instanceof Error ? error.message : 'Could not revoke mission waiver.');
       }
     },
-  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'unmapDiscordChannel' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
+  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'telegramOverview' | 'configureTelegram' | 'mapTelegramChat' | 'unmapTelegramChat' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'assignDiscordChannels' | 'unmapDiscordChannel' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
 
   workMemory = new WorkMemory({ backend: rustLearning, directory: path.join(layout.state, 'work-memory-outbox'),
     resolve: resolveWorkMemory, authorizeCapture: authorizeWorkMemoryCapture, persist: operation => persistence.run(operation),
@@ -8526,20 +8542,25 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await workMemory.replayPending(undefined, 64).catch(() => undefined);
   await learningRecovery.restoreQueued();
   if (gatewayBridge) {
+    const chatHost: NativeChatHost = {
+      api: host, profiles: () => operatingProfiles, workspaces: () => config.workspaces,
+      boundary: id => {
+        const { profileId } = findWorkspace(id);
+        const vault = profileId === config.profile.id ? config.knowledge?.vaultRoot ?? knowledgeVault.defaultRoot()
+          : config.vaultProfiles?.profiles.find(profile => profile.id === profileId)?.vaultRoot;
+        return continuityDigest([workspaceSessionBoundaryKey(id, config.workspaces), profileId, vault]);
+      },
+      session: async id => {
+        const record = await sessions.get(id);
+        return record ? summary(record) : undefined;
+      },
+    };
     try {
-      discord = new DiscordChat(gatewayBridge.store, secrets, {
-        api: host, profiles: () => operatingProfiles, workspaces: () => config.workspaces,
-        boundary: id => {
-          const { profileId } = findWorkspace(id);
-          const vault = profileId === config.profile.id ? config.knowledge?.vaultRoot ?? knowledgeVault.defaultRoot()
-            : config.vaultProfiles?.profiles.find(profile => profile.id === profileId)?.vaultRoot;
-          return continuityDigest([workspaceSessionBoundaryKey(id, config.workspaces), profileId, vault]);
-        },
-        session: async id => {
-          const record = await sessions.get(id);
-          return record ? summary(record) : undefined;
-        },
-      }, options.discordTransport);
+      telegram = new TelegramChat(gatewayBridge.store, secrets, chatHost, options.telegramFetch);
+      void telegram.start();
+    } catch { console.warn('Telegram chat storage unavailable.'); }
+    try {
+      discord = new DiscordChat(gatewayBridge.store, secrets, chatHost, options.discordTransport);
       void discord.start();
     } catch { console.warn('Discord chat storage unavailable.'); }
   }
@@ -8557,6 +8578,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     close() { return closePromise ??= (async () => {
       closing = true;
+      telegram?.close();
       discord?.close();
       for (const evaluation of skillEvaluationRuns.values()) evaluation.abort();
       const schedulesClosed = generalSchedules?.close();

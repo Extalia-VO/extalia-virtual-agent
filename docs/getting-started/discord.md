@@ -26,6 +26,21 @@
    any suggested folder before saving. A project folder sets the working
    directory. The workspace determines file and Knowledge access.
 
+## Map a category
+
+Use **Unassigned** or search by category. When multiple channels are still
+unassigned, select **Assign unassigned channels**. Pick a team, optionally
+select a workspace, and review the destination beside each checked channel.
+Exact folder matching is optional. It compares the channel name to registered
+folder names within the chosen workspace, ignoring leading emoji and
+normalizing spacing. Ambiguous names keep the workspace default. Uncheck
+any rows that should wait. If another operator has mapped one of these
+channels in the meantime, the entire batch is rolled back. Refresh and
+review the remaining channels.
+
+**Needs review** includes deleted profiles and changes to workspace access
+or vault ownership. Confirm the new assignment before sending work.
+
 ## Start a conversation
 
 Mention the bot with your question in the channel or a thread. On a channel
@@ -45,6 +60,14 @@ Discord logo identifies that session in Extalia. Local follow-ups are not
 automatically posted, but the model can use shared history in later replies.
 Use a separate local conversation for confidential material. Review edits
 and commands in Extalia. Never paste credentials into a channel.
+
+## Manage conversations
+
+Mention the bot with **!help** for a reminder, **!team** for the private
+assignment menu, or **!new** to start a fresh session with the same team
+on the next prompt. The last command only detaches the current thread or
+channel. It leaves other histories intact and refuses to reset a busy
+conversation. Commands do not spend model tokens.
 
 ## Live acceptance checklist
 

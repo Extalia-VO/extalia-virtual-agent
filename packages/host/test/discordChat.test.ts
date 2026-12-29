@@ -125,7 +125,7 @@ async function setup(workerCount = 0, hooks = true) {
 
 it('discovers categories, rejects unregistered roots, isolates each thread and resumes only its own binding after restart', async () => {
   const h = await setup();
-  expect(await h.host.discordChannels!(guild)).toEqual([{ id: channel, name: parent.name, category: 'Projects' }]);
+  expect(await h.host.discordChannels!(guild)).toEqual([{ id: channel, name: parent.name, category: 'Projects', categoryId: '10' }]);
   await expect(h.host.mapDiscordChannel!({ ...h.mapping, projectLocation: '/outside' })).rejects.toThrow();
   await expect(h.host.mapDiscordChannel!({ ...h.mapping, channelId: thread })).rejects.toThrow();
   const settings = await h.host.mapDiscordChannel!(h.mapping);
@@ -157,6 +157,41 @@ it('discovers categories, rejects unregistered roots, isolates each thread and r
   expect((await h.wait(4)).components).toBeDefined();
   await h.host.configureDiscord!({ enabled: false, allowedUserIds: [] });
   expect(h.sockets.at(-1)!.close).toHaveBeenCalled();
+});
+
+it('rolls back batch conflicts and leaves existing channels untouched', async () => {
+  const h = await setup();
+  const assign = (rows: typeof h.mapping[]) => h.host.assignDiscordChannels!(rows);
+  await expect(assign([h.mapping, h.mapping])).rejects.toThrow();
+  await expect(assign([h.mapping, { ...h.mapping, guildId: '112' }])).rejects.toThrow();
+  await expect(assign([h.mapping, { ...h.mapping, channelId: thread }])).rejects.toThrow();
+  expect((await h.host.discordOverview!()).mappings).toEqual([]);
+  expect((await assign([h.mapping])).mappings).toEqual([h.mapping]);
+  await expect(assign([h.mapping])).rejects.toThrow();
+  expect((await h.host.discordOverview!()).mappings).toEqual([h.mapping]);
+});
+
+it('runs channel commands without inference and resets just the current thread', async () => {
+  const h = await setup();
+  await h.host.mapDiscordChannel!(h.mapping);
+  h.send('110', thread, { content: `<@${bot}> !help` });
+  expect((await h.wait(1)).content).toContain('!new');
+  h.send('111', thread, { content: `<@${bot}> !team` });
+  expect((await h.wait(2)).components).toBeDefined();
+  expect(h.requests).toHaveLength(0);
+  h.send('112');
+  await h.wait(3);
+  h.send('113', channel);
+  await h.wait(4);
+  h.send('114', thread, { content: `<@${bot}> !new` });
+  expect((await h.wait(5)).content).toContain('next prompt');
+  h.send('115', channel);
+  await h.wait(6);
+  expect((await h.host.getState()).sessions).toHaveLength(2);
+  h.send('116');
+  await h.wait(7);
+  expect((await h.host.getState()).sessions).toHaveLength(3);
+  expect(h.requests).toHaveLength(4);
 });
 
 it('prompts privately for profile, workspace and suggested folder and runs the held prompt only after owner confirmation', async () => {

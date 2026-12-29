@@ -3,6 +3,7 @@ import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Messages } from '../i18n';
+import { TelegramMark } from '../ui/TelegramMark';
 import { DiscordMark } from '../ui/DiscordMark';
 import { Icon } from '../ui/Icon';
 import { OriginChip } from '../ui/OriginMark';
@@ -171,7 +172,7 @@ export function AgentSessionDialog({ t, language, agents, state, onState, sessio
       <header className="session-dialog-head">
         <AgentPortrait characterId={shownAgent.id} appearance={look} identity={shownAgent.look} activity={shownAgent} />
         <div className="session-dialog-identity">
-          <h2 id={titleId}>{shownSession?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{shownAgent.displayName}</h2>
+          <h2 id={titleId}>{shownSession?.telegramOrigin && <TelegramMark label={t.gatewaySettings.telegram.origin} />}{shownSession?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{shownAgent.displayName}</h2>
           <p>
             {shownRole && <span>{shownRole}</span>}
             {shownAgent.title && <span className="session-dialog-task" title={shownAgent.title}>{shownAgent.title}</span>}

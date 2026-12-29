@@ -21,6 +21,7 @@ import type { Messages } from '../../i18n';
 import { CopyButton } from '../../ui/CopyButton';
 import { Icon } from '../../ui/Icon';
 import { Select } from '../../ui/Select';
+import { TelegramSettings } from './TelegramSettings';
 import { DiscordSettings } from './DiscordSettings';
 import './gatewaySettings.css';
 
@@ -101,14 +102,29 @@ export function GatewaySettingsSection(props: Props) {
     });
   }
   const { agents, state, t } = props;
+  const [selected, select] = useState('discord');
   const gateway = <GatewaySettingsContent key={revision} {...props} />;
-  if (!agents.discordOverview || !agents.configureDiscord || !agents.discordChannels || !agents.mapDiscordChannel
-    || !agents.unmapDiscordChannel || !agents.listOperatingProfiles) return gateway;
-  return <>
-    <DiscordSettings key={JSON.stringify([revision, props.profileCatalogRevision, state.host.instanceId])} t={t}
-      agents={agents} workspaces={state.workspaces} onOpenProfiles={props.onOpenProfiles} />
+  const common = { t, agents, workspaces: state.workspaces, onOpenProfiles: props.onOpenProfiles };
+  const copy = t.gatewaySettings.providersHub;
+  const providers = [
+    { id: 'discord', title: 'Discord', hint: copy.discord, panel: agents.discordOverview && agents.configureDiscord
+      && agents.discordChannels && agents.mapDiscordChannel && agents.unmapDiscordChannel && agents.listOperatingProfiles
+      && <DiscordSettings {...common} /> },
+    { id: 'telegram', title: 'Telegram', hint: copy.telegram, panel: agents.telegramOverview && agents.configureTelegram
+      && agents.mapTelegramChat && agents.unmapTelegramChat && agents.listOperatingProfiles
+      && <TelegramSettings {...common} /> },
+  ].filter(item => item.panel);
+  const active = providers.find(item => item.id === selected) ?? providers[0];
+  if (!active) return gateway;
+  return <div className="gateway-settings-stack">
+    <div role="group" aria-label={copy.label} className="gateway-providers">
+      {providers.map(item => <button type="button" key={item.id} aria-pressed={item === active} onClick={() => select(item.id)}>
+        <strong>{item.title}</strong><span className="small muted">{item.hint}</span>
+      </button>)}
+    </div>
+    <div key={JSON.stringify([active.id, revision, props.profileCatalogRevision, state.host.instanceId])}>{active.panel}</div>
     <details className="discord-advanced"><summary>{t.gatewaySettings.discord.advanced}</summary>{gateway}</details>
-  </>;
+  </div>;
 }
 
 function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbox, initialDiagnostics }: Props) {
