@@ -53,6 +53,7 @@ import { CONTINUITY_RESPONSE_LIMIT, validContinuityInput } from './continuityCli
 import { LearningSchedule } from './learningSchedule.js';
 import { LearningQueueAdmissions, learningQueueBinding, sameLearningObservedScope } from './learningQueue.js';
 import { GeneralScheduleManager, buildScheduledSessionOptions, type ScheduleDispatchReceipt, type ScheduleRetryContext, type ScheduleDeferredDispatch } from './schedules.js';
+import { WhatsAppMonitor, type WhatsAppTransport } from './gateway/whatsappMonitor.js';
 import { GatewayHostBridge, type GatewaySessionCandidateInput } from './gateway/index.js';
 import { checkScheduleConnection } from './scheduleConnection.js';
 import { runProjectKnowledgeBuild, type ProjectKnowledgeRoute, type ProjectKnowledgeSummary } from './projectKnowledge.js';
@@ -190,6 +191,7 @@ export interface AgentHostOptions {
   telegramFetch?: TelegramFetch;
   /** Isolated transports for the Discord connector test harness. */
   discordTransport?: DiscordTransportOptions;
+  whatsAppTransport?: WhatsAppTransport;
   /** Test harness only; normal hosts poll observed transcripts every two seconds. */
   observationIntervalMs?: number;
   /** Isolated test transport; normal hosts connect only through Codex's existing-server proxy. */
@@ -629,6 +631,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const worktreeFailure = (error: unknown): Error => userError(error instanceof WorktreeError || error instanceof WorkerLeaseError ? error.message : 'The isolated worktree for a write-capable task could not be prepared.');
   let telegram: TelegramChat | undefined;
   let discord: DiscordChat | undefined;
+  let whatsapp: WhatsAppMonitor | undefined;
   let gatewayBridge: GatewayHostBridge | undefined;
   try {
   await missions.initialize(await savedSessions.list());
@@ -781,7 +784,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             try {
               if (closing || !gatewayBridge) return;
               const candidateSessions = await buildGatewaySessionCandidates();
-              gatewayBridge.fanoutLearningOutcome({
+              const fanout = gatewayBridge.fanoutLearningOutcome({
                 workspaceId: job.workspaceId,
                 sourceJobId: job.id,
                 sourceSessionId: job.sessionId,
@@ -791,6 +794,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
                 audienceScopeId: `profile:${config.profile.id}`,
                 nowIso: now(),
               });
+              if (!fanout.deduplicated) await whatsapp?.notify(fanout.report);
             } catch {
               // Best-effort fanout: never submit prompts or trigger learning loops.
             }
@@ -8001,7 +8005,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         try {
           const candidateSessions = await buildGatewaySessionCandidates();
           const audienceScopeId = `profile:${config.profile.id}`;
-          const { deliveries } = gatewayBridge.fanoutSettledScheduleRun({
+          const { deliveries, fanout } = gatewayBridge.fanoutSettledScheduleRun({
             run,
             ...(schedule?.name ? { scheduleName: schedule.name } : {}),
             sessions: candidateSessions,
@@ -8015,6 +8019,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               // Delivery recording failure never alters the settled run state (GW-AT-091).
             }
           }
+          if (!fanout.deduplicated) await whatsapp?.notify(fanout.report);
         } catch {
           // Fanout failure never alters the settled run state (GW-AT-091).
         }
@@ -8371,6 +8376,16 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     assignDiscordChannels: async input => discordChat().assign(input),
     mapDiscordChannel: async input => discordChat().map(input),
     unmapDiscordChannel: async (guild, channel) => discordChat().unmap(guild, channel),
+    whatsAppOverview: async () => {
+      assertHostOpen();
+      if (!whatsapp) throw userError('WhatsApp storage is unavailable.');
+      return whatsapp.overview();
+    },
+    configureWhatsApp: async input => {
+      assertHostOpen();
+      if (!whatsapp) throw userError('WhatsApp storage is unavailable.');
+      return whatsapp.configure(input);
+    },
     gatewayOverview: async () => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
@@ -8381,7 +8396,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!gatewayBridge) {
         throw userError('Universal Gateway diagnostics are unavailable because the gateway database could not be opened.');
       }
-      return gatewayBridge.diagnostics(now());
+      const diagnostics = await gatewayBridge.diagnostics(now());
+      const status = whatsapp?.overview().status;
+      if (status && status !== 'disabled') diagnostics.whatsappPosture.configuredConnectors++;
+      if (status === 'active') diagnostics.whatsappPosture.enabledConnectors++;
+      return diagnostics;
     },
     saveGatewayConnector: async input => {
       assertHostOpen();
@@ -8520,7 +8539,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         throw userError(error instanceof Error ? error.message : 'Could not revoke mission waiver.');
       }
     },
-  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'telegramOverview' | 'configureTelegram' | 'mapTelegramChat' | 'unmapTelegramChat' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'assignDiscordChannels' | 'unmapDiscordChannel' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
+  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'telegramOverview' | 'configureTelegram' | 'mapTelegramChat' | 'unmapTelegramChat' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'assignDiscordChannels' | 'unmapDiscordChannel' | 'whatsAppOverview' | 'configureWhatsApp' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
 
   workMemory = new WorkMemory({ backend: rustLearning, directory: path.join(layout.state, 'work-memory-outbox'),
     resolve: resolveWorkMemory, authorizeCapture: authorizeWorkMemoryCapture, persist: operation => persistence.run(operation),
@@ -8563,6 +8582,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       discord = new DiscordChat(gatewayBridge.store, secrets, chatHost, options.discordTransport);
       void discord.start();
     } catch { console.warn('Discord chat storage unavailable.'); }
+    try {
+      whatsapp = new WhatsAppMonitor(gatewayBridge.store, secrets, chatHost.boundary, options.whatsAppTransport);
+      void whatsapp.start();
+    } catch { console.warn('WhatsApp monitoring storage unavailable.'); }
   }
 
   let closePromise: Promise<void> | undefined;
@@ -8580,6 +8603,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       closing = true;
       telegram?.close();
       discord?.close();
+      whatsapp?.close();
       for (const evaluation of skillEvaluationRuns.values()) evaluation.abort();
       const schedulesClosed = generalSchedules?.close();
       const learningClosed = learningSchedule.close();

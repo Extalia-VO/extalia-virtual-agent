@@ -1327,9 +1327,9 @@
     {
       "path": "packages/host/src/gateway/webhookEdge.ts",
       "category": "legacy-backend",
-      "sha256": "9e9b1059578909defb50c9ad62c858bb0edbf7f02bb225cd4c99c1b83472e593",
+      "sha256": "95c1b04632ddde2356507fc63daaeb386bbce9ecf3477793281592524b4de45e",
       "loc": 444,
-      "bytes": 14560,
+      "bytes": 14574,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -1339,9 +1339,31 @@
     {
       "path": "packages/host/src/gateway/whatsapp.ts",
       "category": "legacy-backend",
-      "sha256": "8fa8cfe1c1b73a33f8bf8a770dccd764bc9761aa328926517e1973dfa987ae3e",
-      "loc": 945,
-      "bytes": 30766,
+      "sha256": "ca9a8dfd0db6a477a93c1f938858f555bfec7f69bddcfaa2a35418fd525a7359",
+      "loc": 956,
+      "bytes": 31281,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/whatsappEdge.ts",
+      "category": "legacy-backend",
+      "sha256": "1472eb885b2da52754239f68c608b24c54e9e0ce9b2de13a0748ba8279a0ad23",
+      "bytes": 5001,
+      "loc": 106,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/gateway/whatsappMonitor.ts",
+      "category": "legacy-backend",
+      "sha256": "91073a5aac47fd0c12b4e34267fddd3b0c6f0d5c3e5a028c7a0910c933c7aea6",
+      "bytes": 16380,
+      "loc": 303,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2371,9 +2393,9 @@
     {
       "path": "packages/host/src/service.ts",
       "category": "legacy-backend",
-      "sha256": "647633cfdd1b99f84c60f17cb78d8623a0656e09a82a134d32e99d1232de202c",
-      "loc": 8677,
-      "bytes": 578730,
+      "sha256": "9aa2c75979d2a54a1836d02fd56338dd785767b30bf200a61298a8adcc42c778",
+      "loc": 8701,
+      "bytes": 580006,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2836,9 +2858,9 @@
     {
       "path": "packages/platform/src/agentHost.ts",
       "category": "shared-backend-review",
-      "sha256": "97e4d9579021449a2da96d71ed43214b4a0a3bf73cc9bb8bec232f72c018e0e4",
-      "loc": 1430,
-      "bytes": 86543,
+      "sha256": "1012b6e93b0419a25d03e79471f7aea413648894d2208518c0755bde1a81a852",
+      "loc": 1434,
+      "bytes": 86723,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -2890,9 +2912,9 @@
     {
       "path": "packages/platform/src/gateway.ts",
       "category": "shared-backend-review",
-      "sha256": "90cb08edec4712ecd58b58ae4035ae383a7830856e29b5aa894ef2d5d6ef5605",
-      "loc": 1050,
-      "bytes": 43775,
+      "sha256": "cf55a6dcde4ae7670d72328a6ae417e701a1b655710bfed53ac0b3e051a368ab",
+      "loc": 1089,
+      "bytes": 44829,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -6678,7 +6700,7 @@
     {
       "path": "apps/web/src/pages/settings/GatewaySettingsSection.tsx",
       "category": "ui",
-      "runtimeSignature": "b42c754ea562f4f4b2ca082f86b90f9ad80987b879d57a94259bfa028a059326"
+      "runtimeSignature": "f29b469ab629adc03a31530ba328bbdec919a2b7007e5e196cc46cbe52453017"
     },
     {
       "path": "apps/web/src/pages/settings/KnowledgeVaultSection.tsx",
@@ -6704,6 +6726,11 @@
       "path": "apps/web/src/pages/settings/VaultProfilesSection.tsx",
       "category": "ui",
       "runtimeSignature": "5ab60eaa4261e15939109729f467ffaff874a3083c3ccc7e237a1f4de739d458"
+    },
+    {
+      "path": "apps/web/src/pages/settings/WhatsAppSettings.tsx",
+      "category": "ui",
+      "runtimeSignature": "2631161fb31d9660fe61aecb9f8b9de21acce163b417adac712cc4df9d95fc99"
     },
     {
       "path": "apps/web/src/pages/settings/WorkspacesSection.tsx",

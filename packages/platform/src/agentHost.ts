@@ -90,6 +90,8 @@ import {
   type GatewayDiagnosticsView,
   type GatewayIssueChallengeInput,
   type GatewayLinkChallengeView,
+  type WhatsAppConfigInput,
+  type WhatsAppOverview,
   type GatewayOverview,
   type GatewayRouteSaveInput,
   type WorkspaceReportsInboxView,
@@ -1342,6 +1344,8 @@ export interface AgentHostApi extends ObservedMemoryApi {
   assignDiscordChannels?(input: DiscordMapping[]): Promise<DiscordOverview>;
   mapDiscordChannel?(input: DiscordMapping): Promise<DiscordOverview>;
   unmapDiscordChannel?(guildId: string, channelId: string): Promise<DiscordOverview>;
+  whatsAppOverview?(): Promise<WhatsAppOverview>;
+  configureWhatsApp?(input: WhatsAppConfigInput): Promise<WhatsAppOverview>;
   gatewayOverview?(): Promise<GatewayOverview>;
   /** Evaluate Host Watchdog health, Adapter SDK 6-check conformance, and WhatsApp compliance posture. */
   gatewayDiagnostics?(): Promise<GatewayDiagnosticsView>;

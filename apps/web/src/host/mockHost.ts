@@ -12,7 +12,7 @@ import type {
   BridgeClientGrantView, BridgePairingCapability, BridgePairingChallengeView,
   ChatSystemReportsView, CommandSandboxStatus, ConnectionInput, ConnectionView,
   ConnectorHealth, ExactApprovalView, GatewayAuditEntryView, GatewayConfirmLinkInput, GatewayConnectorSaveInput, GatewayConnectorState, GatewayConnectorView,
-  GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView,
+  WhatsAppOverview, GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView,
   GeneralSchedule, GeneralScheduleCatalog, GrantMissionWaiverInput, HealthDimensionStatus, HookIngestStatus, HostMissionRun, HostState,
   MissionAuthorityOverview, MissionEvidenceRecord, MissionReconciliationCommitInput, MissionReconciliationCommitResult,
   MissionReconciliationPreview, MissionReconciliationReceipt, MissionWaiverRecord, ModelChoices, ModelSelectionGuide, NextRunPreview,
@@ -1544,6 +1544,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     pushGatewayAudit('system', 'gateway.seeded', 'gateway', 'ok', 'Seeded Discord and Telegram connectors');
   }
 
+  let whatsapp: WhatsAppOverview = { status: 'disabled', receipts: [] };
   const gatewaySnapshot = (): GatewayOverview => structuredClone({
     connectors: gatewayConnectors,
     routes: gatewayRoutes,
@@ -3399,6 +3400,16 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       mockScheduleRuns[index] = updated;
       scheduleCatalogSeq++;
       return scheduleDetailFor(updated);
+    },
+    async whatsAppOverview() { return structuredClone(whatsapp); },
+    async configureWhatsApp(input) {
+      whatsapp = input.enabled ? {
+        status: 'pending', workspaceId: input.workspaceId, recipientSuffix: input.recipient.slice(-4),
+        callback: 'http://127.0.0.1:' + input.port + '/hooks/whatsapp', challenge: 'START PREVIEW',
+        monthlyReserved: 0, workspaceReserved: 0, monthlyLimit: input.monthlyBudgetLimit,
+        workspaceLimit: input.workspaceBudgetLimit, receipts: [],
+      } : { status: 'disabled', receipts: [] };
+      return structuredClone(whatsapp);
     },
     async gatewayOverview(): Promise<GatewayOverview> {
       await latency();

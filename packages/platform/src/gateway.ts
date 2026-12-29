@@ -895,6 +895,43 @@ export interface GatewayAuditEntryView {
   at: string;
 }
 
+export type WhatsAppConfigInput = { enabled: false } | {
+  enabled: true;
+  workspaceId: string;
+  businessAccountId: string;
+  phoneNumberId: string;
+  recipient: string;
+  appSecret: string;
+  verifyToken: string;
+  accessToken: string;
+  port: number;
+  complianceSignOffId: string;
+  consent: true;
+  estimatedCost: number;
+  monthlyBudgetLimit: number;
+  workspaceBudgetLimit: number;
+  template?: { name: string; language: string };
+};
+
+export interface WhatsAppOverview {
+  status: 'disabled' | 'starting' | 'error' | 'pending' | 'revoked' | 'active' | 'stale';
+  workspaceId?: string;
+  recipientSuffix?: string;
+  callback?: string;
+  challenge?: string;
+  windowOpen?: boolean;
+  template?: string;
+  monthlyReserved?: number;
+  monthlyLimit?: number;
+  workspaceReserved?: number;
+  workspaceLimit?: number;
+  receipts: {
+    at: string;
+    state: 'blocked' | 'accepted' | 'sent' | 'delivered' | 'read' | 'unknown' | 'failed';
+    reason?: 'window' | 'template' | 'budget' | 'provider';
+  }[];
+}
+
 export interface GatewayOverview {
   connectors: GatewayConnectorView[];
   routes: GatewayRouteView[];
@@ -1036,6 +1073,8 @@ export const GATEWAY_HOST_METHODS = [
   'mapDiscordChannel',
   'assignDiscordChannels',
   'unmapDiscordChannel',
+  'whatsAppOverview',
+  'configureWhatsApp',
   'gatewayOverview',
   'gatewayDiagnostics',
   'saveGatewayConnector',

@@ -1,0 +1,17 @@
+.wa-settings { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.wa-settings .wa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.wa-settings .wa-grid > label { display: grid; align-content: end; gap: 6px; min-width: 0; font-size: 13px; }
+.wa-settings input:not([type=checkbox]) { width: 100%; min-width: 0; }
+.wa-settings .wa-grid > .wa-checkbox { display: flex; align-items: flex-start; gap: 8px; }
+.wa-settings .wa-grid > p, .wa-settings .wa-checkbox { grid-column: 1 / -1; }
+.wa-settings .wa-receipt { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.wa-settings .wa-opt-in { padding: 12px; background: var(--surface); border-radius: 10px; }
+.wa-settings code { user-select: all; }

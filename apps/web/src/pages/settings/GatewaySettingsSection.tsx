@@ -22,6 +22,7 @@ import { CopyButton } from '../../ui/CopyButton';
 import { Icon } from '../../ui/Icon';
 import { Select } from '../../ui/Select';
 import { TelegramSettings } from './TelegramSettings';
+import { WhatsAppSettings } from './WhatsAppSettings';
 import { DiscordSettings } from './DiscordSettings';
 import './gatewaySettings.css';
 
@@ -113,6 +114,8 @@ export function GatewaySettingsSection(props: Props) {
     { id: 'telegram', title: 'Telegram', hint: copy.telegram, panel: agents.telegramOverview && agents.configureTelegram
       && agents.mapTelegramChat && agents.unmapTelegramChat && agents.listOperatingProfiles
       && <TelegramSettings {...common} /> },
+    { id: 'whatsapp', title: 'WhatsApp', hint: copy.whatsapp, panel: agents.whatsAppOverview && agents.configureWhatsApp
+      && <WhatsAppSettings {...common} /> },
   ].filter(item => item.panel);
   const active = providers.find(item => item.id === selected) ?? providers[0];
   if (!active) return gateway;
