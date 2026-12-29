@@ -31,7 +31,7 @@ describe('office controls store', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   afterEach(() => {
     if (original) Object.defineProperty(globalThis, 'localStorage', original); else Reflect.deleteProperty(globalThis, 'localStorage');
-    useOfficeControls.setState({ view: 'campus', viewRequest: 0, lightOverride: 'auto' });
+    useOfficeControls.setState({ view: 'campus', viewRequest: 0, lightOverride: 'auto', autoCamera: true });
   });
 
   it('is the single source for the floor view', () => {
@@ -54,6 +54,30 @@ describe('office controls store', () => {
     expect(useOfficeControls.getState().viewRequest).toBe(initial + 1);
     controls.setView('campus');
     expect(useOfficeControls.getState().viewRequest).toBe(initial + 2);
+  });
+
+  it('keeps a manual floor selection when the canvas reports a late tour frame', () => {
+    const controls = useOfficeControls.getState();
+    const tour = { viewRequest: controls.viewRequest, following: false };
+    controls.followFloor(2, tour);
+    expect(useOfficeControls.getState().view).toBe(2);
+    controls.setAutoCamera(false);
+    controls.setView(1);
+    controls.followFloor(3, tour);
+    expect(useOfficeControls.getState().view).toBe(1);
+
+    const current = useOfficeControls.getState().viewRequest;
+    controls.followFloor(3, { viewRequest: current, following: false });
+    expect(useOfficeControls.getState().view).toBe(1);
+    controls.followFloor(2, { viewRequest: current, following: true });
+    expect(useOfficeControls.getState().view).toBe(2);
+
+    controls.setView(1);
+    controls.setAutoCamera(true);
+    controls.followFloor(3, { viewRequest: current, following: true });
+    expect(useOfficeControls.getState().view).toBe(1);
+    controls.followFloor(3, { viewRequest: useOfficeControls.getState().viewRequest, following: false });
+    expect(useOfficeControls.getState().view).toBe(3);
   });
 
   it('remembers the light choice through the existing light storage', () => {
