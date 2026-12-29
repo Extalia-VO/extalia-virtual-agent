@@ -16,7 +16,15 @@ export function installHiddenSceneTransforms(scene: Object3D): () => void {
       if (!traversing || child.visible) originalChild.call(child, force);
     };
     child.updateMatrixWorld = updateChild;
+    // The campus detail switch contains independently hidden furnished floors.
+    // Recurse only through opted-in parents, never through the full furniture graph.
+    child.children.forEach(add);
+    child.addEventListener('childadded', added);
+    child.addEventListener('childremoved', removed);
     children.set(child, () => {
+      child.removeEventListener('childadded', added);
+      child.removeEventListener('childremoved', removed);
+      child.children.forEach(node => removed({ child: node }));
       if (child.updateMatrixWorld !== updateChild) return;
       if (own) child.updateMatrixWorld = originalChild;
       else delete (child as Partial<Object3D>).updateMatrixWorld;

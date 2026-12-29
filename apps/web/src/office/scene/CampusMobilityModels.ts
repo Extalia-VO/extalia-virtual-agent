@@ -292,8 +292,8 @@ function load() {
 }
 
 /** Renderer-lifetime shared cache; each model shows its fallback until its own file has loaded. */
-export function useCampusMobilityModels(): MobilityLibrary | null {
+export function useCampusMobilityModels(enabled = true): MobilityLibrary | null {
   const models = useSyncExternalStore(subscribe, () => cached, () => null);
-  useEffect(() => { load(); }, []);
-  return models;
+  useEffect(() => { if (enabled) load(); }, [enabled]);
+  return enabled ? models : null;
 }

@@ -2,11 +2,11 @@
 import { useEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Frustum, Matrix4, Sphere, type Camera, type InstancedMesh, type Mesh, type Object3D, type Scene, type WebGLRenderer } from 'three';
-import { INITIAL_RENDER_BUDGET_LEVEL } from './renderBudget';
+import { getGraphicsProfile, INITIAL_RENDER_BUDGET_LEVEL, LIGHTWEIGHT_RENDER_BUDGET_LEVEL } from './renderBudget';
 import {
   campusOverviewZoom, cullableMaterial, deskCloseupZoom, isSmallDecorGroup, overviewCandidate,
   overviewFlags, OVERVIEW_CULL_RADIUS_PX, OVERVIEW_CULLED_LAYER, pixelsPerMetre, setCampusOverview,
-  shouldCullSmallDecor,
+  shouldCullSmallDecor, showOverviewModels,
 } from './overviewLod';
 
 /** Rescan for mounted/unmounted meshes this often (seconds); size tests rerun whenever the zoom or viewport changes. */
@@ -46,14 +46,16 @@ function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): 
   const found: Candidate[] = [];
   furniture.length = 0;
   decorGroups.length = 0;
-  for (const floor of scene.children) {
+  const detail = scene.children.find(group => group.userData.officeDetailedInteriors === true);
+  const skip = showOverviewModels() ? detail : undefined;
+  for (const floor of skip ? [] : detail?.children ?? []) {
     if (!/^furnished-floor-\d$/.test(floor.name)) continue;
     const walk = (node: Object3D) => { if (furnitureRoot(node)) furniture.push(node); else node.children.forEach(walk); };
     const walkDecor = (node: Object3D) => { if (isSmallDecorGroup(node)) decorGroups.push(node); else node.children.forEach(walkDecor); };
     walk(floor);
     walkDecor(floor);
   }
-  scene.traverse((object: Object3D) => {
+  const consider = (object: Object3D) => {
     const mesh = object as Mesh & { isInstancedMesh?: boolean };
     if (!mesh.isMesh) return;
     if (mesh.isInstancedMesh) {
@@ -61,7 +63,9 @@ function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): 
       return;
     }
     if (overviewCandidate(mesh)) found.push({ object: mesh, radius: worldRadius(mesh), batch: false });
-  });
+  };
+  // Character selection and distance are owned by the avatar renderer.
+  for (const root of scene.children) if (root !== skip && root.name !== 'office-characters') root.traverse(consider);
   return found;
 }
 
@@ -124,7 +128,9 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
     live.stacked = stacked;
     const metre = pixelsPerMetre(camera as Camera & { zoom: number }, size.height, camera.position.length());
     live.overviewZoom = (campus || stacked) && campusOverviewZoom(metre, live.overviewZoom);
+    const wasSimplified = showOverviewModels();
     setCampusOverview(campus && live.overviewZoom);
+    if (wasSimplified !== showOverviewModels()) live.nextScan = 0;
     const closeup = !campus && !stacked && deskCloseupZoom(metre, live.closeupZoom);
     live.closeupZoom = closeup;
     if (!overviewFlags.detailCull) {
@@ -169,7 +175,7 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
     const active = (campus || stacked) && overviewFlags.detailCull;
     if (!active) { if (live.culled.size || live.culledBatches.size) restoreMeshes(); return; }
     // Resolution probes change only the drawing buffer, never the scene's detail.
-    const radiusPx = OVERVIEW_CULL_RADIUS_PX[INITIAL_RENDER_BUDGET_LEVEL]!;
+    const radiusPx = OVERVIEW_CULL_RADIUS_PX[getGraphicsProfile() === 'light' ? LIGHTWEIGHT_RENDER_BUDGET_LEVEL : INITIAL_RENDER_BUDGET_LEVEL]!;
     const threshold = radiusPx / metre;
     if (!rescan && Math.abs(threshold - live.threshold) < 1e-6) return;
     live.threshold = threshold;

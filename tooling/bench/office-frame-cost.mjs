@@ -3,9 +3,10 @@
 /** Matched real-Office frame-cost matrix. Serve a frozen development-mode build first.
  * --url http://127.0.0.1:5448 --output output/office/frame-cost.json
  * [--views campus,1,2,3,stack] [--times day,night] [--cpu 1,4]
- * [--ratios 1,0.55] [--dpr 1] [--seconds 4] [--windows 2]
+ * [--graphics normal|light|auto] [--ratios 1,0.55] [--dpr 1] [--seconds 4] [--windows 2]
  * [--office-load 24] [--uncapped] [--shots output/office/shots]
- * Ratios change only the drawing buffer after pinning scene resources at level2.
+ * Use --graphics by itself to measure the live production budget. Explicit
+ * ratios pin Normal at level 2 for the original drawing-buffer experiment.
  * Uncapped is a diagnostic browser override, never a production application flag.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -15,7 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { openMockOffice, officeBrowserArgs, officeRendererInfo } from './office-browser.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const args = process.argv.slice(2), options = new Map();
-const allowed = new Set(['url', 'output', 'views', 'times', 'cpu', 'ratios', 'dpr', 'seconds', 'windows', 'office-load', 'shots', 'label']);
+const allowed = new Set(['url', 'output', 'views', 'times', 'cpu', 'ratios', 'dpr', 'seconds', 'windows', 'office-load', 'shots', 'label', 'graphics']);
 let uncapped = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--uncapped') { uncapped = true; continue; }
@@ -29,7 +30,11 @@ const numbers = (key, fallback, low, high) => list(key, fallback).map(value => {
 });
 const views = list('views', 'campus,1,2,3,stack'), times = list('times', 'day,night');
 if (views.some(value => !['campus', '1', '2', '3', 'stack'].includes(value)) || times.some(value => !['day', 'night'].includes(value))) throw new Error('Invalid view/time.');
-const cpus = numbers('cpu', '1', 1, 8), ratios = numbers('ratios', '1', 0.25, 2);
+const graphics = options.get('graphics') ?? 'normal';
+if (!['normal', 'light', 'auto'].includes(graphics)) throw new Error('Invalid --graphics. Use normal, light or auto.');
+const live = options.has('graphics') && !options.has('ratios');
+if (!live && graphics !== 'normal') throw new Error('Use --ratios only with Normal graphics.');
+const cpus = numbers('cpu', '1', 1, 8), ratios = live ? [null] : numbers('ratios', '1', 0.25, 2);
 const dpr = numbers('dpr', '1', 0.5, 3)[0], seconds = numbers('seconds', '4', 1, 30)[0];
 const windows = numbers('windows', '2', 1, 5)[0]; if (!Number.isInteger(windows)) throw new Error('Invalid windows.');
 const officeLoad = options.has('office-load') ? numbers('office-load', '24', 1, 48)[0] : null;
@@ -45,11 +50,11 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const browserArgs = [...officeBrowserArgs(process.platform), ...(uncapped ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : [])];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined), headless: true, args: browserArgs });
 const timezoneId = 'Asia/Jakarta';
-const result = { label: options.get('label') ?? 'run', fixture: { views, times, cpus, ratios, dpr, seconds, windows, officeLoad, timezoneId, sceneResourceLevel: 2 }, environment: { platform: process.platform, browser: browser.version(), browserArgs, uncapped }, limitations: [
+const result = { label: options.get('label') ?? 'run', fixture: { views, times, cpus, ratios, dpr, seconds, windows, officeLoad, timezoneId, graphics, sceneResourceLevel: live ? null : 2 }, environment: { platform: process.platform, browser: browser.version(), browserArgs, uncapped }, limitations: [
   'Fresh nonpersistent mock context; no user profile, provider or external agent is used.',
   'Uncapped results measure diagnostic throughput, not physical display presentation or a shipped browser flag.',
   'CPU throttling does not emulate a low-end GPU, RAM, memory bandwidth, thermal limits or whole Desktop performance.',
-  'Drawing-buffer-only trials retain level2 lights/shadows/traffic and camera. GPU timers are used only when available.',
+  live ? 'Live adaptive budget. Read each window with its profile, target and measured resolution.' : 'Drawing-buffer-only trials retain level2 lights/shadows/traffic and camera. GPU timers are used only when available.',
   'Animation continues; fixed mock identities and traffic seed do not make every character pose deterministic.',
 ], cases: [], errors: [], failedResponses: [] };
 try {
@@ -57,10 +62,10 @@ try {
   page.on('pageerror', error => result.errors.push(String(error).slice(0, 300)));
   page.on('response', response => { if (response.status() >= 400) result.failedResponses.push({ status: response.status(), type: response.request().resourceType() }); });
   const cdp = await page.context().newCDPSession(page);
+  await page.addInitScript(value => window.localStorage.setItem('extalia.office.graphics', value), graphics);
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await openMockOffice(page);
   await page.waitForFunction(() => window.__EXTALIA_BENCH__ && window.__EXTALIA_SET_RENDER_BUDGET__, null, { timeout: 120000 });
-  await sleep(8000);
   await page.evaluate(() => {
     const dismiss = () => window.document.querySelector('.approval-inbox button[data-autofocus]')?.click();
     dismiss();
@@ -69,11 +74,17 @@ try {
     observer.observe(window.document.body, { childList: true, subtree: true });
   });
   const auto = page.getByRole('button', { name: 'Auto camera', exact: true });
-  if (await auto.getAttribute('aria-pressed') === 'true') await auto.click();
-  await page.evaluate(() => window.__EXTALIA_SET_RENDER_BUDGET__(2));
+  if (await auto.getAttribute('aria-pressed') === 'true') await auto.evaluate(button => button.click());
+  if (await auto.getAttribute('aria-pressed') !== 'false') throw new Error('Auto camera is still enabled.');
+  // On slow devices the asset overlay can outlive the original fixed delay.
+  await page.waitForFunction(() => !window.document.querySelector('.office-loading')
+    && window.__EXTALIA_RENDER_BUDGET__?.fps != null, null, { timeout: 240000 });
+  await sleep(8000);
+  if (!live) await page.evaluate(() => window.__EXTALIA_SET_RENDER_BUDGET__(2));
   if (officeLoad !== null) await page.waitForFunction(count => { const state = window.__EXTALIA_BENCH__.population?.(); return state && state.admitted === count && state.roster === count && state.arrived === count; }, officeLoad, { timeout: 120000 });
   for (const view of views) {
-    await page.locator(`button[data-view="${view}"]`).click();
+    const viewButton = page.locator(`button[data-view="${view}"]`);
+    if (await viewButton.getAttribute('aria-pressed') !== 'true') await viewButton.click({ timeout: 120000 });
     await sleep(3000);
     for (const time of times) {
       const minutes = time === 'day' ? 720 : 1260;
@@ -86,7 +97,7 @@ try {
       for (const cpu of cpus) {
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu });
         for (const ratio of ratios) {
-          await page.evaluate(ratio => window.__EXTALIA_BENCH__.renderer.setPixelRatio(ratio), ratio);
+          if (ratio !== null) await page.evaluate(ratio => window.__EXTALIA_BENCH__.renderer.setPixelRatio(ratio), ratio);
           await sleep(1800);
           const selected = await page.locator(`button[data-view="${view}"]`).getAttribute('aria-pressed');
           if (selected !== 'true') throw new Error('View changed during measurement.');
@@ -115,7 +126,13 @@ try {
               fixedTransforms: { roots: fixedRoots, nodes: fixedNodes }, population: api.population?.() ?? null,
               batches: api.scene.userData.modelInstanceBatchStats, camera: api.cameraState?.() ?? null };
           });
-          const runs = []; for (let n = 0; n < windows; n++) runs.push(await page.evaluate(ms => window.__EXTALIA_BENCH__.measure(ms), seconds * 1000));
+          const runs = [];
+          for (let n = 0; n < windows; n++) {
+            const run = await page.evaluate(ms => window.__EXTALIA_BENCH__.measure(ms), seconds * 1000);
+            const budget = await page.evaluate(() => window.__EXTALIA_RENDER_BUDGET__);
+            if (live && budget?.preference !== graphics) throw new Error('Unexpected or missing Office graphics preference.');
+            runs.push({ ...run, budget });
+          }
           const sorted = [...runs].sort((a, b) => a.fps - b.fps);
           const entry = { view, time, cpu, ratio, metadata, scene, lighting, median: sorted[Math.floor((sorted.length - 1) / 2)], worst: sorted[0], windows: runs };
           result.cases.push(entry); console.error(`${view}/${time} cpu=${cpu} ratio=${ratio}`, JSON.stringify(entry.median));

@@ -1,9 +1,9 @@
 /* eslint-disable react-hooks/immutability -- Three.js lights, fog and background are mutable renderer objects. */
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Color, Fog, Object3D, Vector3, type AmbientLight, type DirectionalLight, type HemisphereLight } from 'three';
 import { useSolarEnvironment } from '../Environment';
-import { getRenderBudget, subscribeRenderBudget } from './renderBudget';
+import { getGraphicsProfile, getRenderBudget, subscribeRenderBudget } from './renderBudget';
 import { nightLightOverrideWeight } from './lightOverride';
 
 /** Where the key light aims; the campus and every floor sit around it. */
@@ -17,6 +17,7 @@ const KEY_DISTANCE = 90;
  */
 export function SceneLighting() {
   const { state, lightOverride, reducedMotion } = useSolarEnvironment();
+  const graphics = useSyncExternalStore(subscribeRenderBudget, getGraphicsProfile, getGraphicsProfile);
   const scene = useThree(three => three.scene);
   const gl = useThree(three => three.gl);
   const ambient = useRef<AmbientLight>(null);
@@ -94,7 +95,7 @@ export function SceneLighting() {
     <ambientLight ref={ambient} intensity={0} />
     <hemisphereLight ref={hemisphere} intensity={0} />
     <primitive object={live.target} />
-    <directionalLight ref={key} target={live.target} intensity={0} castShadow
+    <directionalLight ref={key} target={live.target} intensity={0} castShadow={graphics === 'normal'}
       shadow-mapSize-width={1024} shadow-mapSize-height={1024} shadow-bias={-0.0002} shadow-normalBias={0.02}
       shadow-camera-left={-62} shadow-camera-right={62} shadow-camera-top={62} shadow-camera-bottom={-62}
       shadow-camera-near={1} shadow-camera-far={200} />

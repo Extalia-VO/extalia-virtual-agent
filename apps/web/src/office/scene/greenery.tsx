@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import type { Object3D} from 'three';
+import { useFrame } from '@react-three/fiber';
+import type { Group, Object3D } from 'three';
+import { showOverviewModels } from './environment/overviewLod';
+import { getGraphicsProfile } from './environment/renderBudget';
+import { overviewPlants } from './overviewPlanting';
 import { Color, DoubleSide, Matrix4, MeshBasicMaterial, Quaternion, Vector3,
   type BufferGeometry, type InstancedMesh, type Material, type Mesh, type MeshStandardMaterial } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -136,9 +140,40 @@ export function GreeneryInstances({ name, placements, castShadow = true, receive
     for (const placement of placements) if (loaded.has(placement.id)) byId.set(placement.id, [...(byId.get(placement.id) ?? []), placement]);
     return [...byId].map(([id, items]) => ({ model: loaded.get(id)!, items }));
   }, [placements, loaded]);
+  const detailed = useRef<Group>(null), overview = useRef<Group>(null);
+  const trunks = useRef<InstancedMesh>(null), crowns = useRef<InstancedMesh>(null);
+  const parts = useMemo(() => overviewPlants(placements, BY_ID), [placements]);
+  useLayoutEffect(() => {
+    function fill(mesh: InstancedMesh | null, items: typeof parts.trunks) {
+      if (!mesh) return;
+      items.forEach(({ matrix, color }, index) => { mesh.setMatrixAt(index, matrix); mesh.setColorAt(index, color); });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+    fill(trunks.current, parts.trunks);
+    fill(crowns.current, parts.foliage);
+  }, [parts]);
+  useFrame(() => {
+    if (!detailed.current || !overview.current) return;
+    const compact = showOverviewModels() && (name !== 'foreground-greenery-specimens' || getGraphicsProfile() === 'light');
+    detailed.current.visible = !compact;
+    overview.current.visible = compact;
+  });
   return <group name={name} userData={{ officeCollision: false, officePassable: true }}>
+    <group ref={overview} visible={false}>
+      {parts.trunks.length > 0 && <instancedMesh ref={trunks} args={[undefined, undefined, parts.trunks.length]} castShadow={castShadow}>
+        <cylinderGeometry args={[0.6, 1, 1, 6]} /><meshStandardMaterial roughness={0.92} />
+      </instancedMesh>}
+      {parts.foliage.length > 0 && <instancedMesh ref={crowns} args={[undefined, undefined, parts.foliage.length]}
+        castShadow={castShadow} receiveShadow={receiveShadow}>
+        <icosahedronGeometry args={[1, 1]} /><meshStandardMaterial flatShading roughness={0.91} />
+      </instancedMesh>}
+    </group>
+    <group ref={detailed}>
     {groups.flatMap(({ model, items }) => model.parts.map((part, index) =>
       <GreeneryPartInstances key={`${model.id}:${index}`} model={model} part={part} items={items} castShadow={castShadow} receiveShadow={receiveShadow} />))}
+    </group>
   </group>;
 }
 

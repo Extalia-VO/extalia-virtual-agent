@@ -12,7 +12,7 @@ export function OfficeTools({ t, source, rooms, currentRoom, boardOpen, boardId,
 }) {
   return <>
     <OfficeSearch t={t} source={source} onAgent={onAgent} onRoom={onRoom} />
-    <RoomPicker t={t} rooms={rooms} current={currentRoom} onPick={onRoom} />
+    {rooms.length > 0 && <RoomPicker t={t} rooms={rooms} current={currentRoom} onPick={onRoom} />}
     <button type="button" className="office-tool-button" aria-pressed={boardOpen} aria-controls={boardOpen ? boardId : undefined} title={t.officeOverlay.board.title} onClick={onToggleBoard}>
       <Icon name="logs" /><span>{t.officeOverlay.board.toggle}</span>{boardCount > 0 && <span className="badge">{boardCount}</span>}
     </button>

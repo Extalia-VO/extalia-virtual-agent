@@ -10,6 +10,7 @@ import {
 } from './screenLightBudget';
 import { projectedPanelHeight, setScreenView } from './screenView';
 import { screenTextures } from './screenTextureHost';
+import { getGraphicsProfile } from '../../../environment/renderBudget';
 import { isCampusOverview } from '../../../environment/overviewLod';
 
 /** Pool lights are re-targeted this often. */
@@ -88,7 +89,7 @@ export function ScreenIllumination() {
     setScreenView(camera, size.height);
     screenTextures.tick();
     // An inactive pool must leave the shader's light list as well as skip allocation.
-    const suspended = isCampusOverview() || pool.spill <= 0.001;
+    const suspended = isCampusOverview() || getGraphicsProfile() === 'light' || pool.spill <= 0.001;
     pool.group.visible = !suspended;
     if (suspended) {
       if (!pool.suspended) {

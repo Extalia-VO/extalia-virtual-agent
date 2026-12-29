@@ -5,6 +5,24 @@ import { disposeAvatarClone } from '../src/office/scene/avatars/avatarCloneResou
 import { installHiddenSceneTransforms } from '../src/office/scene/environment/HiddenSceneTransforms';
 
 describe('Office render traversal', () => {
+  it('tracks nested floors added after the parent mounts and restores them when detached', () => {
+    const scene = new Scene(), detail = new Group(), floor = new Group(), seat = new Group();
+    detail.userData.officeSkipHiddenRenderTransforms = floor.userData.officeSkipHiddenRenderTransforms = true;
+    scene.add(detail);
+    const dispose = installHiddenSceneTransforms(scene);
+    const original = floor.updateMatrixWorld, update = vi.spyOn(seat, 'updateMatrixWorld');
+    floor.add(seat); detail.add(floor);
+    floor.visible = false; scene.updateMatrixWorld();
+    expect(update).not.toHaveBeenCalled();
+    floor.visible = true; detail.visible = false; scene.updateMatrixWorld();
+    expect(update).not.toHaveBeenCalled();
+    detail.visible = true; scene.updateMatrixWorld();
+    expect(update).toHaveBeenCalledOnce();
+    scene.remove(detail);
+    expect(floor.updateMatrixWorld).toBe(original);
+    dispose();
+  });
+
   it('skips only owned hidden branches and updates their current pose when revealed', () => {
     const scene = new Scene(), hidden = new Group(), ordinary = new Group(), moving = new Group();
     hidden.userData.officeSkipHiddenRenderTransforms = true;

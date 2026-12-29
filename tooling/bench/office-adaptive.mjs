@@ -117,6 +117,8 @@ try {
       engine: canvas?.getAttribute('data-engine') ?? null,
     };
   });
+  // Exercise the five-tier resolution controller even on integrated GPUs.
+  await page.addInitScript(() => window.localStorage.setItem('extalia.office.graphics', 'normal'));
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await openMockOffice(page);
   phase('navigated');

@@ -1,13 +1,13 @@
 /* eslint-disable react-hooks/immutability -- Instanced Three.js matrices and materials are renderer-owned mutable resources. */
 import { QA_HOOKS } from './qaHooks';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame } from '@react-three/fiber';
 import {
   AdditiveBlending, BoxGeometry, CanvasTexture, Color, DynamicDrawUsage, Float32BufferAttribute, InstancedBufferAttribute, Matrix4, MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry,
   ShaderMaterial, SpotLight, SRGBColorSpace, Vector3, type BufferGeometry, type Group, type InstancedMesh,
 } from 'three';
 import { sceneLocalMinutes, useSolarEnvironment, type LightOverride, type SceneSky } from './Environment';
-import { getRenderBudget, getRenderBudgetLevel, RENDER_BUDGET_LEVELS } from './environment/renderBudget';
+import { getGraphicsProfile, subscribeRenderBudget, getRenderBudget, getEffectiveRenderBudgetLevel, RENDER_BUDGET_LEVELS } from './environment/renderBudget';
 import { createMobilityFallbackModels, disposeMobilityLibrary, USED_MOBILITY_MODELS, useCampusMobilityModels, type MobilityGeometry, type MobilityWheels } from './CampusMobilityModels';
 import {
   CYCLE_SHELTER, DAILY_CATALOG, EV_CHARGERS, FORCED_THEME_DENSITY, MOBILITY_MODELS, PARKED_VEHICLES, ROTATION_SEED, TRAFFIC_LANES, VEHICLE_SPECS,
@@ -157,8 +157,8 @@ function buildNetwork(sim: Pick<TrafficSim, 'parking' | 'input'>, seconds: numbe
   return net;
 }
 function createTrafficSim(): TrafficSim {
-  const parking = createParkingSim(ROTATION_SEED), level = getRenderBudgetLevel();
-  const input = { density: FORCED_THEME_DENSITY.day, cap: trafficCarCap(level), headroom: trafficHeadroom(level),
+  const parking = createParkingSim(ROTATION_SEED), level = getEffectiveRenderBudgetLevel();
+  const input = { density: FORCED_THEME_DENSITY.day, cap: getRenderBudget().trafficCars, headroom: MANEUVER_LOTS.length * lotManeuverCap(getRenderBudget().trafficCars),
     obstacles: parking.lots.flatMap(lot => lot.maneuvers.map(maneuver => maneuver.pose)) };
   const sim = { parking, input } as TrafficSim;
   const net = buildNetwork(sim, WARMUP);
@@ -193,7 +193,7 @@ function collectLights(sim: TrafficSim) {
 function syncParkingOptions(sim: TrafficSim, reducedMotion: boolean) {
   const options = sim.parkingOptions, traffic = options.traffic;
   options.minutes = sim.minutes; options.density = sim.density; options.reducedMotion = reducedMotion;
-  options.cap = lotManeuverCap(trafficCarCap(sim.level));
+  options.cap = lotManeuverCap(sim.input.cap);
   traffic.count = sim.net.count; traffic.seconds = sim.seconds; traffic.density = sim.density;
   return options;
 }
@@ -208,10 +208,10 @@ function stepTraffic(sim: TrafficSim, stamp: number, delta: number, hidden: bool
     sim.density = sim.densityOverride ?? trafficDensityFor(sim.sky, minutes);
     sim.minutes = lotMinutesFor(sim.sky, minutes);
   }
-  const level = getRenderBudgetLevel();
+  const level = getEffectiveRenderBudgetLevel();
   if (level !== sim.level) sim.level = level;
   const input = sim.input;
-  input.density = sim.density; input.cap = trafficCarCap(level); input.headroom = trafficHeadroom(level);
+  input.density = sim.density; input.cap = getRenderBudget().trafficCars; input.headroom = MANEUVER_LOTS.length * lotManeuverCap(input.cap);
   if (reducedMotion) {
     // Reduced motion: empty roads (the network holds still) and settled lots.
     hideTrafficNetwork(sim.net);
@@ -522,7 +522,7 @@ function TrafficHeadlights({ sim, lamps }: { sim: TrafficSim; lamps: ReadonlyMap
     (window as TrafficQaWindow).__EXTALIA_TRAFFIC__ = () => {
       const round = (value: number) => Math.round(value * 100) / 100;
       return {
-        seconds: sim.seconds, density: round(sim.density), tier: sim.level, cap: trafficCarCap(sim.level), headroom: trafficHeadroom(sim.level),
+        seconds: sim.seconds, density: round(sim.density), tier: sim.level, cap: sim.input.cap, headroom: sim.input.headroom,
         maxCars: MAX_TRAFFIC_CARS, pool: TRAFFIC_POOL, active: sim.net.count, instances: Object.fromEntries(TRAFFIC_INSTANCES),
         rotation: { seed: ROTATION_SEED, styles: DAILY_CATALOG.map(vehicle => vehicle.style), parked: PARKED_VEHICLES.map(vehicle => vehicle.model) },
         network: { lanes: TRAFFIC_LANES.length, junctions: ROAD_NETWORK.nodes.filter(node => !node.boundary).length, turns: ROAD_NETWORK.turns.length,
@@ -533,7 +533,7 @@ function TrafficHeadlights({ sim, lamps }: { sim: TrafficSim; lamps: ReadonlyMap
           position: light.position.toArray().map(round), aim: light.target.position.toArray().map(round) })),
         lamps: Object.fromEntries([...lamps].map(([model, anchors]) => [model, anchors])),
         // Lot manoeuvres: occupancy, next decision, each bay's car and state (parked/starting/reversing/driving/merging/arriving/parking).
-        lots: parkingDebug(sim.parking), lotCap: lotManeuverCap(trafficCarCap(sim.level)), lotLog: sim.parking.log.slice(-12),
+        lots: parkingDebug(sim.parking), lotCap: lotManeuverCap(sim.input.cap), lotLog: sim.parking.log.slice(-12),
       };
     };
     // Development audit: start a departure or an arrival now (optionally from/into `bay`) and advance the lots by
@@ -692,7 +692,8 @@ function TurnSignals({ sim, lamps }: { sim: TrafficSim; lamps: ReadonlyMap<Mobil
  * lamp-glare batch and a fixed two-spot headlight pool.
  */
 export function CampusTraffic() {
-  const loaded = useCampusMobilityModels();
+  const profile = useSyncExternalStore(subscribeRenderBudget, getGraphicsProfile, getGraphicsProfile);
+  const loaded = useCampusMobilityModels(profile === 'normal');
   // Only today's rotation is built, batched and drawn: three batches per used model.
   const fallback = useMemo(() => createMobilityFallbackModels(USED_MOBILITY_MODELS), []);
   useEffect(() => () => disposeMobilityLibrary(fallback), [fallback]);

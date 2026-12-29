@@ -9,7 +9,7 @@ import { composeIrradiance, type IrradianceField } from "./composeIrradiance";
 import { getScreenEmitters, screenEmitterRevision, screenEmitterUrgentRevision } from "../prefabs/screens/screenEmitterRegistry";
 import { ceilingYForFloor, type CeilingFloor } from "../prefabs/architecture/ceilingMounting";
 import { getRenderBudget } from "../../environment/renderBudget";
-import { isCampusOverview } from "../../environment/overviewLod";
+import { isCampusOverview, showOverviewModels } from "../../environment/overviewLod";
 import { deviceIrradiancePower, screenCastStrength, WALL_SCREEN_SIZE } from "../prefabs/screens/screenLightBudget";
 
 export interface RegisteredFixture {
@@ -84,7 +84,7 @@ export function FixtureLighting() {
       fixtureMin: { value: new Vector3(...IRRADIANCE_GRID_MIN) },
       fixtureSize: { value: new Vector3(...IRRADIANCE_GRID_MAX).sub(new Vector3(...IRRADIANCE_GRID_MIN)) }
     }, patched: new Map<MeshStandardMaterial, { compile: MeshStandardMaterial["onBeforeCompile"]; key: MeshStandardMaterial["customProgramCacheKey"]; cleanup: () => void }>(),
-      seenRevision: -1, seenScreens: -1, seenUrgentScreens: -1, nextScreens: 0, nextScan: 0, nextBake: 0, nextPool: 0, liveBudget: -1, nextShadow: 0,
+      seenRevision: -1, seenScreens: -1, seenUrgentScreens: -1, nextScreens: 0, simplified: false, nextScan: 0, nextBake: 0, nextPool: 0, liveBudget: -1, nextShadow: 0,
       lastInterior: -1, lastExterior: -1, composedDevicePower: -1,
       architecture: undefined as IrradianceField | undefined, devices: undefined as IrradianceField | undefined,
       composedPower: -1, compositionDirty: false, deviceCount: 0, devicesByFloor: [0, 0, 0],
@@ -112,9 +112,11 @@ export function FixtureLighting() {
 
   useFrame(({ camera, clock }) => {
     const elapsed = clock.elapsedTime;
-    if (elapsed >= cache.nextScan) {
+    const simplified = showOverviewModels();
+    if (elapsed >= cache.nextScan || cache.simplified !== simplified) {
+      cache.simplified = simplified;
       cache.nextScan = elapsed + 0.5;
-      scene.traverse(object => {
+      const patch = (object: Object3D) => {
         const mesh = object as Mesh;
         if (!mesh.isMesh) return;
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -161,7 +163,10 @@ export function FixtureLighting() {
           material.customProgramCacheKey = () => key.call(material) + ":fixture-volume-v3";
           material.needsUpdate = true;
         }
-      });
+      };
+      for (const root of scene.children) {
+        if (!simplified || root.userData.officeDetailedInteriors !== true) root.traverse(patch);
+      }
     }
     // Shadow maps are reused while lights are stationary; refresh faster for a travelling cab.
     if (elapsed >= cache.nextShadow) {

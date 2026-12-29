@@ -63,6 +63,7 @@ export class ModelBatchController {
   private readonly batches = new Map<string, Batch>();
   private readonly owned = new Map<Mesh, Source>();
   private nextScan = 0;
+  private hiddenInteriors: Object3D | undefined;
   private updating = false;
   private stopped = false;
   private frame = 0;
@@ -92,7 +93,7 @@ export class ModelBatchController {
 
   private scan(): void {
     const groups = new Map<string, Mesh[]>();
-    this.scene.traverse(object => {
+    const collect = (object: Object3D) => {
       const mesh = object as Mesh;
       if (!mesh.isMesh) return;
       const key = eligibleKey(mesh, this.scene, this.owned);
@@ -100,7 +101,10 @@ export class ModelBatchController {
       const list = groups.get(key) ?? [];
       list.push(mesh);
       groups.set(key, list);
-    });
+    };
+    for (const root of this.scene.children) {
+      if (root !== this.hiddenInteriors) root.traverse(collect);
+    }
     const changed = new Set<string>();
     for (const [key, batch] of this.batches) {
       const next = groups.get(key);
@@ -191,7 +195,15 @@ export class ModelBatchController {
     if (this.stopped || this.updating) return;
     this.updating = true;
     try {
-      if (now >= this.nextScan) { this.scan(); this.nextScan = now + RESCAN_MS; }
+      // A distant building uses two merged surfaces. Release its hidden interior
+      // batches so thousands of sources need no per-frame validation or repacking.
+      // Reacquire in the first close-up frame, after updating world transforms.
+      const hidden = this.scene.children.find(root => !root.visible && root.userData.officeDetailedInteriors === true);
+      if (now >= this.nextScan || hidden !== this.hiddenInteriors) {
+        this.hiddenInteriors = hidden;
+        this.scan();
+        this.nextScan = now + RESCAN_MS;
+      }
       this.frame++;
       this.rootVisibility.frame = this.frame;
       this.rootVisibility.shown = this.scene.visible;

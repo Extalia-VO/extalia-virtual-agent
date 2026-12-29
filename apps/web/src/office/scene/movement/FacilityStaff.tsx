@@ -79,7 +79,7 @@ export function FacilityNpcs({ director, view, reducedMotion, language, selected
     reducedMotion={reducedMotion} language={language} register={register} />)}</>;
 }
 
-const FacilityCharacter = memo(function FacilityCharacter({ npc, state, servingSince, seated, shown, tagged, onSelect, reducedMotion, language, register, saved }: {
+const FacilityCharacter = memo(function FacilityCharacter({ npc, state, servingSince, seated, shown, tagged, selected, onSelect, reducedMotion, language, register, saved }: {
   npc: FacilityNpc; state: FacilityCharacterState; servingSince: number | null; seated: boolean; shown: boolean; tagged: boolean;
   saved?: CharacterAppearance | undefined;
   selected: boolean; onSelect: (id: string) => void;
@@ -99,7 +99,7 @@ const FacilityCharacter = memo(function FacilityCharacter({ npc, state, servingS
   const hover = useHoverReveal();
   return <group ref={ref} position={[mover.position[0], mover.position[1], mover.position[2]]} rotation={[0, mover.yaw, 0]} visible={shown}>
     <group onClick={pick} onPointerOver={event => { event.stopPropagation(); hover.enter(); }} onPointerOut={hover.leave}>
-      <CharacterBody id={id} resourceId={mover.seat?.seatId} appearance={appearance} seated={seated} typing={typing} seatHeight={mover.seat?.seatHeight} seatFront={mover.seat?.seatFront}
+      <CharacterBody id={id} selected={selected} resourceId={mover.seat?.seatId} appearance={appearance} seated={seated} typing={typing} seatHeight={mover.seat?.seatHeight} seatFront={mover.seat?.seatFront}
         reducedMotion={reducedMotion} motion={mover.motion} desk={definition.role === 'receptionist' && atStation ? deskReachForSeat(mover.seat?.seatId) : undefined} />
     </group>
     {/* Same name-only hover label as agents: the role, on pointer hover. */}

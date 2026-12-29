@@ -65,6 +65,7 @@ let campusOverview = false;
  * shader variants once and is cached afterwards (campus and floor views already had different sets).
  */
 export function setCampusOverview(active: boolean): void { campusOverview = active; }
+export function showOverviewModels(): boolean { return campusOverview && overviewFlags.detailCull; }
 export function isCampusOverview(): boolean { return campusOverview && !overviewFlags.interiorLiveLights; }
 
 /** Projected size of one metre in CSS pixels for an orthographic or perspective camera. */

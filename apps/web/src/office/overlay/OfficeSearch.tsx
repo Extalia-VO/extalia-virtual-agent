@@ -74,7 +74,7 @@ export function OfficeSearch({ t, source, onAgent, onRoom }: {
     <input ref={input} type="search" role="combobox" autoComplete="off" spellCheck={false} value={query}
       aria-label={o.search.label} aria-autocomplete="list" aria-expanded={showList} aria-controls={listId}
       aria-activedescendant={showList && hits.length ? optionId(activeIndex) : undefined}
-      placeholder={o.search.placeholder} title={o.search.shortcut}
+      placeholder={source.rooms.length ? o.search.placeholder : t.office.fallback2d.search} title={o.search.shortcut}
       onChange={event => { setQuery(event.target.value); setActive(0); setOpen(true); }}
       onFocus={() => setOpen(true)} onKeyDown={onKeyDown} />
     <kbd className="office-search-key" aria-hidden="true">/</kbd>

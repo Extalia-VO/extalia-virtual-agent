@@ -25,6 +25,7 @@ import { HospitalityProps } from './HospitalityProps';
 import { Bag, Earrings, Hand, HairStyle, Limb } from './CharacterParts';
 import { HumanoidFace } from './HumanoidFace';
 import { DetailedShoe, GarmentDetails, GarmentTorso, resolveWardrobe, SkirtDrape, SkirtYoke, SleeveCuff } from './AvatarWardrobe';
+import { OverviewAvatar } from './OverviewAvatar';
 import { SourceHumanoid } from './SourceHumanoid';
 import { SourcePieceAssets } from './SourcePieceAssets';
 import { SourceAvatarBoundary } from './SourceAvatarBoundary';
@@ -316,9 +317,9 @@ function CharacterMesh({ visual, seated, typing, reducedMotion, motion, desk, re
  * The humanoid body alone (local source model when present, procedural otherwise),
  * shared by agent characters and facility staff.
  */
-export function CharacterBody({ id, appearance, presentation, seated, typing, seatHeight, seatFront, reducedMotion, motion, desk, resourceId, expressionId, expressionState }: {
+export function CharacterBody({ id, selected = false, appearance, presentation, seated, typing, seatHeight, seatFront, reducedMotion, motion, desk, resourceId, expressionId, expressionState }: {
   /** Seeds the rig, palette and generated look: a presence id, or a name seed (v0.0.30). */
-  id: string; appearance?: CharacterAppearance | undefined;
+  id: string; selected?: boolean; appearance?: CharacterAppearance | undefined;
   /** Explicit presentation of a generated look (from gender metadata). */
   presentation?: CharacterPresentation | undefined;
   seated: boolean; typing: boolean; seatHeight?: number | undefined; seatFront?: number | undefined;
@@ -341,24 +342,26 @@ export function CharacterBody({ id, appearance, presentation, seated, typing, se
   const fallback = <CharacterMesh visual={visual} seated={seated} typing={typing} seatHeight={seatHeight} seatFront={seatFront} reducedMotion={reducedMotion} motion={motion} desk={desk} resourceId={resourceId} expressionId={expressionId} expressionState={expressionState} />;
   // Show one body style: wait for selected source assets; use the procedural
   // character only when sources are absent or fail, not as a loading placeholder.
-  return sourceUrls
+  const detail = sourceUrls
     ? <SourceAvatarBoundary key={`${sourceUrls.body}|${sourceUrls.hair}|${sourceUrls.outfit ?? ''}|${JSON.stringify(sourceUrls.parts)}`} fallback={fallback}>
       <Suspense fallback={null}>
         <SourcePieceAssets urls={sourceUrls.parts}>{pieces => <SourceHumanoid pieces={pieces} visual={visual} urls={sourceUrls} seated={seated} typing={typing} reducedMotion={reducedMotion} seatHeight={seatHeight} seatFront={seatFront} motion={motion} desk={desk} resourceId={resourceId} expressionId={expressionId} expressionState={expressionState} />}</SourcePieceAssets>
       </Suspense>
     </SourceAvatarBoundary>
     : fallback;
+  return motion ? <OverviewAvatar visual={visual} motion={motion} seatHeight={seatHeight} seatFront={seatFront}
+    selected={selected} reducedMotion={reducedMotion}>{detail}</OverviewAvatar> : detail;
 }
 
 /** Visual-only presence: animation never creates or infers a runtime task state. */
-export function OfficeCharacter({ agent, position, rotationY = 0, seated = false, seatHeight, seatFront, onSelect, reducedMotion = false, appearance, motion, desk, resourceId, onHoverStart, onHoverEnd }: OfficeCharacterProps) {
+export function OfficeCharacter({ agent, selected, position, rotationY = 0, seated = false, seatHeight, seatFront, onSelect, reducedMotion = false, appearance, motion, desk, resourceId, onHoverStart, onHoverEnd }: OfficeCharacterProps) {
   // Managed agents report running through the host; observed ones only while their own recent events say so.
   const typing = seated && !agent.meeting && (agent.control === 'managed' || Boolean(agent.live)) && agent.running && agent.status === 'working';
   const expressionState = expressionStateForAgent(agent);
   useEffect(() => bindCharacterExpression(agent.id, { state: expressionState, motion }), [agent.id, expressionState, motion]);
   const contact = seated && agent.meeting ? meetingTableContact(resourceId) : undefined;
   const role = contact && agent.meeting ? meetingRole(agent.meeting, agent.agentId) : undefined;
-  const body = <CharacterBody id={lookSeed(agent.id, agent.look)} appearance={appearance} presentation={agent.look?.presentation} seated={seated} typing={typing} seatHeight={seatHeight} seatFront={seatFront} reducedMotion={reducedMotion} motion={motion} desk={desk} resourceId={resourceId} expressionId={agent.id} expressionState={expressionState} />;
+  const body = <CharacterBody selected={selected} id={lookSeed(agent.id, agent.look)} appearance={appearance} presentation={agent.look?.presentation} seated={seated} typing={typing} seatHeight={seatHeight} seatFront={seatFront} reducedMotion={reducedMotion} motion={motion} desk={desk} resourceId={resourceId} expressionId={agent.id} expressionState={expressionState} />;
   const pick = (event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onSelect(agent.id); };
   return <group position={position} rotation={[0, rotationY, 0]} onClick={pick} raycast={visibleCharacterRaycast}>
     {role && contact && agent.meeting
