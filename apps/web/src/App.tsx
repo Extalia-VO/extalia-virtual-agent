@@ -301,7 +301,7 @@ export function App({ platform }: { platform: Platform }) {
             {activePage === 'chat' && agents && hostState && (
               <ChatPage t={t} language={preferences.language} agents={agents} picker={hostState.host.kind === 'desktop' ? platform.capabilities.filesystem : undefined} state={hostState} onState={host.apply}
                 onOpenSession={session => { setSelection({ workspaceId: session.workspaceId, sessionId: session.id }); setPage(session.control === 'observed' ? 'observe' : 'chat'); }}
-                onLearningTarget={setChatLearningTarget}
+                onLearningTarget={setChatLearningTarget} onOpenProfiles={() => openSettings('profiles')}
                 selection={chatSelection} onSelect={setSelection} onOpenSettings={() => openSettings(hostState?.connections.length ? 'workspaces' : 'connections')} onReviewSkills={() => openSkills()} onOpenKnowledge={() => setPage('knowledge')} />
             )}
             {activePage === 'history' && agents && hostState && (

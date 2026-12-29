@@ -59,7 +59,7 @@ function FolderProfiles({ t, workspace, profiles, busy, onPick }: Pick<Props, 't
 }) {
   const text = t.operatingProfiles, id = useId();
   const folders = [workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])].filter((path): path is string => Boolean(path));
-  if (folders.length < 2 && !workspace.projectOperatingProfiles?.length) return null;
+  if (!folders.length) return null;
   const names = folders.map(path => path.split(/[\\/]/).pop() || path);
   return <>{folders.map((path, index) => {
     const name = names[index]!;

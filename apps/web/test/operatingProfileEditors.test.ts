@@ -88,6 +88,46 @@ function fixture(profiles: OperatingProfile[] = []) {
 beforeEach(() => { hooks.pending = []; });
 
 describe('operating profile editors', () => {
+  it('opens a five-worker draft before any project exists and only writes after review', async () => {
+    const props = fixture();
+    const page = mount(OperatingProfilesSection, { ...props, state: { ...state, workspaces: [] } });
+    page.draw(); await flush();
+    click(elements(page.draw()).find(node => node.type === 'button' && node.props.className === 'button profile-starter')!);
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    expect(input(page.draw(), '-name').props.value).toBe(props.t.operatingProfiles.starters[0]!.name);
+    change(input(page.draw(), '-purpose'), 'Review the migration');
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.purpose).toBe('Review the migration');
+    expect(saved.defaults.team?.members).toHaveLength(5);
+    expect(saved.defaults.connectionId).toBe('c_example');
+    page.close();
+  });
+
+  it('duplicates a profile without overwriting the existing revision', async () => {
+    const props = fixture([baseProfile]), page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.duplicate));
+    expect(input(page.draw(), '-name').props.value).toBe(props.t.operatingProfiles.copyName(baseProfile.name));
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.createRequestId).toBeTruthy();
+    expect(saved).not.toHaveProperty('id');
+    expect(saved).not.toHaveProperty('expectedRevision');
+    page.close();
+  });
+
+  it('requires a supported reasoning effort when the catalog identifies a mismatch', async () => {
+    const props = fixture([{ ...baseProfile, defaults: { connectionId: 'c_example', effort: 'high' } }]);
+    props.agents.teamModelChoices = vi.fn(async () => ({ runtime: 'extalia-native' as const, models: ['model-a'], efforts: [] }));
+    const page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.common.edit));
+    page.draw(); await flush(); submit(page.draw());
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    change(input(page.draw(), '-effort'), ''); submit(page.draw()); await flush();
+    expect(props.agents.saveOperatingProfile).toHaveBeenCalledTimes(1);
+    page.close();
+  });
   it('uses library selects with labeled, reversible inheritance choices and real saved connection choices', async () => {
     for (const t of [MESSAGES.en, MESSAGES.id]) {
       const props = { ...fixture(), t }, page = mount(OperatingProfilesSection, props);

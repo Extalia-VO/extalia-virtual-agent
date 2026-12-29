@@ -2,6 +2,7 @@ import type { Workspace } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { useId } from 'react';
 import type { Messages } from '../i18n';
+import { TeamRoster } from '../operatingProfiles/TeamRoster';
 import { TeamSetupDialog } from '../office/TeamSetupDialog';
 import { Icon } from '../ui/Icon';
 import type { ChatTeamController } from './chatTeam';
@@ -45,6 +46,10 @@ export function ChatTeamControls({ t, agents, state, workspace, session, connect
     <p id={`${id}-help`} className="chat-team-help">{help}</p>
     <p className="chat-team-help chat-team-ownership">{session ? running ? m.nextTurn : m.sessionHelp : workspace && !control.draftOnly ? m.workspaceHelp : m.draftHelp}</p>
     {control.hermes && <p className="chat-team-help">{m.hermesRuntime}</p>}
+    {!loading && !error && !control.hermes && team && team.members.length > 0 && <details className="profile-summary">
+      <summary>{t.operatingProfiles.roster}</summary>
+      <TeamRoster t={t} team={team} connections={state.connections} />
+    </details>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {control.open && <TeamSetupDialog t={t} agents={agents} workspaceId={workspace?.id ?? null} workspaceName={workspace?.name}
       scope={session ? 'session' : workspace && !control.draftOnly ? 'workspace' : 'draft'} sessionId={session?.id} leadName={session?.agentName} pending={team}

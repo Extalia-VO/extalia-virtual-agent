@@ -56,7 +56,7 @@ function useChatMedia(query: string) {
   return matches;
 }
 
-export function ChatPage({ t, language, agents, picker, state, onState, selection, onSelect, onOpenSettings, onOpenSession, onReviewSkills, onOpenKnowledge, onLearningTarget }: {
+export function ChatPage({ t, language, agents, picker, state, onState, selection, onSelect, onOpenSettings, onOpenProfiles, onOpenSession, onReviewSkills, onOpenKnowledge, onLearningTarget }: {
   t: Messages;
   language: string;
   agents: AgentHostApi;
@@ -66,6 +66,7 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
   selection: ChatSelection;
   onSelect: (next: ChatSelection) => void;
   onOpenSettings: () => void;
+  onOpenProfiles?: () => void;
   onOpenSession?: (session: SessionSummary) => void;
   /** Opens the Skills page; the notice has already asked it to focus the workspace. */
   onReviewSkills: (workspaceId: string) => void;
@@ -136,6 +137,7 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
   const profileId = nativeDraft ? selected?.profileId || folderProfileId || undefined : undefined;
   const profile = profiles?.find(item => item.id === profileId);
   const inheritedName = profiles?.find(item => item.id === (folderProfileId || workspace?.operatingProfileId))?.name;
+  const profileName = session?.operatingProfile?.name ?? profile?.name ?? (nativeDraft && !profileId ? inheritedName : undefined);
   const draftKey = JSON.stringify([folder, profileId, profile?.revision]);
   const selectedConnectionId = session ? session.connectionId
     : profile?.defaults.connectionId ?? (workspace ? profile ? workspace.providerProfileId : undefined
@@ -288,6 +290,9 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
               ...profiles.map(item => ({ value: item.id, label: item.name, description: item.purpose }))]}
             onChange={id => setDraft({ ...selected, owner: draftOwner, profileId: id })} />
         </div>}
+        {nativeDraft && profiles && onOpenProfiles && <button type="button" className="button small" onClick={onOpenProfiles}>
+          <Icon name="users" />{profiles.length ? t.operatingProfiles.manage : t.operatingProfiles.add}
+        </button>}
         {!workspace && !session && !profile?.defaults.connectionId && state.connections.length > 1 && (
           <div className="field">
             <Select
@@ -321,7 +326,7 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
             </button>
             <button type="button" className="icon-button small chat-inspector-toggle" aria-label={t.observer.inspector} title={t.observer.inspector} aria-expanded={drawerOpen} aria-controls={inspectorId} onClick={() => openInspector()}><Icon name="users" /></button>
             <h1 id="chat-title" className="chat-title">{session?.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{session ? session.title || t.chat.untitled : t.chat.newSession}</h1>
-            {(session?.operatingProfile?.name || profile?.name) && <span className="badge">{session?.operatingProfile?.name ?? profile?.name}</span>}
+            {profileName && <span className="badge">{profileName}</span>}
             {session?.continuedFrom && <span className="badge">{t.handoff.badge(sourceLabel(session.continuedFrom.sourceId))}</span>}
             {session?.transient && <span className="badge warn" title={t.handoff.notSavedHint}>{t.handoff.notSaved}</span>}
             {workspace ? (

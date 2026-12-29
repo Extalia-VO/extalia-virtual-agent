@@ -22,3 +22,22 @@
   .operating-profiles .row-actions { width: 100%; }
   .operating-profile-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.profile-starters { margin-block: 18px; }
+.profile-starters h3, .profile-starters p { margin: 0 0 8px; }
+.profile-starters .button.profile-starter { display: flex; flex-direction: column; align-items: start; justify-content: start; gap: 6px; padding: 14px; height: auto; text-align: start; white-space: normal; line-height: 1.45; }
+.operating-profiles .row-actions { flex-wrap: wrap; }
+.profile-summary { min-width: 0; margin-top: 8px; font-size: .8rem; overflow-wrap: anywhere; }
+.profile-summary > summary, .profile-roster summary { cursor: pointer; font-weight: 550; }
+.profile-summary > summary:hover, .profile-roster summary:hover { text-decoration: underline; }
+.profile-roster, .profile-warning { min-width: 0; overflow-wrap: anywhere; }
+.profile-roster > ul { padding: 0; margin-block: 4px; list-style: none; }
+.profile-roster > ul > li { border-top: 1px solid var(--line); padding-block: 10px; }
+.profile-roster .profile-worker { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 206px), 1fr)); align-items: center; }
+.profile-worker > div { display: grid; min-width: 0; gap: 3px; }
+.profile-worker code { font-size: .78rem; white-space: normal; }
+.profile-roster details { margin-top: 6px; font-size: .8rem; }
+.profile-roster dl { display: grid; margin: 4px 0 0; gap: 3px; }
+.profile-roster dt { color: var(--muted); margin-top: 5px; }
+.profile-roster dd { margin: 0; white-space: pre-wrap; }
+.chat-team-controls > .profile-summary { grid-column: 1 / -1; }
