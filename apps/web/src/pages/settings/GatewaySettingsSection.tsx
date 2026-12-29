@@ -19,6 +19,9 @@ import { ChatSystemReportCard } from '../../chat/ChatSystemReportCard';
 import { errorMessage } from '../../host/remote';
 import type { Messages } from '../../i18n';
 import { CopyButton } from '../../ui/CopyButton';
+import { DiscordMark } from '../../ui/DiscordMark';
+import { TelegramMark } from '../../ui/TelegramMark';
+import { GatewaySelect } from './GatewaySelect';
 import { Icon } from '../../ui/Icon';
 import { Select } from '../../ui/Select';
 import { TelegramSettings } from './TelegramSettings';
@@ -108,21 +111,25 @@ export function GatewaySettingsSection(props: Props) {
   const common = { t, agents, workspaces: state.workspaces, onOpenProfiles: props.onOpenProfiles };
   const copy = t.gatewaySettings.providersHub;
   const providers = [
-    { id: 'discord', title: 'Discord', hint: copy.discord, panel: agents.discordOverview && agents.configureDiscord
+    { id: 'discord', title: t.gatewaySettings.discord.title, icon: <DiscordMark />, hint: copy.discord, panel: agents.discordOverview && agents.configureDiscord
       && agents.discordChannels && agents.mapDiscordChannel && agents.unmapDiscordChannel && agents.listOperatingProfiles
       && <DiscordSettings {...common} /> },
-    { id: 'telegram', title: 'Telegram', hint: copy.telegram, panel: agents.telegramOverview && agents.configureTelegram
+    { id: 'telegram', title: t.gatewaySettings.telegram.title, icon: <TelegramMark />, hint: copy.telegram, panel: agents.telegramOverview && agents.configureTelegram
       && agents.mapTelegramChat && agents.unmapTelegramChat && agents.listOperatingProfiles
       && <TelegramSettings {...common} /> },
-    { id: 'whatsapp', title: 'WhatsApp', hint: copy.whatsapp, panel: agents.whatsAppOverview && agents.configureWhatsApp
+    { id: 'whatsapp', title: t.gatewaySettings.directory.whatsapp, icon: <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round">
+      <path d="M3.6 17.4A10 10 0 1 1 7 20.7L2 22Z" />
+      <path fill="currentColor" stroke="none" d="M7.3 6.6q.6-.5 1.8-.3l1.5 3.4-1.2 1.4q1.2 2.4 3.9 3.5l1.4-1.6 3.3 1.6c.2 2.2-1.4 3.5-3.7 2.9-4-1-7.7-5.3-8-8.2q-.2-1.5 1-2.7Z" />
+    </svg>, hint: copy.whatsapp, panel: agents.whatsAppOverview && agents.configureWhatsApp
       && <WhatsAppSettings {...common} /> },
   ].filter(item => item.panel);
   const active = providers.find(item => item.id === selected) ?? providers[0];
   if (!active) return gateway;
-  return <div className="gateway-settings-stack">
+  return <div className="gateway-settings-stack gateway-hub">
     <div role="group" aria-label={copy.label} className="gateway-providers">
-      {providers.map(item => <button type="button" key={item.id} aria-pressed={item === active} onClick={() => select(item.id)}>
-        <strong>{item.title}</strong><span className="small muted">{item.hint}</span>
+      {providers.map(item => <button type="button" key={item.id} data-service={item.id} aria-pressed={item === active} onClick={() => select(item.id)}>
+        <span className="gateway-service-mark" aria-hidden="true">{item.icon}</span>
+        <span><strong>{item.title}</strong><span className="small muted">{item.hint}</span></span>
       </button>)}
     </div>
     <div key={JSON.stringify([active.id, revision, props.profileCatalogRevision, state.host.instanceId])}>{active.panel}</div>
@@ -176,14 +183,14 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   // Identity linking
   const [linkConnectorId, setLinkConnectorId] = useState(initialOverview?.connectors[0]?.id ?? '');
   const [extaliaPrincipalId, setExtaliaPrincipalId] = useState('');
-  const [challenge, setChallenge] = useState<GatewayLinkChallengeView | null>(null);
-  const [confirmAccountId, setConfirmAccountId] = useState(initialOverview?.connectors[0]?.providerAccountId ?? '');
+  const [issuedChallenge, setChallenge] = useState<GatewayLinkChallengeView | null>(null);
+  const [confirmAccountId, setConfirmAccountId] = useState('');
   const [externalActorId, setExternalActorId] = useState('');
   const [permissionBands, setPermissionBands] = useState<GatewayPermissionBand[]>(['read_status', 'view_reports']);
 
   // Route form
   const [routeConnectorId, setRouteConnectorId] = useState(initialOverview?.connectors[0]?.id ?? '');
-  const [routeAccountId, setRouteAccountId] = useState(initialOverview?.connectors[0]?.providerAccountId ?? '');
+  const [routeAccountInput, setRouteAccountInput] = useState<string | undefined>();
   const [routeChannelId, setRouteChannelId] = useState('');
   const [routeThreadId, setRouteThreadId] = useState('');
   const [routeWorkspaceId, setRouteWorkspaceId] = useState(managedWorkspaces[0]?.id ?? '');
@@ -202,15 +209,18 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   const setError = setActionError;
   const setOverview = (next: GatewayOverview) => setOverviewState({ tick: refreshTick, data: next, error: null });
 
-  const effectiveLinkConnectorId = overview?.connectors.some(item => item.id === linkConnectorId)
-    ? linkConnectorId
-    : overview?.connectors[0]?.id ?? '';
-  const effectiveRouteConnectorId = overview?.connectors.some(item => item.id === routeConnectorId)
-    ? routeConnectorId
-    : overview?.connectors[0]?.id ?? '';
+  // Never redirect a draft to another account or workspace after an overview refresh.
+  const linkConnector = overview?.connectors.find(item => item.id === linkConnectorId);
+  const routeConnector = overview?.connectors.find(item => item.id === routeConnectorId);
+  const effectiveLinkConnectorId = linkConnector?.id ?? '';
+  const effectiveRouteConnectorId = routeConnector?.id ?? '';
   const effectiveRouteWorkspaceId = managedWorkspaces.some(item => item.id === routeWorkspaceId)
     ? routeWorkspaceId
-    : managedWorkspaces[0]?.id ?? '';
+    : '';
+  const challenge = issuedChallenge?.connectorId === effectiveLinkConnectorId ? issuedChallenge : null;
+  const routeAccountId = routeConnector ? routeAccountInput ?? routeConnector.providerAccountId : '';
+  const canSaveRoute = Boolean(effectiveRouteConnectorId && effectiveRouteWorkspaceId && routeAccountId.trim() && routeChannelId.trim());
+  const canConfirmLink = Boolean(challenge && confirmAccountId.trim() && externalActorId.trim() && permissionBands.length);
   const effectiveInboxWorkspaceId = managedWorkspaces.some(item => item.id === inboxWorkspaceId)
     ? inboxWorkspaceId
     : managedWorkspaces[0]?.id ?? '';
@@ -233,8 +243,6 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
         if (next.connectors[0]) {
           setLinkConnectorId(current => current || next.connectors[0]!.id);
           setRouteConnectorId(current => current || next.connectors[0]!.id);
-          setConfirmAccountId(current => current || next.connectors[0]!.providerAccountId);
-          setRouteAccountId(current => current || next.connectors[0]!.providerAccountId);
         }
       },
       failure => {
@@ -341,6 +349,10 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
     });
     if (!isActive()) return;
     setOverview(next);
+    if (next.connectors[0]) {
+      setLinkConnectorId(current => current || next.connectors[0]!.id);
+      setRouteConnectorId(current => current || next.connectors[0]!.id);
+    }
     setConnectorAccountId('');
     setConnectorSecretRef('');
   });
@@ -351,22 +363,29 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
     setOverview(next);
   });
 
+  const resetChallenge = () => {
+    setChallenge(null);
+    setConfirmAccountId('');
+    setExternalActorId('');
+    setPermissionBands(['read_status', 'view_reports']);
+  };
+
   const issueChallenge = () => runAction(async isActive => {
-    if (!effectiveLinkConnectorId) return;
+    if (!linkConnector) return;
+    resetChallenge();
     const issued = await agents.issueGatewayLinkChallenge!({
       connectorId: effectiveLinkConnectorId,
       ...(extaliaPrincipalId.trim() ? { extaliaPrincipalId: extaliaPrincipalId.trim() } : {}),
     });
     if (!isActive()) return;
     setChallenge(issued);
-    const chosen = connectors.find(item => item.id === effectiveLinkConnectorId);
-    if (chosen && !confirmAccountId.trim()) setConfirmAccountId(chosen.providerAccountId);
+    setConfirmAccountId(linkConnector.providerAccountId);
     const refreshed = await agents.gatewayOverview!();
     if (isActive()) setOverview(refreshed);
   });
 
   const confirmLink = () => runAction(async isActive => {
-    if (!challenge) return;
+    if (!challenge || !canConfirmLink) return;
     const next = await agents.confirmGatewayPrincipalLink!({
       challengeId: challenge.challengeId,
       providerAccountId: confirmAccountId.trim(),
@@ -375,8 +394,7 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
     });
     if (!isActive()) return;
     setOverview(next);
-    setChallenge(null);
-    setExternalActorId('');
+    resetChallenge();
   });
 
   const revokeLink = (linkId: string) => runAction(async isActive => {
@@ -386,7 +404,7 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
   });
 
   const saveRoute = () => runAction(async isActive => {
-    if (!effectiveRouteConnectorId || !effectiveRouteWorkspaceId) return;
+    if (!canSaveRoute) return;
     const next = await agents.saveGatewayRoute!({
       connectorId: effectiveRouteConnectorId,
       providerAccountId: routeAccountId.trim(),
@@ -454,13 +472,12 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
 
       <div className="gateway-settings-stack">
         {/* 1. Connectors card */}
-        <article className="gateway-subcard" aria-labelledby={`${headingId}-connectors`}>
-          <div className="gateway-subcard-head">
-            <div>
-              <h3 id={`${headingId}-connectors`}>{g.connectors.title}</h3>
-              <p className="muted small">{g.connectors.lead}</p>
-            </div>
-          </div>
+        <details className="gateway-subcard gateway-disclosure" aria-labelledby={`${headingId}-connectors`}>
+          <summary className="gateway-disclosure-summary">
+            <h3 id={`${headingId}-connectors`}>{g.connectors.title}</h3>
+            <span className="muted small">{overview && connectors.length}</span>
+          </summary>
+          <p className="muted small">{g.connectors.lead}</p>
 
           {connectors.length === 0 ? (
             <p className="muted small">{g.connectors.empty}</p>
@@ -564,15 +581,16 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               </button>
             </div>
           </form>
-        </article>
+        </details>
 
         {/* Gateway runtime diagnostics & watchdog */}
-        <article className="gateway-subcard" aria-labelledby={`${headingId}-diagnostics`}>
+        <details className="gateway-subcard gateway-disclosure" aria-labelledby={`${headingId}-diagnostics`}>
+          <summary className="gateway-disclosure-summary">
+            <h3 id={`${headingId}-diagnostics`}>{g.diagnostics.title}</h3>
+            <span className="muted small">{diagnostics && <>{passedConformanceChecks}/{totalConformanceChecks}</>}</span>
+          </summary>
           <div className="gateway-subcard-head">
-            <div>
-              <h3 id={`${headingId}-diagnostics`}>{g.diagnostics.title}</h3>
-              <p className="muted small">{g.diagnostics.lead}</p>
-            </div>
+            <p className="muted small">{g.diagnostics.lead}</p>
             {diagnosticsSupported && (
               <button
                 type="button"
@@ -661,28 +679,28 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               </div>
             </div>
           )}
-        </article>
+        </details>
 
         {/* 2. Identity Linking card */}
-        <article className="gateway-subcard" aria-labelledby={`${headingId}-linking`}>
-          <div className="gateway-subcard-head">
-            <div>
-              <h3 id={`${headingId}-linking`}>{g.linking.title}</h3>
-              <p className="muted small">{g.linking.lead}</p>
-            </div>
-          </div>
+        <details className="gateway-subcard gateway-disclosure" aria-labelledby={`${headingId}-linking`}>
+          <summary className="gateway-disclosure-summary">
+            <h3 id={`${headingId}-linking`}>{g.linking.title}</h3>
+            <span className="muted small">{overview && links.length}</span>
+          </summary>
+          <p className="muted small">{g.linking.lead}</p>
 
           <div className="gateway-form-grid">
             <div className="field">
-              <Select
+              <GatewaySelect
+                t={t}
                 label={g.linking.connectorLabel}
                 value={effectiveLinkConnectorId}
                 options={connectorOptions}
                 disabled={busy || connectorOptions.length === 0}
                 onChange={next => {
+                  if (next === effectiveLinkConnectorId) return;
                   setLinkConnectorId(next);
-                  const chosen = connectors.find(item => item.id === next);
-                  if (chosen) setConfirmAccountId(chosen.providerAccountId);
+                  resetChallenge();
                 }}
               />
             </div>
@@ -694,7 +712,10 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                 value={extaliaPrincipalId}
                 placeholder={g.linking.principalPlaceholder}
                 disabled={busy}
-                onChange={event => setExtaliaPrincipalId(event.target.value)}
+                onChange={event => {
+                  setExtaliaPrincipalId(event.target.value);
+                  if (issuedChallenge) resetChallenge();
+                }}
               />
             </div>
           </div>
@@ -770,7 +791,7 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                 <button
                   type="submit"
                   className="button primary small"
-                  disabled={busy || !confirmAccountId.trim() || !externalActorId.trim() || permissionBands.length === 0}
+                  disabled={busy || !canConfirmLink}
                 >
                   {busy ? g.linking.confirming : g.linking.confirm}
                 </button>
@@ -815,16 +836,15 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               </ul>
             )}
           </div>
-        </article>
+        </details>
 
         {/* 3. Workspace Routes & ACL card */}
-        <article className="gateway-subcard" aria-labelledby={`${headingId}-routes`}>
-          <div className="gateway-subcard-head">
-            <div>
-              <h3 id={`${headingId}-routes`}>{g.routes.title}</h3>
-              <p className="muted small">{g.routes.lead}</p>
-            </div>
-          </div>
+        <details className="gateway-subcard gateway-disclosure" aria-labelledby={`${headingId}-routes`}>
+          <summary className="gateway-disclosure-summary">
+            <h3 id={`${headingId}-routes`}>{g.routes.title}</h3>
+            <span className="muted small">{overview && routes.length}</span>
+          </summary>
+          <p className="muted small">{g.routes.lead}</p>
 
           {routes.length === 0 ? (
             <p className="muted small">{g.routes.empty}</p>
@@ -879,15 +899,20 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               <h4>{g.routes.createTitle}</h4>
               <div className="gateway-form-grid">
                 <div className="field">
-                  <Select
+                  <GatewaySelect
+                    t={t}
                     label={g.routes.connector}
                     value={effectiveRouteConnectorId}
                     options={connectorOptions}
                     disabled={busy || connectorOptions.length === 0}
                     onChange={next => {
+                      if (next === effectiveRouteConnectorId) return;
                       setRouteConnectorId(next);
-                      const chosen = connectors.find(item => item.id === next);
-                      if (chosen) setRouteAccountId(chosen.providerAccountId);
+                      setRouteAccountInput(undefined);
+                      setRouteChannelId('');
+                      setRouteThreadId('');
+                      setRouteMode('explicit-only');
+                      setRouteAudience('private');
                     }}
                   />
                 </div>
@@ -898,8 +923,12 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                     type="text"
                     value={routeAccountId}
                     placeholder={g.connectors.accountIdPlaceholder}
-                    disabled={busy}
-                    onChange={event => setRouteAccountId(event.target.value)}
+                    disabled={busy || !effectiveRouteConnectorId}
+                    onChange={event => {
+                      setRouteAccountInput(event.target.value);
+                      setRouteChannelId('');
+                      setRouteThreadId('');
+                    }}
                   />
                 </div>
                 <div className="field">
@@ -909,8 +938,11 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                     type="text"
                     value={routeChannelId}
                     placeholder={g.routes.channelIdPlaceholder}
-                    disabled={busy}
-                    onChange={event => setRouteChannelId(event.target.value)}
+                    disabled={busy || !routeAccountId.trim()}
+                    onChange={event => {
+                      setRouteChannelId(event.target.value);
+                      setRouteThreadId('');
+                    }}
                   />
                 </div>
                 <div className="field">
@@ -920,12 +952,13 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                     type="text"
                     value={routeThreadId}
                     placeholder={g.routes.threadIdPlaceholder}
-                    disabled={busy}
+                    disabled={busy || !routeChannelId.trim()}
                     onChange={event => setRouteThreadId(event.target.value)}
                   />
                 </div>
                 <div className="field">
-                  <Select
+                  <GatewaySelect
+                    t={t}
                     label={g.routes.workspace}
                     value={effectiveRouteWorkspaceId}
                     options={workspaceOptions}
@@ -970,23 +1003,22 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
                 <button
                   type="submit"
                   className="button primary small"
-                  disabled={busy || !effectiveRouteConnectorId || !routeAccountId.trim() || !routeChannelId.trim() || !effectiveRouteWorkspaceId}
+                  disabled={busy || !canSaveRoute}
                 >
                   {busy ? g.routes.saving : g.routes.save}
                 </button>
               </div>
             </form>
           )}
-        </article>
+        </details>
 
         {/* 4. Workspace Reports Inbox card */}
-        <article className="gateway-subcard" aria-labelledby={`${headingId}-inbox`}>
-          <div className="gateway-subcard-head">
-            <div>
-              <h3 id={`${headingId}-inbox`}>{g.inbox.title}</h3>
-              <p className="muted small">{g.inbox.lead}</p>
-            </div>
-          </div>
+        <details className="gateway-subcard gateway-disclosure" aria-labelledby={`${headingId}-inbox`}>
+          <summary className="gateway-disclosure-summary">
+            <h3 id={`${headingId}-inbox`}>{g.inbox.title}</h3>
+            <span className="muted small">{inbox && !inboxLoading && inbox.reports.length}</span>
+          </summary>
+          <p className="muted small">{g.inbox.lead}</p>
 
           <p className="note small"><Icon name="shield" />{g.inbox.candidateSeparationNote}</p>
 
@@ -996,7 +1028,8 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
             <>
               <div className="gateway-form-grid">
                 <div className="field">
-                  <Select
+                  <GatewaySelect
+                    t={t}
                     label={g.inbox.workspaceLabel}
                     value={effectiveInboxWorkspaceId}
                     options={workspaceOptions}
@@ -1022,12 +1055,12 @@ function GatewaySettingsContent({ t, agents, state, initialOverview, initialInbo
               )}
             </>
           )}
-        </article>
+        </details>
 
         {/* 5. Audit Log */}
-        <details className="gateway-audit-details">
-          <summary>
-            <span>{g.audit.title}</span>
+        <details className="gateway-subcard gateway-disclosure">
+          <summary className="gateway-disclosure-summary">
+            <h3>{g.audit.title}</h3>
             <span className="muted small">{g.audit.count(recentAudit.length)}</span>
           </summary>
           {recentAudit.length === 0 ? (

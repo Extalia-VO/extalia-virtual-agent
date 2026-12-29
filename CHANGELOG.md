@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.392] - 2026-12-29
+
+- Switch between Discord, Telegram and WhatsApp in Gateway settings. Search the server, team, workspace and project lists by name, ID or path. Only selecting a listed option changes the destination.
+- Review Discord channels by category and search by assignment. Check a batch before saving and confirm removals. Filter Telegram chats and see WhatsApp verification, consent and spending limits together.
+- Keep stale destinations out of assignment totals. Reset a draft channel, thread or identity challenge when switching connectors.
+
 ## [0.4.391] - 2026-12-29
 
 - Start from an editable software delivery, research or operations team, duplicate profiles and inspect each worker’s assignment and model before starting work.

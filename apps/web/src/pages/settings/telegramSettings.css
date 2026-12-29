@@ -1,19 +1,47 @@
 .telegram-settings { container-type: inline-size; overflow-wrap: anywhere; }
 .telegram-settings .row-actions { flex-wrap: wrap; }
-.telegram-settings p { margin: 0; }
+.telegram-settings p, .telegram-settings h3 { margin: 0; }
 .telegram-settings input { min-width: 0; width: 100%; }
+.telegram-settings .actions { flex-wrap: wrap; }
+.telegram-settings .button { white-space: normal; overflow-wrap: anywhere; }
+.tg-visibility, .tg-saved {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tg-saved { color: var(--ok); }
+.tg-visibility svg, .tg-saved svg { margin-top: 2px; flex: none; }
+.tg-directory { min-width: 0; }
+.tg-empty { padding-block: 18px; justify-content: center; }
 .telegram-chat { border-top: 1px solid var(--line); }
+.telegram-chat[data-editing=true] .telegram-summary {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--accent-soft);
+}
 .telegram-summary {
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
-  gap: 5px 12px;
-  padding-block: 10px;
+  gap: 5px 14px;
+  padding: 12px;
 }
+.telegram-summary > .badge { justify-self: start; }
 .telegram-summary small { display: block; color: var(--muted); font-weight: 400; }
-.telegram-chat .gateway-form { background: var(--sunken); border-radius: 10px; padding: 14px; }
+.telegram-summary strong { font-size: .91rem; }
+.tg-chat-name { display: flex; align-items: center; gap: 10px; }
+.tg-chat-name > svg { flex: none; color: var(--muted); }
+.tg-assignment strong { font-weight: 550; }
+.telegram-chat .gateway-form { background: var(--sunken); border-radius: 0 0 10px 10px; padding: 14px; margin-bottom: 8px; }
+.tg-confirm { display: grid; gap: 10px; padding: 12px; border-radius: 9px; background: var(--warn-soft); }
+.tg-warning { color: var(--warn); }
 @container (max-width: 520px) {
-  .telegram-summary { grid-template-columns: minmax(0, 1fr) auto; }
-  .telegram-summary button { grid-row: 1 / 3; grid-column: 2; }
-  .telegram-summary > span { grid-column: 1; }
+  .telegram-summary { grid-template-columns: minmax(0, 1fr) auto; padding: 12px 8px; }
+  .telegram-summary > button { grid-row: 1 / 3; grid-column: 2; min-height: 40px; max-width: 9rem; }
+  .telegram-summary > :nth-child(2) { grid-column: 1; }
+  .tg-chat-name > svg { display: none; }
+  .telegram-settings .button { min-height: 40px; }
+}
+@container (max-width: 300px) {
+  .telegram-summary { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .telegram-summary > button { grid-area: auto; justify-self: start; }
 }

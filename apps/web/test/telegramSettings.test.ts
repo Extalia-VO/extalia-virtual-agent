@@ -4,7 +4,31 @@ import { expect, it, vi } from 'vitest';
 import { SessionList } from '../src/chat/SessionList';
 import { createMockPlatform } from '../src/host/mockHost';
 import { MESSAGES } from '../src/i18n';
-import { TelegramBotForm, TelegramChatRow } from '../src/pages/settings/TelegramSettings';
+import { filterTelegramChats, TelegramBotForm, TelegramChatRow } from '../src/pages/settings/TelegramSettings';
+
+it('searches Telegram destinations and separates unavailable mappings from team-only chats', () => {
+  const profiles = [{ id: 'team', name: 'Editorial' }];
+  const active = {
+    id: '-18', title: 'Weekly review', kind: 'forum' as const,
+    mapping: { chatId: '-18', operatingProfileId: 'team' },
+  };
+  const missing = { ...active, id: '-19', mapping: { ...active.mapping, chatId: '-19', workspaceId: 'removed' } };
+  const open = { id: '20', kind: 'private' as const, title: 'Sample' };
+  const chats = [active, missing, open];
+  expect(filterTelegramChats(chats, profiles, [], ' EDIT ', 'assigned')).toEqual([active]);
+  expect(filterTelegramChats(chats, profiles, [], '-19', 'review')).toEqual([missing]);
+  expect(filterTelegramChats(chats, profiles, [], 'sample', 'unassigned')).toEqual([open]);
+  expect(filterTelegramChats(chats, profiles, [], 'none', 'all')).toEqual([]);
+  expect(filterTelegramChats(chats, [], [], '', 'review')).toEqual([active, missing]);
+  expect(filterTelegramChats([{ ...active, needsReview: true }], profiles, [], '', 'assigned')).toEqual([]);
+  for (const t of [MESSAGES.en, MESSAGES.id]) {
+    const html = renderToStaticMarkup(createElement(TelegramChatRow, {
+      t, chat: missing, profiles, workspaces: [], busy: false, onMap: vi.fn(),
+    }));
+    expect(html).toContain(t.gatewaySettings.discord.missing);
+    expect(html).not.toContain(t.gatewaySettings.discord.noProject);
+  }
+});
 
 it('keeps credentials write-only and presents a profile per Telegram chat in both languages', async () => {
   const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;

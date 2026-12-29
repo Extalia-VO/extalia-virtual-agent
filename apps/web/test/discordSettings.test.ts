@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionList } from '../src/chat/SessionList';
 import { createMockPlatform } from '../src/host/mockHost';
 import { MESSAGES } from '../src/i18n';
-import { DiscordBatch, DiscordBotForm, DiscordChannelEditor, DiscordDirectory } from '../src/pages/settings/DiscordSettings';
+import { DiscordBatch, DiscordBotForm, DiscordChannelEditor, DiscordDirectory, discordDirectoryRows } from '../src/pages/settings/DiscordSettings';
 
 async function fixture() {
   const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
@@ -55,6 +55,25 @@ describe('Discord settings', () => {
       const stale = renderToStaticMarkup(createElement(DiscordDirectory, { ...props, overview, profiles: [], onMap: vi.fn() }));
       expect(stale).toContain(t.gatewaySettings.discord.missing);
     }
+  });
+
+  it('searches team names, channel IDs and folder paths without counting stale or hidden mappings as ready', async () => {
+    const { agents, channels, channel, guildId, profile, workspace, mapping } = await fixture();
+    const overview = await agents.mapDiscordChannel!(mapping);
+    const props = { t: MESSAGES.id, channels, guildId, overview, profiles: [profile], workspaces: [workspace] };
+    for (const query of ['TEAM review', '#' + channel.name, channel.id, mapping.projectLocation!]) {
+      const { groups, counts } = discordDirectoryRows(props, query, 'assigned');
+      expect([...groups.values()].flat().map(row => row.channel.id)).toEqual([channel.id]);
+      expect(counts).toEqual({ all: channels.length, assigned: 1, review: 0, unassigned: channels.length - 1 });
+    }
+    const stale = discordDirectoryRows({ ...props, workspaces: [] }, '', 'review');
+    expect(stale.counts.assigned).toBe(0);
+    expect(stale.counts.review).toBe(1);
+    expect([...stale.groups.values()].flat().map(row => row.channel.id)).toEqual([channel.id]);
+    const other = discordDirectoryRows({ ...props, guildId: 'other' }, '', 'assigned');
+    expect(other.groups.size).toBe(0);
+    expect(other.counts.unassigned).toBe(channels.length);
+    expect(discordDirectoryRows(props, 'nothing-found', 'all').groups.size).toBe(0);
   });
 
   it('replaces or removes only the selected channel assignment and rejects stale references', async () => {

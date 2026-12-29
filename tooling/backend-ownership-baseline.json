@@ -359,9 +359,9 @@
     {
       "path": "apps/desktop/src/smoke.ts",
       "category": "legacy-backend",
-      "sha256": "9897c35e2de4dad186d279b37cc18f076915ddf88a4b54918bae60cd20f0dfdb",
-      "loc": 247,
-      "bytes": 16476,
+      "sha256": "cf86a3c44547876c17d61efa0206e4f9b103944517715ff3b042c6aa6084f576",
+      "loc": 285,
+      "bytes": 18915,
       "effectKinds": [
         "node-builtin",
         "privileged-shell",
@@ -6695,12 +6695,17 @@
     {
       "path": "apps/web/src/pages/settings/DiscordSettings.tsx",
       "category": "ui",
-      "runtimeSignature": "4c813717bb826269d41733f6ad46fcc4fdadb3f1a85b45db6e4fcdd9e7ecbb7d"
+      "runtimeSignature": "bcb1fe1bfc06bde98f3148136dea9f084dfaf674144f95bb24d685d9db609f2b"
+    },
+    {
+      "path": "apps/web/src/pages/settings/GatewaySelect.tsx",
+      "category": "ui",
+      "runtimeSignature": "715c3ec6491e392865842d8806a756c49b31024cedbfe04e1c8b6fcb4845eb61"
     },
     {
       "path": "apps/web/src/pages/settings/GatewaySettingsSection.tsx",
       "category": "ui",
-      "runtimeSignature": "f29b469ab629adc03a31530ba328bbdec919a2b7007e5e196cc46cbe52453017"
+      "runtimeSignature": "a952915e20f362a63047d6ec4f83ca2f658a5d2fb5bda1e08ac715ac898d6a0d"
     },
     {
       "path": "apps/web/src/pages/settings/KnowledgeVaultSection.tsx",
@@ -6720,7 +6725,7 @@
     {
       "path": "apps/web/src/pages/settings/TelegramSettings.tsx",
       "category": "ui",
-      "runtimeSignature": "3426bbb552c052b2f57d9239d05802a5e1a0bc938ed939d0e794d049dfe0a4c0"
+      "runtimeSignature": "81e60d08c85be7901e0f756956b7200096ec14350cd4ef96027b760119241e95"
     },
     {
       "path": "apps/web/src/pages/settings/VaultProfilesSection.tsx",
@@ -6730,7 +6735,7 @@
     {
       "path": "apps/web/src/pages/settings/WhatsAppSettings.tsx",
       "category": "ui",
-      "runtimeSignature": "2631161fb31d9660fe61aecb9f8b9de21acce163b417adac712cc4df9d95fc99"
+      "runtimeSignature": "98209b867f76aefc97562287522f8bc327ab1247fb7e06b33fee4c35683f11dc"
     },
     {
       "path": "apps/web/src/pages/settings/WorkspacesSection.tsx",

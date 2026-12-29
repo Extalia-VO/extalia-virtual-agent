@@ -1,17 +1,55 @@
-.wa-settings { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.wa-settings { container-type: inline-size; display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.wa-settings :is(p, h3) { margin: 0; }
+.wa-settings .actions { flex-wrap: wrap; }
+.wa-settings .button { white-space: normal; overflow-wrap: anywhere; }
 .wa-settings .wa-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  align-items: end;
   min-width: 0;
-  border: 0;
-  margin: 0 0 12px;
+}
+.wa-settings .wa-setup {
+  display: grid;
+  min-width: 0;
+  gap: 18px;
+}
+.wa-setup fieldset {
+  min-width: 0;
+  margin: 0;
   padding: 0;
+  border: 0;
+}
+.wa-setup legend, .wa-settings h3 {
+  font-size: .95rem;
+  font-weight: 650;
+}
+.wa-setup legend {
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+  width: 100%;
 }
 .wa-settings .wa-grid > label { display: grid; align-content: end; gap: 6px; min-width: 0; font-size: 13px; }
 .wa-settings input:not([type=checkbox]) { width: 100%; min-width: 0; }
-.wa-settings .wa-grid > .wa-checkbox { display: flex; align-items: flex-start; gap: 8px; }
-.wa-settings .wa-grid > p, .wa-settings .wa-checkbox { grid-column: 1 / -1; }
-.wa-settings .wa-receipt { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; }
-.wa-settings .wa-opt-in { padding: 12px; background: var(--surface); border-radius: 10px; }
-.wa-settings code { user-select: all; }
+.wa-settings .wa-grid > .wa-checkbox { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
+.wa-settings .wa-grid > p, .wa-settings .wa-checkbox, .wa-settings .wa-signoff { grid-column: 1 / -1; }
+.wa-settings .wa-grid > p + .wa-signoff { margin-top: 6px; }
+.wa-settings .wa-budget { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wa-settings .wa-receipt, .wa-destination { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.wa-receipt { font-size: .85rem; border-top: 1px solid var(--line); padding-block: 9px; }
+.wa-receipt [data-state=failed] { color: var(--error); }
+.wa-receipt [data-state=blocked], .wa-receipt [data-state=unknown] { color: var(--warn); }
+.wa-receipt [data-state=delivered], .wa-receipt [data-state=read], .wa-saved { color: var(--ok); }
+.wa-history { overflow-y: auto; max-height: 18rem; }
+.wa-destination, .wa-opt-in, .wa-confirm { padding: 12px; border-radius: 10px; background: var(--sunken); }
+.wa-opt-in, .wa-confirm, .wa-meter { display: grid; gap: 8px; }
+.wa-opt-in { background: var(--accent-soft); }
+.wa-confirm { background: var(--warn-soft); }
+.wa-settings code { user-select: all; overflow-wrap: anywhere; }
+.wa-settings .wa-meter { gap: 4px; font-variant-numeric: tabular-nums; }
+.wa-meter progress { width: 100%; height: 8px; accent-color: var(--accent); }
+@container (max-width: 540px) {
+  .wa-settings .wa-grid { grid-template-columns: minmax(0, 1fr); }
+  .wa-settings .button { min-height: 40px; }
+}
