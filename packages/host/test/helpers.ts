@@ -6,10 +6,13 @@ import type { AnyTool, ToolOutcome, ToolRunContext } from '@extalia/runtime';
 import { afterEach } from 'vitest';
 
 /** Returns a factory for temporary directories that are removed after each test. */
-export function useTempDirs(): (prefix?: string) => Promise<string> {
+export function useTempDirs(options: { retryWindowsLocks?: boolean } = {}): (prefix?: string) => Promise<string> {
   const created: string[] = [];
   afterEach(async () => {
-    await Promise.all(created.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+    // Node retries transient recursive removal errors with linear backoff.
+    // Five delays total 1.5s. Persistent locks still reject the test hook.
+    const maxRetries = process.platform === 'win32' && options.retryWindowsLocks ? 5 : 0;
+    await Promise.all(created.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries, retryDelay: 100 })));
   });
   return async (prefix = 'extalia-host-') => {
     const directory = await mkdtemp(path.join(tmpdir(), prefix));
