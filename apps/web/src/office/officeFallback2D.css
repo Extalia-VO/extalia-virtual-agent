@@ -134,7 +134,7 @@
 
 .office-studio-pages { white-space: nowrap; }
 .office-studio-pages button:first-child { transform: rotate(180deg); }
-.office-fallback-2d-banner { margin: 0; line-height: 1.35; font-size: .8rem; color: var(--warn); }
+.office-fallback-2d-banner { margin: 0; line-height: 1.35; font-size: .8rem; color: var(--text); }
 
 .office-studio-viewport {
   display: grid;
@@ -294,6 +294,11 @@ button.office-studio-desk { cursor: pointer; }
 .office-fallback-2d-status[data-tone='observe'] {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+/* Keep the status tint, with readable text over translucent light surfaces. */
+:root:not([data-theme='dark']) .office-studio-inspector .office-fallback-2d-status[data-tone] {
+  color: var(--text);
 }
 
 .office-fallback-2d-meta {
