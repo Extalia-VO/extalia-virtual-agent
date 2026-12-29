@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.391] - 2026-12-29
+
+- Start from an editable software delivery, research or operations team, duplicate profiles and inspect each worker’s assignment and model before starting work.
+- Keep manual Office floor selections stable when a delayed automatic camera frame arrives.
+- Filter Discord channels by assignment status. Preview a category, match registered folders and assign multiple channels together. Use `!team` and `!new` to manage team selection and thread history.
+- Connect a Telegram bot to Native teams with trusted senders, explicit group commands and separate forum topic histories.
+- Opt in to WhatsApp Business alerts for a selected workspace. Verify a recipient, enforce spending limits and review delivery receipts.
+
 ## [0.4.390] - 2026-12-29
 
 - Go straight from a Native connection and model to Chat. Build reusable teams without a project and choose a profile for a workspace, a registered project folder or a session.

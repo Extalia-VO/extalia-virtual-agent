@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- In review (Codex, 2026-12-29) · [PR #200](https://github.com/Extalia-VO/extalia-virtual-agent/pull/200) adds reusable starter teams, reviewable Discord category assignments, Telegram topic chat and conditional WhatsApp Business alerts. See the [end-to-end walkthrough](../getting-started/chat-and-teams.md) and [gateway decisions](../adr/0102-discord-channel-teams.md). Next, verify live platform delivery on disposable accounts and perform the responsive accessibility checks before sign-off.
+
 - Implemented locally (Codex, 2026-12-29) · [Native teams and Discord](../adr/0102-discord-channel-teams.md) in SetupWizard, Chat, Office, VaultProfiles and the Gateway host. Native setup finishes in Chat. Folder and session choices can override a workspace team. Private vaults retain ownership across mode changes. Simulated Discord and inference tests cover five workers, distinct thread sessions, restart and unmapped choices. Next, verify [live server delivery](../getting-started/discord.md) and responsive layouts on a host with browser access.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · Meeting rooms A and B. Align chair and foot support, animate arrival and departure, and assign stable meeting equipment with hand contacts. Verified entry and departure for 24 seats and checked the laptop opening sequence in a 3D preview.

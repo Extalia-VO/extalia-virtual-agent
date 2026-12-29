@@ -48,6 +48,35 @@ Unknown delivery outcomes are not retried automatically. The live chat path
 does not replay missed turns from the schedule outbox. No public receiver,
 second host, runtime adapter, model or new service dependency is required.
 
+## Connector boundaries
+
+Discord and [Telegram](../getting-started/telegram.md) share the Native
+submission path. Each provider owns its own secrets, mapping revisions,
+conversation bindings and replay cursor or message IDs. Admission correlates
+a single host-created request with the approved profile, workspace, target
+and current grants. Recheck the origin, bound session and grants before each
+queued delivery. A reset detaches the current conversation without deleting
+local transcripts. A mapping change invalidates every affected binding.
+Discord category assignment takes an explicit list of unassigned channels,
+validates fresh server membership, and commits all rows in one transaction.
+A conflict leaves every mapping unchanged.
+
+Telegram runs one outbound long poll per configured host. Only trusted
+senders in a locally assigned chat may invoke the team. Groups require
+explicitly addressed commands. The local settings screen owns team and
+folder selection so a shared chat cannot enumerate the host's projects.
+Telegram displays worker labels under the connected bot's identity.
+
+[WhatsApp Business](../getting-started/whatsapp.md) follows
+[ADR 0101](0101-whatsapp-conditional-monitoring-adapter.md). A single
+disabled-by-default monitor handles a bounded report signal for one workspace
+and one recipient. The monitor uses Graph v25.0 and a separate, narrow
+loopback callback. It has no interactive session capability. It does not
+change the general report fanout defaults. An eligible operator supplies
+HTTPS termination and restricts forwarding to the documented callback only.
+Neither a provider acceptance ID nor a synthetic test establishes handset
+delivery, country eligibility, consent documentation or actual billing.
+
 ## Verification
 
 `packages/host/test/discordChat.test.ts` uses the real Native host, disposable
