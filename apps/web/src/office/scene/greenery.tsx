@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { trackFoliage } from './environment/foliageVisibility';
+import { useFrame, useThree } from '@react-three/fiber';
 import type { Group, Object3D } from 'three';
 import { showOverviewModels } from './environment/overviewLod';
 import { getGraphicsProfile } from './environment/renderBudget';
@@ -134,6 +135,7 @@ export const placementSize = (x: number, z: number, spread = .1) => 1 + (unit(x,
 export function GreeneryInstances({ name, placements, castShadow = true, receiveShadow = true }: {
   name: string; placements: readonly GreeneryPlacement[]; castShadow?: boolean; receiveShadow?: boolean;
 }) {
+  const scene = useThree(state => state.scene);
   const loaded = useGreenery(useMemo(() => [...new Set(placements.map(p => p.id))], [placements]));
   const groups = useMemo(() => {
     const byId = new Map<string, GreeneryPlacement[]>();
@@ -153,7 +155,9 @@ export function GreeneryInstances({ name, placements, castShadow = true, receive
     }
     fill(trunks.current, parts.trunks);
     fill(crowns.current, parts.foliage);
-  }, [parts]);
+    const release = [trunks.current, crowns.current].map(mesh => mesh && trackFoliage(scene, mesh));
+    return () => { for (const stop of release) stop?.(); };
+  }, [parts, scene]);
   useFrame(() => {
     if (!detailed.current || !overview.current) return;
     const compact = showOverviewModels() && (name !== 'foreground-greenery-specimens' || getGraphicsProfile() === 'light');
@@ -180,6 +184,7 @@ export function GreeneryInstances({ name, placements, castShadow = true, receive
 function GreeneryPartInstances({ model, part, items, castShadow, receiveShadow }: {
   model: GreeneryModel; part: GreeneryPart; items: readonly GreeneryPlacement[]; castShadow: boolean; receiveShadow: boolean;
 }) {
+  const scene = useThree(state => state.scene);
   const ref = useRef<InstancedMesh>(null);
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -197,7 +202,8 @@ function GreeneryPartInstances({ model, part, items, castShadow, receiveShadow }
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingBox();
     mesh.computeBoundingSphere();
-  }, [items, model, part]);
+    return trackFoliage(scene, mesh);
+  }, [items, model, part, scene]);
   return <instancedMesh ref={ref} name={`greenery-${model.id}`} args={[part.geometry, part.material, items.length]}
     castShadow={castShadow} receiveShadow={receiveShadow} userData={{ officeCollision: false, officePassable: true }} />;
 }

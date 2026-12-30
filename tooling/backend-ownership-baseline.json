@@ -5467,6 +5467,11 @@
       "runtimeSignature": "66cf3b7d6a1622f48495f1dcb8eeff2f9effd94d0d9adea04760ae3ec0e5190e"
     },
     {
+      "path": "apps/web/src/office/scene/environment/foliageVisibility.ts",
+      "category": "ui",
+      "runtimeSignature": "97bc79025aef726f6dedecbe24826ba2542fb90c277e2f91eb680254c347c553"
+    },
+    {
       "path": "apps/web/src/office/scene/environment/HiddenSceneTransforms.tsx",
       "category": "ui",
       "runtimeSignature": "66cf3b7d6a1622f48495f1dcb8eeff2f9effd94d0d9adea04760ae3ec0e5190e"
@@ -5534,7 +5539,7 @@
     {
       "path": "apps/web/src/office/scene/environment/shadowCoverage.ts",
       "category": "ui",
-      "runtimeSignature": "84c76dc549d4b6c9d35b2e4ff48b47eb93d4a7ca5f808e178755a95b7d64f7d3"
+      "runtimeSignature": "ac8e15d06fd8e7542c91d3f622e6f1e44b419add207860ae7a75a5b67994e2ba"
     },
     {
       "path": "apps/web/src/office/scene/ExteriorPart.tsx",
@@ -5584,7 +5589,7 @@
     {
       "path": "apps/web/src/office/scene/greenery.tsx",
       "category": "ui",
-      "runtimeSignature": "d594f544e84a101875fa0f39b272cd517cd0dfb89fc524addfa0562b0763cd94"
+      "runtimeSignature": "9de70685509b4b41c572ec0ad3cc5284e7ca04ace5626a9af08d6b579db8cb59"
     },
     {
       "path": "apps/web/src/office/scene/hoverReveal.ts",
