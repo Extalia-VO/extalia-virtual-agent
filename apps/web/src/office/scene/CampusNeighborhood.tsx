@@ -1,3 +1,4 @@
+import { WorldZone } from "./WorldZone";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { InstancedMesh} from "three";
 import { Color, Matrix4 } from "three";
@@ -221,29 +222,31 @@ function CityWalkRamps() {
  * join the flanking avenues and outer ring, aligned with the skyline grid.
  * District facades, civic park optics and the shared campus lights react at night.
  */
-export function CampusNeighborhood() {
+export function CampusNeighborhood({ active = true }: { active?: boolean } = {}) {
   const roads = useMemo(() => RUNS.map(roadSlab), []);
   const dashes = useMemo(() => [...RUNS.flatMap(centreDashes), ...buildCrosswalks()], []);
   const walks = useMemo(() => buildCityWalks(), []);
 
   return (
     <group name="campus-neighborhood-backdrop" userData={{ officePassable: true, officeCollision: false }}>
-      <mesh position={[0, PLANE_Y, 30]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[210, 190]} />
-        <meshStandardMaterial color="#819088" roughness={1} />
-      </mesh>
-      <InstanceSlabs name="neighborhood-roads" slabs={roads} />
-      <InstanceSlabs name="neighborhood-road-markings" slabs={dashes} />
-      <InstanceSlabs name="neighborhood-city-walks" slabs={walks} />
-      <CampusParking />
+      <WorldZone active={active}>
+        <mesh position={[0, PLANE_Y, 30]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <planeGeometry args={[210, 190]} />
+          <meshStandardMaterial color="#819088" roughness={1} />
+        </mesh>
+        <InstanceSlabs name="neighborhood-roads" slabs={roads} />
+        <InstanceSlabs name="neighborhood-road-markings" slabs={dashes} />
+        <InstanceSlabs name="neighborhood-city-walks" slabs={walks} />
+        <CampusParking />
+        <CityWalkRamps />
+
+        {/* Front civic park with paved promenades, fountain, grove trees and lighting */}
+        <CivicForecourtPark />
+
+        {/* Modern district ring plus the metropolitan skyline, with day/night facade glow. */}
+        <CampusSkyline />
+      </WorldZone>
       <CampusTraffic />
-      <CityWalkRamps />
-
-      {/* Front civic park with paved promenades, fountain, grove trees and lighting */}
-      <CivicForecourtPark />
-
-      {/* Modern district ring plus the metropolitan skyline, with day/night facade glow. */}
-      <CampusSkyline />
     </group>
   );
 }

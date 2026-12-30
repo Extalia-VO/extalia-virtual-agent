@@ -146,7 +146,7 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
       <OverviewDetail campus={view === 'campus'} stacked={view === 'stack'} />
       <CameraView automaticShot={automaticShot} automaticSeat={allocations.find(seat => seat.agentId === automaticShot?.targetId)?.position} view={view} viewRequest={viewRequest} focus={focus} focusId={selectedId} live={live} focusRequest={focusRequest} onFocusFinished={onFocusFinished} reducedMotion={reducedMotion} following={follow} focusPoint={focusPoint} onFollowEnd={onFollowEnd} onFollowFloor={onFollowFloor} />
       <group visible={view === 'campus'} name="campus-site" userData={{ officeSkipHiddenRenderTransforms: true }}>
-        <CampusNeighborhood /><CampusRoofSignage />
+        <CampusNeighborhood active={view === 'campus'} /><CampusRoofSignage />
         <StaticCampusBatch><CampusExterior frontContext={false} /></StaticCampusBatch>
         {/* The Blender building model when present locally; the three.js shell is its backup. */}
         <CampusBuilding />

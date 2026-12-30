@@ -2,6 +2,7 @@
 import { useEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Frustum, Matrix4, Sphere, type Camera, type InstancedMesh, type Mesh, type Object3D, type Scene, type WebGLRenderer } from 'three';
+import { ShadowCoverage } from './shadowCoverage';
 import { getGraphicsProfile, INITIAL_RENDER_BUDGET_LEVEL, LIGHTWEIGHT_RENDER_BUDGET_LEVEL } from './renderBudget';
 import {
   campusOverviewZoom, cullableMaterial, deskCloseupZoom, isSmallDecorGroup, overviewCandidate,
@@ -42,8 +43,9 @@ function furnitureRoot(object: Object3D): boolean {
   return data.interiorModel !== undefined || data.workstationAsset !== undefined || 'teamPodAuthored' in data;
 }
 
-function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): Candidate[] {
+function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[], casters: Mesh[]): Candidate[] {
   const found: Candidate[] = [];
+  casters.length = 0;
   furniture.length = 0;
   decorGroups.length = 0;
   const detail = scene.children.find(group => group.userData.officeDetailedInteriors === true);
@@ -62,6 +64,7 @@ function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): 
       if (mesh.userData.modelInstanceBatch === true && cullableMaterial(mesh.material)) found.push({ object: mesh as unknown as InstancedMesh, radius: batchRadius(mesh as unknown as InstancedMesh), batch: true });
       return;
     }
+    if (mesh.visible && mesh.castShadow) casters.push(mesh);
     if (overviewCandidate(mesh)) found.push({ object: mesh, radius: worldRadius(mesh), batch: false });
   };
   // Character selection and distance are owned by the avatar renderer.
@@ -80,6 +83,7 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
   const gl = useThree(state => state.gl) as WebGLRenderer;
   const scene = useThree(state => state.scene);
   const live = useMemo(() => ({
+    shadows: new ShadowCoverage(),
     campus: false, stacked: false, overviewZoom: false, closeupZoom: false, wasCloseup: null as boolean | null,
     candidates: [] as Candidate[], culled: new Map<Mesh, number>(), culledBatches: new Set<InstancedMesh>(),
     decorGroups: [] as Object3D[], hiddenDecor: new Set<Object3D>(),
@@ -106,22 +110,29 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
   useEffect(() => {
     // At overview zoom, interior furniture leaves the key-light shadow pass (main pass unchanged).
     const shadowMap = gl.shadowMap as WebGLRenderer['shadowMap'] & { render(lights: unknown, scene: Scene, camera: Camera): void };
+    const unregister = live.shadows.register(scene);
     const original = shadowMap.render;
     shadowMap.render = function render(lights, target, camera) {
-      if (!live.overviewZoom || overviewFlags.interiorShadows) return original.call(this, lights, target, camera);
       const hidden = live.interiorShadowsHidden;
-      for (const child of target.children) {
-        if (child.visible && child.userData.modelInstanceBatch === true && child.userData.officeInterior === true) { child.visible = false; hidden.push(child); }
+      if (target !== scene) return original.call(this, lights, target, camera);
+      if (live.overviewZoom && !overviewFlags.interiorShadows) {
+        for (const child of target.children) {
+          if (child.visible && child.userData.modelInstanceBatch === true && child.userData.officeInterior === true) { child.visible = false; hidden.push(child); }
+        }
+        for (const root of live.furniture) if (root.visible) { root.visible = false; hidden.push(root); }
       }
-      for (const root of live.furniture) if (root.visible) { root.visible = false; hidden.push(root); }
-      try { original.call(this, lights, target, camera); } finally {
+      try {
+        live.shadows.filter(lights, camera, shadowMap);
+        original.call(this, lights, target, camera);
+      } finally {
+        live.shadows.restore();
         for (const child of hidden) child.visible = true;
         hidden.length = 0;
       }
     };
-    return () => { shadowMap.render = original; restore(); live.candidates = []; live.furniture = []; live.decorGroups = []; setCampusOverview(false); };
+    return () => { shadowMap.render = original; unregister(); restore(); live.candidates = []; live.furniture = []; live.decorGroups = []; setCampusOverview(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gl, live]);
+  }, [gl, live, scene]);
 
   useFrame(({ camera, size, clock }) => {
     live.campus = campus;
@@ -139,7 +150,7 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
     }
     const rescan = clock.elapsedTime >= live.nextScan;
     if (rescan) {
-      live.candidates = collect(scene, live.furniture, live.decorGroups);
+      live.candidates = collect(scene, live.furniture, live.decorGroups, live.shadows.casters);
       live.nextScan = clock.elapsedTime + RESCAN_SECONDS;
       const currentDecor = new Set(live.decorGroups);
       for (const group of live.hiddenDecor) if (!currentDecor.has(group)) { group.visible = true; live.hiddenDecor.delete(group); }

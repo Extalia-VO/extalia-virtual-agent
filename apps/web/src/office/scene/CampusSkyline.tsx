@@ -6,12 +6,10 @@ import type {
   Matrix4} from "three";
 import {
   AdditiveBlending,
-  BoxGeometry,
   CircleGeometry,
   Color,
   CylinderGeometry,
   IcosahedronGeometry,
-  InstancedBufferAttribute,
   MathUtils,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -23,6 +21,9 @@ import {
   type Material
 } from "three";
 import { useSolarEnvironment } from "./Environment";
+import { createCanopyBillboard, createSkylineBox, SkylineBlocks, SkylineCanopies, type SkylineSet } from "./environment/neighborhoodLod";
+import { overviewFlags, shownInHierarchy } from "./environment/overviewLod";
+import { getGraphicsProfile } from "./environment/renderBudget";
 import { useExteriorInstancedGeometries } from "./ExteriorPart";
 import { useDistrictBuildingModels } from "./districtBuildingModels";
 import { CITY_GROUND, CITY_STREETS } from "./campusGroundBounds";
@@ -749,6 +750,40 @@ function SkylineInstances({ name, geometry, material, set, meshRef, frustumCulle
   );
 }
 
+function SkylineBoxes({ name, set, geometry, material }: {
+  name: string; set: SkylineSet; geometry: BufferGeometry; material: Material;
+}) {
+  const ref = useRef<InstancedMesh>(null);
+  const batch = useMemo(() => new SkylineBlocks(set), [set]);
+  useFrame(({ camera, size }) => {
+    const mesh = ref.current;
+    if (mesh?.parent && shownInHierarchy(mesh.parent)) batch.update(camera, size.height, overviewFlags.detailCull, mesh);
+  });
+  return <instancedMesh ref={ref} name={name} args={[geometry, material, set.matrices.length]} frustumCulled={false} />;
+}
+
+function ParkCanopies({ set, geometry, material, billboard, billboardMaterial }: {
+  set: SkylineSet;
+  geometry: BufferGeometry;
+  material: Material;
+  billboard: BufferGeometry;
+  billboardMaterial: Material;
+}) {
+  const detail = useRef<InstancedMesh>(null), impostors = useRef<InstancedMesh>(null);
+  const batch = useMemo(() => new SkylineCanopies(set, geometry), [set, geometry]);
+  useFrame(({ camera, size }) => {
+    if (!detail.current?.parent || !impostors.current || !shownInHierarchy(detail.current.parent)) return;
+    const threshold = getGraphicsProfile() === "light" ? 44 : 24;
+    batch.update(camera, size.height, overviewFlags.detailCull ? threshold : 0, detail.current, impostors.current);
+  });
+  const count = set.matrices.length;
+  if (!count) return null;
+  return <>
+    <instancedMesh ref={detail} name="skyline-park-trees" args={[geometry, material, count]} frustumCulled={false} />
+    <instancedMesh ref={impostors} name="skyline-tree-impostors" args={[billboard, billboardMaterial, count]} frustumCulled={false} />
+  </>;
+}
+
 const DAY_SKY = new Color("#d4e4f0");
 const BEACON_RED = new Color("#ff3322");
 const tempColor = new Color();
@@ -803,6 +838,7 @@ export function CampusSkyline() {
     metal: patchSkylineMaterial(new MeshStandardMaterial({ color: "#c3cbd2", roughness: 0.32, metalness: 0.5 }), uniforms, false),
     ground: patchSkylineMaterial(new MeshStandardMaterial({ color: "#737b7c", roughness: 1 }), uniforms, false),
     foliage: patchSkylineMaterial(new MeshStandardMaterial({ color: "#ffffff", roughness: 0.95, flatShading: true }), uniforms, false),
+    billboard: patchSkylineMaterial(new MeshStandardMaterial({ color: "#ffffff", roughness: 0.95 }), uniforms, false),
     pad: patchSkylineMaterial(new MeshStandardMaterial({ color: "#3b4249", roughness: 0.8 }), uniforms, false),
     crown: patchSkylineMaterial(new MeshBasicMaterial({ color: "#ffffff", toneMapped: false }), uniforms, false),
     padRing: new MeshBasicMaterial({ color: "#ffffff", toneMapped: false }),
@@ -815,8 +851,7 @@ export function CampusSkyline() {
   }), [uniforms]);
 
   const geometries = useMemo(() => {
-    const facade = new BoxGeometry(1, 1, 1);
-    facade.setAttribute("aSeed", new InstancedBufferAttribute(Float32Array.from(city.facade, (part) => part.seed), 1));
+    const facade = createSkylineBox(city.facade.length);
     const spire = new CylinderGeometry(0, 1, 1, 4, 1);
     spire.rotateY(Math.PI / 4);
     spire.translate(0, 0.5, 0);
@@ -831,13 +866,14 @@ export function CampusSkyline() {
     ground.rotateX(-Math.PI / 2);
     return {
       facade,
-      box: new BoxGeometry(1, 1, 1),
-      band: new BoxGeometry(1, 1, 1),
+      box: createSkylineBox(),
+      band: createSkylineBox(),
       spire,
       beacon: new SphereGeometry(0.45, 8, 6),
       pad: new CylinderGeometry(1, 1, 0.16, 20),
       ring,
       tree: new IcosahedronGeometry(1, 1),
+      billboard: createCanopyBillboard(),
       pool,
       shadow,
       ground
@@ -860,12 +896,12 @@ export function CampusSkyline() {
 
   const sets = useMemo(() => {
     const farTrees = greeneryReady ? city.trees.filter((_, index) => !nearTrees.has(index)) : city.trees;
-    const boxes = (list: Box[]): InstanceSet => ({
+    const boxes = (list: Box[]) => ({
       matrices: list.map((b) => composeMatrix(b.x, b.y, b.z, b.w, b.h, b.d, b.yaw)),
       colors: list.map((b) => new Color(b.tone))
     });
     return {
-      facade: boxes(city.facade),
+      facade: { ...boxes(city.facade), seeds: city.facade.map(part => part.seed) },
       solid: boxes(city.solid),
       spires: { matrices: city.cones.map((c) => composeMatrix(c.x, c.y, c.z, c.sx, c.h, c.sz, c.yaw)) },
       bands: {
@@ -974,14 +1010,15 @@ export function CampusSkyline() {
           {chunk.foliage && <mesh name="district-foliage" geometry={chunk.foliage} material={materials.districtFoliage} />}
         </group>)}
       </group>}
-      <SkylineInstances name="skyline-facades" geometry={geometries.facade} material={materials.facade} set={sets.facade} />
-      <SkylineInstances name="skyline-solids" geometry={geometries.box} material={materials.solid} set={sets.solid} />
+      <SkylineBoxes name="skyline-facades" geometry={geometries.facade} material={materials.facade} set={sets.facade} />
+      <SkylineBoxes name="skyline-solids" geometry={geometries.box} material={materials.solid} set={sets.solid} />
       <SkylineInstances name="skyline-spires" geometry={geometries.spire} material={materials.metal} set={sets.spires} />
-      <SkylineInstances name="skyline-crowns" geometry={geometries.band} material={materials.crown} set={sets.bands} />
+      <SkylineBoxes name="skyline-crowns" geometry={geometries.band} material={materials.crown} set={sets.bands} />
       <SkylineInstances name="skyline-helipads" geometry={geometries.pad} material={materials.pad} set={sets.pads} />
       <SkylineInstances name="skyline-helipad-lights" geometry={geometries.ring} material={materials.padRing} set={sets.rings} />
       <SkylineInstances name="skyline-beacons" geometry={geometries.beacon} material={materials.beacon} set={sets.beacons} meshRef={beaconRef} />
-      <SkylineInstances name="skyline-park-trees" geometry={blenderGeometries?.canopy ?? geometries.tree} material={materials.foliage} set={sets.trees} />
+      <ParkCanopies geometry={blenderGeometries?.canopy ?? geometries.tree} material={materials.foliage} set={sets.trees}
+        billboard={geometries.billboard} billboardMaterial={materials.billboard} />
       {greeneryReady && <GreeneryInstances name="skyline-greenery-trees" placements={nearPlacements} />}
       {/* Instanced street glow pools removed per user directive (no circular light pools at night) */}
       <SkylineInstances name="skyline-ground-shadows" geometry={geometries.shadow} material={materials.shadow} set={sets.shadows} meshRef={shadowRef} frustumCulled={false} />

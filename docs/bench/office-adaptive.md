@@ -305,3 +305,62 @@ poses and all affected avatar combinations before accepting a smaller export.
 Update manifest sizes/hashes and run public-model validation for every accepted
 asset change. A smaller GLB download does not alone prove lower decoded memory
 or fewer triangles; record those separately.
+
+## Visibility and residency in 0.4.391
+
+Compare with the previous PR #202 head `fb2b2ef`. Keep the same browser, machine,
+window size, power setting, graphics preference, traffic seed and mock population.
+The renderer retains the Normal lighting, texture ceiling, avatar selection and
+pixel budget. Check all of the following before judging a performance increase.
+
+- **Interior visibility.** Orthographic room and object bounds are rejected only
+  outside the camera or fully behind one active opaque wall or floor surface.
+  Glass, gaps, missing or partial batches and changed geometry must fail open.
+  Hidden server indicators can rest. Navigation, seating and traffic continue.
+- **Shadows.** The directional pass checks possible receivers along the light
+  ray. The first pan from a cropped shadow map refreshes the complete map.
+  Instanced models and chairs keep a shadow-only suffix until the colour draw.
+  Check shadows at the edge of the view, especially through glass and on stairs.
+- **Detail.** Near chairs and vehicles retain their authored geometry. Test zoom
+  in both directions. Distant tree crowns use lit billboards and the opaque
+  outer skyline keeps the three camera-facing surfaces of each box. Verify
+  window alignment and silhouettes during a full orbit at noon and at night.
+- **Streaming.** Cold floors release their merged buffers and desk-chair draws.
+  The decorative neighbourhood also unmounts after eight seconds outside the
+  building view. Return to the same floor and verify its first visible frame.
+  The simulation, shared asset caches and collision sources stay resident.
+  Shared screens promote from 128 × 64 previews through a 256-pixel tier to
+  authored resolution. Only stable opaque previews can use BC1 on supported
+  devices. Live content rebinds the canvas. Byte counters include mip levels
+  and exclude driver overhead, source canvases and other materials.
+
+### Matched camera route
+
+Serve a development-mode build of each revision on a separate loopback port.
+Use the **same current** driver against both builds. The route visits the
+building, floor 1, building at night, floor 3, the entrance and a zoomed-out
+view. Each step records the actual zoom, since the controls clamp wide views.
+Use the complete route for visual checks and a repeated view for thermal tests.
+This example runs live budgets with no artificial frame-rate overrides.
+
+```sh
+for profile in light normal; do
+  for revision in before after; do
+    port=5448
+    if [ "$revision" = after ]; then port=5449; fi
+    node tooling/bench/office-frame-cost.mjs --url "http://127.0.0.1:$port" \
+      --poses campus,desk,night,high,entrance,far --graphics "$profile" \
+      --office-load 6 --cpu 1 --windows 3 --seconds 10 --dpr 1 \
+      --shots "output/office/$revision-$profile" \
+      --output "output/office/$revision-$profile.json"
+  done
+done
+```
+
+Repeat at native display DPR and with 24 agents. Read `renderedFps` alongside
+the slowest window, frame interval tails, actual buffer, camera, population,
+draw calls and triangles. The local throughput check uses the slowest window
+and the profile target of 30 or 60. It is unavailable for software or unknown
+renderers, runs with errors, short trials, CPU throttling and uncapped runs.
+Check the GPU identity and confirm in the packaged app before reporting device
+acceptance. On high-refresh displays also record headroom above 60 FPS.

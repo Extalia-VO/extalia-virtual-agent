@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import type { Group } from 'three';
+import type { Group, MeshBasicMaterial } from 'three';
 import type { SmartScreenData } from '../../screenData';
 import { useFurnishedFloorState, useInteriorText } from '../../FurnishedFloorContext';
 import { useSolarEnvironment } from '../../../Environment';
@@ -56,6 +56,7 @@ export function SmartScreen({
   const t = useInteriorText();
   const env = useSolarEnvironment();
   const group = useRef<Group>(null);
+  const picture = useRef<MeshBasicMaterial>(null);
   const seatId = resourceId ?? authoredData.resourceId;
   const resolvedDevice: ScreenDevice = device ?? (width <= 1.2 ? 'monitor' : 'wall');
   const wall = resolvedDevice === 'wall' || resolvedDevice === 'tv';
@@ -99,9 +100,11 @@ export function SmartScreen({
     };
     const unregister = registerScreenEmitter(emitter);
     const consumer: ScreenConsumer = {
-      group: node,
+      group: node, height,
       isVisible: () => shouldAnimateScreen(node, height),
       onPaint(painted) {
+        // Shared screens may change resolution without a React render. Keep their uniforms in sync.
+        if (picture.current) picture.current.map = painted.texture;
         const intensity = displayEmission(width * height, painted.luminance * backlight);
         const changed = Math.abs(intensity - emitter.intensity) > Math.max(0.5, emitter.intensity * 0.12);
         // Panel light reads close to white on nearby surfaces; the picture's hue only tints it.
@@ -148,7 +151,7 @@ export function SmartScreen({
     <mesh position={[0, 0, depth / 2 + 0.001]} userData={{ officeDynamic: true }}>
       <planeGeometry args={[width, height]} />
       {lit
-        ? <meshBasicMaterial map={surface?.texture ?? null} color={surface ? (resolved.mode === 'locked' ? LOCKED_FACE_TINT : '#ffffff') : '#000000'} toneMapped={false} fog={false} />
+        ? <meshBasicMaterial ref={picture} map={surface?.texture ?? null} color={surface ? (resolved.mode === 'locked' ? LOCKED_FACE_TINT : '#ffffff') : '#000000'} toneMapped={false} fog={false} />
         : <meshStandardMaterial color="#070b0e" metalness={0.55} roughness={0.16} />}
     </mesh>
     <mesh position={[-width / 2 + bezel * 0.38, -height / 2 - bezel * 0.22, depth / 2 + 0.003]} userData={{ officeDynamic: true }}>

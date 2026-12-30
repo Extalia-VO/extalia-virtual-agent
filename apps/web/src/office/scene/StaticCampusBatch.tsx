@@ -1,7 +1,9 @@
+import { useResidentZone } from "./WorldZone";
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { InstancedMesh, MeshBasicMaterial, MeshStandardMaterial} from "three";
 import { Float32BufferAttribute, Group, Matrix4, Mesh, type BufferGeometry, type Material } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergedOccluderDraw, isOfficeOccluder, registerMergedOccluder } from "./interiorVisibility";
 
 const StaticBatchRefresh = createContext<(() => void) | null>(null);
 
@@ -17,13 +19,14 @@ export function useStaticBatchRevision(snapshot: unknown): void {
 }
 
 /** Batch compatible static scene geometry, preserving exact detail and collision originals. */
-export function StaticCampusBatch({ children, followParent = false }: {
-  children: ReactNode; followParent?: boolean;
+export function StaticCampusBatch({ children, followParent = false, resident = true }: {
+  children: ReactNode; followParent?: boolean; resident?: boolean;
 }) {
   const root = useRef<Group>(null);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   useLayoutEffect(() => {
+    if (!resident) return;
     const parent = root.current;
     if (!parent) return;
     const previousBatch = parent.userData.officeStaticBatch;
@@ -131,6 +134,7 @@ export function StaticCampusBatch({ children, followParent = false }: {
               matrixWorldAutoUpdate: source.matrixWorldAutoUpdate,
               officeBatchSource: source.userData.officeBatchSource
             });
+            if (isOfficeOccluder(source)) registerMergedOccluder(source, mesh, parent.matrixWorld);
             source.visible = false;
             source.userData.officeBatchSource = true;
             // Keep collision/source transforms cached without traversing static leaves each frame.
@@ -151,6 +155,7 @@ export function StaticCampusBatch({ children, followParent = false }: {
     parent.userData.staticBatchStats = { buckets: buckets.size, mergedMeshes: hidden.length, draws: batches.children.length };
     return () => {
       hidden.forEach(({ mesh, matrixAutoUpdate, matrixWorldAutoUpdate, officeBatchSource }) => {
+        if (isOfficeOccluder(mesh)) mergedOccluderDraw.delete(mesh);
         mesh.visible = true;
         mesh.matrixAutoUpdate = matrixAutoUpdate;
         mesh.matrixWorldAutoUpdate = matrixWorldAutoUpdate;
@@ -160,11 +165,18 @@ export function StaticCampusBatch({ children, followParent = false }: {
       batches.traverse(object => { if ((object as Mesh).isMesh) (object as Mesh).geometry.dispose(); });
       batchMaterials.forEach(material => material.dispose());
       parent.remove(batches);
+      delete parent.userData.staticBatchStats;
       if (previousBatch === undefined) delete parent.userData.officeStaticBatch;
       else parent.userData.officeStaticBatch = previousBatch;
     };
-  }, [followParent, revision]);
+  }, [followParent, revision, resident]);
   return <StaticBatchRefresh.Provider value={refresh}>
     <group ref={root} name={followParent ? "moving-assembly-batch" : undefined}>{children}</group>
   </StaticBatchRefresh.Provider>;
+}
+
+/** Release the merged geometry only. Navigation still sees the original floor meshes. */
+export function StreamedCampusBatch({ active, children }: { active: boolean; children: ReactNode }) {
+  const resident = useResidentZone(active);
+  return <StaticCampusBatch resident={resident}>{children}</StaticCampusBatch>;
 }

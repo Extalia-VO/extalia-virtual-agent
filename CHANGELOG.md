@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.391] - 2026-12-30
+
+### Changed
+
+- Office 3D now tests interior visibility against opaque walls and floors. The shadow pass keeps objects that can cast into the camera view, including objects beyond its edges.
+- Distant chairs, cars, trees and skyline buildings use cheaper geometry. Nearby views retain the original models. Floor batches and the city backdrop leave memory after a short grace period, while navigation and traffic continue.
+- Smart screens promote previews to full resolution at reading distance. Supported GPUs can use compressed previews for stable content.
+
 ## [0.4.390] - 2026-12-29
 
 - Use simpler room, tree and character geometry at building scale. Zoom in for detail. The FPS readout now offers Auto, Normal and Light graphics on Web and Desktop.

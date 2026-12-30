@@ -28,7 +28,9 @@ vi.mock('../src/office/scene/environment/renderBudget', () => ({
   getRenderBudget: () => ({ liveBeams: hooks.liveBeams, shadowRefreshSeconds: 0.5 }),
   getGraphicsProfile: () => hooks.profile,
 }));
-vi.mock('../src/office/scene/interior/prefabs/screens/screenTextureHost', () => ({ screenTextures: { tick: hooks.tick } }));
+vi.mock('../src/office/scene/interior/prefabs/screens/screenTextureHost', () => ({
+  screenTextures: { tick: hooks.tick }, streamScreenTextures: vi.fn(), screenResidencyStats: vi.fn(),
+}));
 vi.mock('../src/office/scene/interior/prefabs/screens/screenView', () => ({ setScreenView: vi.fn(), projectedPanelHeight: hooks.project }));
 vi.mock('../src/office/scene/interior/lighting/fixtureIrradiance', () => ({
   IRRADIANCE_GRID_DIMENSIONS: [1, 1, 1], IRRADIANCE_GRID_MIN: [0, 0, 0], IRRADIANCE_GRID_MAX: [1, 1, 1],

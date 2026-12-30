@@ -9,7 +9,7 @@ import {
   tiltedAim, type LightCandidate,
 } from './screenLightBudget';
 import { projectedPanelHeight, setScreenView } from './screenView';
-import { screenTextures } from './screenTextureHost';
+import { screenResidencyStats, screenTextures, streamScreenTextures } from './screenTextureHost';
 import { getGraphicsProfile } from '../../../environment/renderBudget';
 import { isCampusOverview } from '../../../environment/overviewLod';
 
@@ -66,6 +66,7 @@ export function ScreenIllumination() {
       candidates: pool.lastCandidates,
       spill: pool.spill,
       textures: screenTextures.stats(),
+      residency: screenResidencyStats(),
       paints: screenTextures.paintCounts(),
     });
     window.__EXTALIA_SCREENS__ = () => {
@@ -85,8 +86,9 @@ export function ScreenIllumination() {
     return () => { delete window.__EXTALIA_SCREEN_RUNTIME__; delete window.__EXTALIA_SCREENS__; };
   }, [pool, scene]);
 
-  useFrame(({ camera, clock, size }) => {
+  useFrame(({ camera, clock, size, gl }) => {
     setScreenView(camera, size.height);
+    streamScreenTextures(gl);
     screenTextures.tick();
     // An inactive pool must leave the shader's light list as well as skip allocation.
     const suspended = isCampusOverview() || getGraphicsProfile() === 'light' || pool.spill <= 0.001;

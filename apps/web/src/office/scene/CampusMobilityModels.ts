@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { BoxGeometry, Color, CylinderGeometry, Float32BufferAttribute, Matrix4, TorusGeometry, Vector3, type BufferGeometry, type Material, type Mesh, type Object3D, type Texture } from 'three';
+import { BoxGeometry, BufferGeometry, Color, CylinderGeometry, Float32BufferAttribute, Matrix4, TorusGeometry, Vector3, type Material, type Mesh, type Object3D, type Texture } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
@@ -118,6 +118,63 @@ export function bakeCampusMobilityModels(scene: Object3D, names: readonly Mobili
     disposeMobilityLibrary(library);
     return null;
   } finally { parts.forEach(part => part.dispose()); }
+}
+
+/**
+ * Cluster the baked (non-indexed) car surface on a 40-cell grid. At the 22px
+ * restoration boundary the worst displacement is sqrt(3) * 22 / 80 < 0.48px.
+ * Keep the original vertex paint and normals, removing only collapsed faces.
+ * The already small procedural fallback does not need another geometry.
+ */
+export function createOverviewBody(source: BufferGeometry): BufferGeometry | null {
+  const p = source.getAttribute('position');
+  if (source.index || p.count < 3000 || !source.boundingSphere?.radius) return null;
+  const step = source.boundingSphere.radius / 20;
+  const positions = new Float32Array(p.count * 3);
+  const kept: number[] = [];
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  const snap = (v: Vector3, i: number) => v.fromBufferAttribute(p, i).divideScalar(step).round();
+  for (let i = 0; i < p.count; i += 3) {
+    snap(a, i); snap(b, i + 1); snap(c, i + 2);
+    if (a.equals(b) || b.equals(c) || c.equals(a)) continue;
+    const offset = kept.length * 3;
+    a.multiplyScalar(step).toArray(positions, offset);
+    b.multiplyScalar(step).toArray(positions, offset + 3);
+    c.multiplyScalar(step).toArray(positions, offset + 6);
+    kept.push(i, i + 1, i + 2);
+  }
+  if (!kept.length || kept.length > p.count * .75) return null;
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute(positions.subarray(0, kept.length * 3), 3));
+  for (const name of ['normal', 'color']) {
+    const attribute = source.getAttribute(name);
+    const copy = new Float32BufferAttribute(new Float32Array(kept.length * 3), 3);
+    for (let i = 0; i < kept.length; i++) {
+      const vertex = kept[i]!;
+      copy.setXYZ(i, attribute.getX(vertex), attribute.getY(vertex), attribute.getZ(vertex));
+    }
+    geometry.setAttribute(name, copy);
+  }
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** Sub-pixel spokes collapse into an alloy centre on the outer cap. Keep the
+ * axle, width and radius of the template, including asymmetric wheel faces. */
+export function createOverviewWheel({ geometry, radius }: MobilityWheels): BufferGeometry {
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox!;
+  const tyre = new CylinderGeometry(radius, radius, max.x - min.x, 12);
+  tyre.rotateZ(Math.PI / 2).translate((max.x + min.x) / 2, 0, 0);
+  const vertices = tyre.getAttribute('position');
+  const colors = new Float32BufferAttribute(new Float32Array(vertices.count * 3), 3);
+  const rubber = new Color('#11181d'), alloy = new Color('#89979c');
+  for (let i = 0; i < vertices.count; i++) {
+    const centre = Math.hypot(vertices.getY(i), vertices.getZ(i)) < radius / 2;
+    const color = centre && vertices.getX(i) > min.x + (max.x - min.x) / 2 ? alloy : rubber;
+    colors.setXYZ(i, color.r, color.g, color.b);
+  }
+  return tyre.setAttribute('color', colors);
 }
 
 /** A five-spoke wheel in template space (axle X, face +X) so rotation stays readable. */

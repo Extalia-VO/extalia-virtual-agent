@@ -393,6 +393,8 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented (Codex, 2026-12-30) · PR #202 adds conservative room and floor visibility, camera-aware shadows, furniture and city detail levels, streamed display textures and render-zone eviction. The [matched camera route](../bench/office-adaptive.md#matched-camera-route) records physical-device checks. The 30 FPS integrated and 60 FPS M3 Max targets remain open.
+
 - Implemented locally (Codex, 2026-12-29) · Office graphics profiles, distance-based building detail and fixed-angle 2D studios. Verified reduced WebGL submissions and keyboard selection, paging and session opening without WebGL. [Measurements and physical-device checks](../bench/office-adaptive.md) track the open 30, 60 and 100 FPS targets.
 
 - Implemented locally (GPT and Gemini, 2026-12-28) · Meeting rooms A and B. Align chair and foot support, animate arrival and departure, and assign stable meeting equipment with hand contacts. Verified entry and departure for 24 seats and checked the laptop opening sequence in a 3D preview.

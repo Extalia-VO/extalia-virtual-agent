@@ -1,10 +1,11 @@
+import { WorldZone } from './WorldZone';
 import type { OfficeAgent } from '../presence';
 import type { Language } from '../../i18n';
 import { Floor1 } from './Floor1';
 import { Floor2 } from './Floor2';
 import { Floor3 } from './Floor3';
 import { FLOOR_HEIGHT, OFFICE_STAIRCASE } from './layout';
-import { StaticCampusBatch } from './StaticCampusBatch';
+import { StreamedCampusBatch } from './StaticCampusBatch';
 import { Staircase } from './prefabs/architecture/Staircase';
 import { FurnishedFloorProvider } from './interior/FurnishedFloorContext';
 import { FloorVisibilityProvider } from './interior/FloorVisibilityContext';
@@ -35,19 +36,19 @@ export function FurnishedFloors({ view, agents, language, allocations }: {
         <group visible={all || view === floor} position={[0, (floor - 1) * FLOOR_HEIGHT, 0]} name={`furnished-floor-${floor}`}
           userData={{ officeSkipHiddenRenderTransforms: true }}>
           <StructuralCeilingProvider floor={floor}>
-            <StaticCampusBatch>
+            <StreamedCampusBatch active={all || view === floor}>
               <OfficeCeilings floor={floor} />
               {floor === 1 ? <Floor1 /> : floor === 2 ? <Floor2 /> : <Floor3 />}
-            </StaticCampusBatch>
+            </StreamedCampusBatch>
             {/* Desk chairs move with their agents, so they are instanced outside the static batch. */}
-            <DeskChairInstances floor={floor} />
+            <WorldZone active={all || view === floor}><DeskChairInstances floor={floor} /></WorldZone>
           </StructuralCeilingProvider>
         </group>
       </FloorVisibilityProvider>)}
       {([1, 2] as const).map(floor => <group key={floor} visible={all || view === floor || view === floor + 1}>
-        <StaticCampusBatch><Staircase position={[OFFICE_STAIRCASE.x, (floor - 1) * FLOOR_HEIGHT, OFFICE_STAIRCASE.z]}
+        <StreamedCampusBatch active={all || view === floor || view === floor + 1}><Staircase position={[OFFICE_STAIRCASE.x, (floor - 1) * FLOOR_HEIGHT, OFFICE_STAIRCASE.z]}
           width={OFFICE_STAIRCASE.width} rise={FLOOR_HEIGHT} runPerFlight={OFFICE_STAIRCASE.runPerFlight}
-          stepsPerFlight={OFFICE_STAIRCASE.stepsPerFlight} midLandingDepth={OFFICE_STAIRCASE.midLandingDepth} /></StaticCampusBatch>
+          stepsPerFlight={OFFICE_STAIRCASE.stepsPerFlight} midLandingDepth={OFFICE_STAIRCASE.midLandingDepth} /></StreamedCampusBatch>
       </group>)}
     </CampusInterior>
   </FurnishedFloorProvider></ExteriorEnvelopeProvider>;

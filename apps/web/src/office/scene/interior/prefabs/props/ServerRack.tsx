@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { MeshStandardMaterial, type Group } from "three";
+import { hiddenOfficeEffects } from "../../../interiorVisibility";
+import { MeshStandardMaterial, type Group, type Object3D } from "three";
 import { InteriorPart } from "../../InteriorPart";
 
 const SERVER_BAYS = Array.from({ length: 7 }, (_, index) => -0.76 + index * 0.25);
@@ -23,8 +24,8 @@ export function ServerRack({
   useEffect(() => () => leds.forEach(material => material.dispose()), [leds]);
   useFrame(({ clock }) => {
     if (motionPreference?.matches || clock.elapsedTime < nextTick.current) return;
-    for (let node: { visible: boolean; parent: typeof node } | null = rootRef.current; node; node = node.parent) {
-      if (!node.visible) return;
+    for (let node: Object3D | null = rootRef.current; node; node = node.parent) {
+      if (!node.visible || hiddenOfficeEffects.has(node)) return;
     }
     nextTick.current = clock.elapsedTime + 0.1;
     leds.forEach((material, index) => {
