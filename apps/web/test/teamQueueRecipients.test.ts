@@ -1,12 +1,19 @@
-import type { ObserveTeamSnapshot, TeamPolicy, TeamQueuedGoal } from '@extalia/platform';
-import { expect, it } from 'vitest';
-import { confirmsQueueRecipients, teamRecipientRequest, teamRecipientReview } from '../src/observe/teamQueueRecipients';
+import { MAX_TEAM_SOURCE_FEEDS, type ObserveTeamSnapshot, type TeamFeedSource, type TeamPolicy, type TeamQueuedGoal,
+  type TeamSourceFeed } from '@extalia/platform';
+import { expect, it, vi } from 'vitest';
+import { confirmsQueueRecipients, saveQueueRecipients, teamRecipientRequest, teamRecipientReview } from '../src/observe/teamQueueRecipients';
 
 const supervisor = { id: 'lead', model: 'lead-model' };
 const worker = { id: 'worker', model: 'worker-model' };
 const alternate = { id: 'alternate', model: 'alternate-model' };
 const saved: TeamPolicy = { supervisor, workers: [worker] };
 const draft: TeamPolicy = { supervisor, workers: [alternate] };
+const firstFeed: TeamSourceFeed = {
+  source: { sourceId: 'codex', sessionId: 'conversation', threadId: 'thread' }, mirror: true, full: true,
+};
+const secondFeed: TeamSourceFeed = {
+  source: { sourceId: 'claude-code', sessionId: 'conversation', threadId: 'thread' },
+};
 
 function row(id: string, policy: TeamPolicy = saved): TeamQueuedGoal {
   return { id, goal: `Goal ${id}`, supervisor: policy.supervisor!, workers: policy.workers };
@@ -26,10 +33,14 @@ function snapshot(patch: Partial<ObserveTeamSnapshot> = {}): ObserveTeamSnapshot
   };
 }
 
+function withFeeds(patch: Partial<ObserveTeamSnapshot> = {}): ObserveTeamSnapshot {
+  return snapshot({ queueFeedReview: true, sourceFeedMirror: true, sourceFeeds: [firstFeed, secondFeed], ...patch });
+}
+
 it('reviews only recipient changes, including a candidate that currently has a proper subset', () => {
   const before = snapshot();
   const result = teamRecipientReview(before, draft);
-  expect(result).toMatchObject({ saving: true, candidates: [{ id: 'one' }, { id: 'two' }] });
+  expect(result).toMatchObject({ saving: true, candidates: [{ id: 'one' }, { id: 'two' }], feeds: [] });
   expect(result?.evidence).toEqual(expect.any(String));
   expect(result?.evidence.length).toBeGreaterThan(0);
   expect(teamRecipientReview(before, saved)?.candidates.map(item => item.id)).toEqual(['two']);
@@ -126,4 +137,128 @@ it('requires a stable route when no policy is saved and rejects forged selected 
   const forged = accepted(before, request);
   forged.queue = forged.queue!.map(item => item.id === 'two' ? { ...item, supervisor: alternate } : item);
   expect(confirmsQueueRecipients(before, forged, request)).toBe(false);
+});
+
+it('offers feed-only review for an idle empty queue whether paused or unpaused', () => {
+  for (const queuePaused of [true, false]) {
+    const before = withFeeds({ queue: [], queuePaused });
+    const review = teamRecipientReview(before, draft)!;
+    expect(review).toMatchObject({ saving: true, candidates: [], feeds: [firstFeed, secondFeed] });
+    expect(teamRecipientRequest(before, draft, review.evidence, [], [])).toBeUndefined();
+    const request = teamRecipientRequest(before, draft, review.evidence, [], [firstFeed.source])!;
+    expect(request).toMatchObject({ itemIds: [], policy: draft, retainFeeds: [firstFeed.source] });
+    const after = { ...accepted(before, request, 'route-two'), sourceFeeds: [firstFeed] };
+    expect(confirmsQueueRecipients(before, after, request)).toBe(true);
+    expect(confirmsQueueRecipients(before, { ...after, queuePaused: false }, request)).toBe(false);
+  }
+});
+
+it('keeps feed selection out of default-only and goal-only reviews, including on older hosts', () => {
+  const before = withFeeds();
+  const defaultOnly = { ...saved, defaultForObserve: true };
+  for (const destination of [saved, defaultOnly]) {
+    const review = teamRecipientReview(before, destination)!;
+    expect(review.feeds).toEqual([]);
+    expect(teamRecipientRequest(before, destination, review.evidence, ['two'], [firstFeed.source])).toBeUndefined();
+    const request = teamRecipientRequest(before, destination, review.evidence, ['two'], [])!;
+    expect(request).not.toHaveProperty('retainFeeds');
+    const after = accepted(before, request, review.saving ? 'route-two' : before.routeKey);
+    expect(confirmsQueueRecipients(before, after, request)).toBe(true);
+    expect(confirmsQueueRecipients(before, { ...after, sourceFeeds: [] }, request)).toBe(false);
+  }
+
+  const legacy = withFeeds({ queueFeedReview: undefined });
+  const review = teamRecipientReview(legacy, defaultOnly)!;
+  expect(review.feeds).toEqual([]);
+  expect(teamRecipientRequest(legacy, defaultOnly, review.evidence, ['two'], [firstFeed.source])).toBeUndefined();
+  const request = teamRecipientRequest(legacy, defaultOnly, review.evidence, ['two'])!;
+  const after = { ...accepted(legacy, request, 'route-two'), sourceFeeds: [] };
+  expect(confirmsQueueRecipients(legacy, after, request)).toBe(true);
+});
+
+it('reconciles a lost recipient save by reading once without submitting the new grants again', async () => {
+  const before = withFeeds();
+  const review = teamRecipientReview(before, draft)!;
+  const request = teamRecipientRequest(before, draft, review.evidence, ['one'], [firstFeed.source])!;
+  const next = { ...accepted(before, request, 'new-route'), sourceFeeds: [firstFeed] };
+  for (const after of [next, { ...next, sourceFeeds: [secondFeed] }, { ...next, revision: next.revision + 1 }]) {
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('Lost response')).mockResolvedValueOnce(after);
+    expect(await saveQueueRecipients(rpc, before, request)).toBe(after === next ? next : undefined);
+    expect(rpc.mock.calls).toEqual([[request], [{ action: 'read', workspaceId: before.workspaceId }]]);
+  }
+});
+
+it('refuses feed review with active work, a handoff, or malformed feed metadata', () => {
+  const overLimit = Array.from({ length: MAX_TEAM_SOURCE_FEEDS + 1 }, (_, index) => ({
+    source: { ...firstFeed.source, threadId: `thread-${index}` },
+  }));
+  const variants: Partial<ObserveTeamSnapshot>[] = [
+    { queuePaused: false },
+    { queueHandoff: { itemId: 'one', target: { ...firstFeed.source, sourceId: 'codex' } } },
+    { runs: [{ id: 'run', goal: 'Goal', status: 'running', steps: [] }] },
+    { runs: [{ id: 'run', goal: 'Goal', status: 'paused', steps: [] }] },
+    { sourceFeeds: undefined },
+    { sourceFeeds: [firstFeed, { ...firstFeed, mirror: undefined }] },
+    { sourceFeeds: [{ source: { ...firstFeed.source, threadId: ' invalid' } }] },
+    { sourceFeeds: [{ ...firstFeed, mirror: false } as unknown as TeamSourceFeed] },
+    { sourceFeeds: [Object.assign({}, firstFeed, { seen: [] })] },
+    { sourceFeeds: new Array<TeamSourceFeed>(1) },
+    { sourceFeeds: overLimit },
+  ];
+  for (const patch of variants) expect(teamRecipientReview(withFeeds(patch), draft)).toBeUndefined();
+});
+
+it('requires exact distinct source identities and invalidates drafts when feed evidence changes', () => {
+  const before = withFeeds();
+  const review = teamRecipientReview(before, draft)!;
+  const invalidSelections = [
+    [{ ...firstFeed.source, sourceId: 'antigravity' }],
+    [{ ...firstFeed.source, sessionId: 'other' }],
+    [{ ...firstFeed.source, threadId: 'other' }],
+    [Object.assign({}, firstFeed.source, { mirror: true })],
+    [firstFeed.source, { ...firstFeed.source }],
+    new Array<TeamFeedSource>(1),
+  ] satisfies TeamFeedSource[][];
+  for (const feeds of invalidSelections) expect(teamRecipientRequest(before, draft, review.evidence, ['one'], feeds)).toBeUndefined();
+  const changes: Partial<ObserveTeamSnapshot>[] = [
+    { queueFeedReview: undefined }, { sourceFeedMirror: undefined }, { sourceFeeds: [firstFeed] },
+    { sourceFeeds: [{ ...firstFeed, mirror: undefined }, secondFeed] },
+    { sourceFeeds: [{ ...firstFeed, full: undefined }, secondFeed] },
+  ];
+  for (const change of changes) expect(teamRecipientRequest(withFeeds(change), draft, review.evidence, ['one'], [firstFeed.source]))
+    .toBeUndefined();
+});
+
+it('verifies the exact retained feeds and modes on a changed route', () => {
+  const before = withFeeds();
+  const review = teamRecipientReview(before, draft)!;
+  const request = teamRecipientRequest(before, draft, review.evidence, ['one'], [firstFeed.source])!;
+  const after = { ...accepted(before, request, 'route-two'), sourceFeeds: [firstFeed] };
+  expect(confirmsQueueRecipients(before, after, request)).toBe(true);
+  const invalidReceipts: Partial<ObserveTeamSnapshot>[] = [
+    { queueFeedReview: undefined }, { sourceFeedMirror: undefined }, { routeKey: before.routeKey },
+    { sourceFeeds: undefined }, { sourceFeeds: [] }, { sourceFeeds: [secondFeed] }, { sourceFeeds: [firstFeed, secondFeed] },
+    { sourceFeeds: [{ ...firstFeed, full: undefined }] }, { sourceFeeds: [{ ...firstFeed, mirror: undefined }] },
+  ];
+  for (const change of invalidReceipts) expect(confirmsQueueRecipients(before, { ...after, ...change }, request)).toBe(false);
+
+  const stopAll = teamRecipientRequest(before, draft, review.evidence, ['one'])!;
+  const stopped = { ...after, sourceFeeds: [] };
+  expect(confirmsQueueRecipients(before, stopped, stopAll)).toBe(true);
+  expect(confirmsQueueRecipients(before, after, stopAll)).toBe(false);
+  expect(confirmsQueueRecipients(before, stopped, { ...stopAll, retainFeeds: [] })).toBe(false);
+});
+
+it('preserves goals-only scope when moving a followed conversation to new recipients', () => {
+  const goalFeed = { ...secondFeed, goalsOnly: true as const };
+  const before = withFeeds({ sourceGoalFeed: true, sourceFeeds: [firstFeed, goalFeed] });
+  const review = teamRecipientReview(before, draft)!;
+  expect(review.feeds).toContain(goalFeed);
+  const request = teamRecipientRequest(before, draft, review.evidence, [], [goalFeed.source])!;
+  const after = { ...accepted(before, request, 'route-two'), sourceFeeds: [goalFeed] };
+  expect(confirmsQueueRecipients(before, after, request)).toBe(true);
+  expect(confirmsQueueRecipients(before, { ...after, sourceGoalFeed: undefined }, request)).toBe(false);
+  expect(confirmsQueueRecipients(before, { ...after, sourceFeeds: [secondFeed] }, request)).toBe(false);
+  expect(confirmsQueueRecipients(before, { ...after, sourceFeeds: [{ ...goalFeed, mirror: true }] }, request)).toBe(false);
+  expect(teamRecipientRequest(withFeeds(), draft, review.evidence, [], [goalFeed.source])).toBeUndefined();
 });

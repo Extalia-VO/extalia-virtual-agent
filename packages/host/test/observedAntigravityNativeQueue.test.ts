@@ -153,6 +153,114 @@ it.each([true, false])('checks exact Antigravity Team handoff receipts after a l
 
 const queueRowId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
+describe('reviewed Team prompt synchronization with Antigravity', () => {
+  const secondOperationId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+  it.each(['same route', 'daemon', 'model revision', 'trajectory', 'workspace'] as const)(
+    'checks a fresh grant for each append after %s', async mode => {
+      const { owner, scope, state, operationId, text } = directFixture();
+      const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: scope.model.modelId };
+      const pending: SentInput[] = [];
+      state.onSend = message => {
+        pending.push(message);
+        state.after = { queuedMessages: pending.map(({ clientMessageId, items }) => ({ id: clientMessageId, clientMessageId, items })) };
+      };
+      const first = (await owner.status(scope)).antigravityEnqueue!;
+      const send = await owner.prepareTeamPromptSync(scope, target, first.revision, () => true);
+      expect(send).toBeTypeOf('function');
+      await expect(send!(text, first.revision, () => true, operationId)).resolves.toEqual({ outcome: 'confirmed', nativeItemId: operationId });
+      if (mode === 'daemon') {
+        const replacement = { lsAddress: 'localhost:4403', csrfToken: 'replacement-csrf' };
+        scope.daemons = [replacement];
+        scope.model.daemonKey = antigravityDaemonKey(replacement);
+      }
+      if (mode === 'model revision') scope.model.revision++;
+      if (mode === 'trajectory') state.trajectoryId = 'replacement';
+      if (mode === 'workspace') state.workspaceUri = scope.workspaceUri = 'file:///other-project';
+      const second = (await owner.status(scope)).antigravityEnqueue!;
+      expect(second.revision).not.toBe(first.revision);
+      await expect(send!('Next prompt', second.revision, () => true, secondOperationId)).resolves.toEqual(mode === 'same route'
+        ? { outcome: 'confirmed', nativeItemId: secondOperationId } : 'changed');
+      expect(pending.map(row => row.clientMessageId)).toEqual(mode === 'same route' ? [operationId, secondOperationId] : [operationId]);
+    });
+
+  it('requires the initial reviewed grant and keeps consumed delivery unconfirmed', async () => {
+    const { owner, scope, state, operationId, text } = directFixture(true);
+    const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: scope.model.modelId };
+    const grant = (await owner.status(scope)).antigravityEnqueue!;
+    await expect(owner.prepareTeamPromptSync(scope, target, '0'.repeat(64), () => true)).resolves.toBeUndefined();
+    const send = await owner.prepareTeamPromptSync(scope, target, grant.revision, () => true);
+    await expect(send!(text, grant.revision, () => true, operationId)).resolves.toBe('unknown');
+    await expect(send!('Next prompt', grant.revision, () => true, secondOperationId)).resolves.toBe('changed');
+    expect(state.sent).toBe(1);
+  });
+});
+
+it('recovers a late pending handoff using the retained operation ID after the owner restarts', async () => {
+  const { owner, scope, state, text, operationId } = directFixture();
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: scope.model.modelId };
+  const grant = (await owner.status(scope)).antigravityEnqueue!;
+  const current = () => true;
+  const pending = vi.fn();
+  let submission: SentInput | undefined;
+  state.onSend = message => { submission = message; };
+  expect(await owner.handoff(scope, target, text, grant.revision, current, pending, 'invalid')).toBe('changed');
+  expect(state.sent).toBe(0);
+  expect(await owner.handoff(scope, target, text, grant.revision, current, pending, operationId)).toBe('unknown');
+  expect(submission).toEqual(expect.objectContaining({ clientMessageId: operationId, items: [{ text }] }));
+  expect(pending).not.toHaveBeenCalled();
+
+  const restarted = new AntigravityNativeQueue();
+  scope.fetchFn.mockClear();
+  expect(await restarted.pendingTeamHandoff(scope, target, text, operationId, current)).toBeUndefined();
+  state.after = { queuedMessages: [{ id: queueRowId, clientMessageId: operationId, items: [{ text }] }] };
+  expect(await restarted.pendingTeamHandoff(scope, target, text, operationId, current)).toBe(operationId);
+  expect(state.sent).toBe(1);
+  expect(scope.fetchFn.mock.calls.map(([url]) => String(url).split('/').pop())).toEqual([
+    'GetCascadeTrajectory', 'StreamAgentStateUpdates', 'GetCascadeTrajectory', 'StreamAgentStateUpdates',
+  ]);
+});
+
+it.each([
+  'positional row', 'different text', 'duplicate tag', 'alias collision', 'mixed row', 'hidden row',
+  'past delivery', 'history conflict', 'historical envelope alias', 'no trajectory ID', 'different workspace', 'different owner', 'different model',
+  'no selected model', 'changed session', 'scope revoked',
+] as const)('keeps an unresolved handoff when the fresh Antigravity evidence reports %s', async kind => {
+  const { owner, scope, state, text, operationId } = directFixture();
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: scope.model.modelId };
+  const row = { id: queueRowId, clientMessageId: operationId, items: [{ text }] };
+  state.sent = 1;
+  state.after = { queuedMessages: [row] };
+  const checked: Parameters<typeof owner.pendingTeamHandoff>[0] = { ...scope };
+  if (kind === 'positional row') state.after.queuedMessages = [text];
+  if (kind === 'different text') state.after.queuedMessages = [{ ...row, items: [{ text: 'Other text' }] }];
+  if (kind === 'duplicate tag') state.after.queuedMessages = [row, { ...row, id: 'other-row' }];
+  if (kind === 'alias collision') state.after.queuedMessages = [row, { messageId: queueRowId, text: 'Another prompt' }];
+  if (kind === 'mixed row') state.after.queuedMessages = [{ ...row, items: [{ text, image: {} }] }];
+  if (kind === 'hidden row') state.after.queuedMessages = [{ ...row, hideFromUser: true }];
+  if (kind === 'past delivery') state.after = { queuedMessages: [], steps: [step('DONE', operationId, text)] };
+  if (kind === 'history conflict') state.after.steps = [step('WAITING', queueRowId, text)];
+  if (kind === 'historical envelope alias') state.after.steps = [{ ...step('DONE', 'past', text), metadata: { envelopeId: queueRowId } }];
+  if (kind === 'no trajectory ID') state.after.trajectoryId = undefined;
+  if (kind === 'different workspace') state.workspaceUri = 'file:///different';
+  if (kind === 'different owner') checked.model = { ...scope.model, daemonKey: 'other-daemon' };
+  if (kind === 'different model') target.model = 'other-model';
+  if (kind === 'no selected model') checked.model = undefined;
+  if (kind === 'changed session') target.threadId = 'other-session';
+  if (kind === 'scope revoked') {
+    const fetchFn = scope.fetchFn.getMockImplementation()!;
+    scope.fetchFn.mockImplementation(async (url, init) => {
+      const response = await fetchFn(url, init);
+      state.authorized = false;
+      return response;
+    });
+  }
+
+  expect(await owner.pendingTeamHandoff(checked, target, text, operationId, () => true)).toBeUndefined();
+  expect(scope.fetchFn.mock.calls.every(([url]) => /\/(GetCascadeTrajectory|StreamAgentStateUpdates)$/.test(String(url)))).toBe(true);
+  expect(state.sent).toBe(1);
+});
+
 it('reports the projected receipt item even when the native row carries a distinct UUID', async () => {
   const { owner, scope, state, text } = directFixture();
   state.onSend = ({ clientMessageId, items }) => {
@@ -276,6 +384,26 @@ function streamFixture() {
   });
   return { ...fixture, stream };
 }
+
+it.each(['complete', 'replay', 'partial tail', 'foreign trajectory', 'truncated', 'hidden', 'alias collision'] as const)(
+  'recovers a persisted pending Team handoff from a bound stream with %s evidence', async kind => {
+    const { owner, scope, stream, state, text, operationId } = streamFixture();
+    const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: scope.model.modelId };
+    stream.messages = [{ id: queueRowId, stepPayload: sentPrompt, recipient: nativeSessionId,
+      deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE' }];
+    if (kind === 'replay') stream.replay = true;
+    if (kind === 'partial tail') stream.partialTail = true;
+    if (kind === 'foreign trajectory') stream.trajectoryId = 'other';
+    if (kind === 'truncated') stream.messages[0]!.truncated = true;
+    if (kind === 'hidden') stream.messages[0]!.hideFromUser = true;
+    if (kind === 'alias collision') stream.messages.push({ id: queueRowId, content: 'Another envelope' });
+    expect(await owner.pendingTeamHandoff(scope, target, text, operationId, () => true))
+      .toBe(kind === 'complete' ? operationId : undefined);
+    expect(state.sent).toBe(0);
+    expect(scope.fetchFn.mock.calls.map(([url]) => String(url).split('/').pop()))
+      .toEqual(['GetCascadeTrajectory', 'StreamAgentStateUpdates']);
+  },
+);
 
 it.each(['complete', 'replay', 'partial tail', 'truncated', 'wrong recipient', 'missing delivery', 'alias collision'] as const)(
   'reports a streamed handoff ID only with an attested envelope (%s)', async kind => {
@@ -472,6 +600,42 @@ function removalFixture(initial: Record<string, unknown>[] = [pendingEnvelope()]
   const submit = (revision: string, itemId = 'q1', id = operationId) => owner.remove(scope, { operationId: id, revision, itemId });
   return { owner, scope, state, operationId, getRevision, submit, model: fixture.scope.model, text: fixture.text };
 }
+
+it('requires explicit and streamed receipts to agree when both describe the destination queue', async () => {
+  const { owner, scope, state, operationId, model, text } = removalFixture([
+    pendingEnvelope(queueRowId, { stepPayload: sentPrompt }),
+  ]);
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: model.modelId };
+  const row = { id: queueRowId, clientMessageId: operationId, items: [{ text }] };
+  state.trajectory.queuedMessages = [row];
+  expect(await owner.pendingTeamHandoff({ ...scope, model }, target, text, operationId, () => true)).toBe(operationId);
+  state.trajectory.queuedMessages = [{ ...row, id: 'other-envelope' }];
+  expect(await owner.pendingTeamHandoff({ ...scope, model }, target, text, operationId, () => true)).toBeUndefined();
+  state.trajectory.queuedMessages = [row, { id: 'direct-only', text: 'Contradictory queue' }];
+  expect(await owner.pendingTeamHandoff({ ...scope, model }, target, text, operationId, () => true)).toBeUndefined();
+  expect(state.deleted).toEqual([]);
+});
+
+it('follows a verified stream by client ID without exposing or confusing its delivery envelope', async () => {
+  const { owner, scope, state } = removalFixture();
+  const status = await owner.status(scope);
+  expect(status.antigravityQueueComplete).toBe(true);
+  expect(status.items.map(item => item.id)).toEqual(['q1']);
+  expect(JSON.stringify(status)).not.toContain('native-envelope');
+  state.trajectory = { steps: [step('DONE', 'native-envelope', 'Old input')] };
+  expect((await owner.status(scope)).antigravityQueueComplete).toBeUndefined();
+  state.trajectory = { queuedMessages: [{ clientMessageId: 'q1', envelopeId: 'native-envelope', text: 'Check the release' }] };
+  expect((await owner.status(scope)).antigravityQueueComplete).toBeUndefined();
+});
+
+it.each([
+  ['mixed input', pendingEnvelope('second', { stepPayload: withImage })],
+  ['an alias collision', pendingEnvelope('q1', { stepPayload: sentPrompt })],
+  ['an unclassified event', pendingEnvelope('event', { stepPayload: undefined, content: 'Event' })],
+])('does not follow a stream containing %s', async (_label, other) => {
+  const { owner, scope } = removalFixture([pendingEnvelope(), other]);
+  expect((await owner.status(scope)).antigravityQueueComplete).toBeUndefined();
+});
 
 it('withdraws the reviewed envelope once with no model and preserves its remaining neighbors in order', async () => {
   const hidden = pendingEnvelope('unseen', { hideFromUser: true, stepPayload: sentPrompt });

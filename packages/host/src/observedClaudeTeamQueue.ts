@@ -25,8 +25,10 @@ export class ObservedClaudeTeamQueue {
     private scope: (id: string, threadId: string) => string | undefined,
   ) {}
 
-  private snapshot(sessionId: string, threadId: string, fresh: boolean): Status {
-    const queue = this.observations.claudeQueueSnapshot(sessionId, { fresh });
+  private snapshot(sessionId: string, threadId: string): Status {
+    // The active Observe queue can be newer than the transcript scan even
+    // without a paired CLI. Only reread the journal when its revision changed.
+    const queue = this.observations.claudeQueueSnapshot(sessionId, { fresh: true });
     return queue ? { sessionId, threadId, state: 'ready', ...queue } : { sessionId, state: 'unavailable', items: [] };
   }
 
@@ -41,7 +43,7 @@ export class ObservedClaudeTeamQueue {
       && row.limit === 'reviewed-cli-owner' && row.evidence === 'official-cli');
     const capabilityId = route?.capabilities.find(row => row.action === 'queue' && row.available)?.capabilityId;
     if (!capabilityId) return;
-    const snapshot = this.snapshot(id, threadId, true);
+    const snapshot = this.snapshot(id, threadId);
     if (snapshot.state !== 'ready' || snapshot.queueUnavailable || snapshot.truncated) return;
     const revision = revisionOf(snapshot, scope, capabilityId);
     return { scope, capabilityId, snapshot: { ...snapshot, claudeHandoff: { revision } } };
@@ -49,13 +51,13 @@ export class ObservedClaudeTeamQueue {
 
   async status(id: string, threadId: string): Promise<Status> {
     const review = await this.review(id, threadId).catch(() => undefined);
-    return review?.snapshot ?? this.snapshot(id, threadId, false);
+    return review?.snapshot ?? this.snapshot(id, threadId);
   }
 
   // Queue-operation rows lack message IDs. Never attribute a pending lookalike
   // to the receipt or release its hold until the fresh journal rules it out.
   canSettle(id: string, threadId: string, goal: string): boolean {
-    const fresh = this.snapshot(id, threadId, true);
+    const fresh = this.snapshot(id, threadId);
     return fresh.state === 'ready' && !fresh.queueUnavailable && !fresh.truncated
       && fresh.items.every(item => !item.truncated && item.text.trim() !== goal);
   }
@@ -68,7 +70,7 @@ export class ObservedClaudeTeamQueue {
     const { scope, capabilityId } = review;
     const beforeWrite = () => {
       if (!current() || this.scope(id, threadId) !== scope) return false;
-      const fresh = this.snapshot(id, threadId, true);
+      const fresh = this.snapshot(id, threadId);
       return fresh.state === 'ready' && revisionOf(fresh, scope, capabilityId) === revision;
     };
     if (!claudeMessageId(operationId)) return 'changed';

@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { editableTeamCodexSource, linkedCodexGoalState, validTeamSourceLink, validTeamHandoffTarget, type TeamHandoffTarget, teamHandoffGrant, withdrawableTeamSource, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
-import { CodexNativeQueueError, readCodexNativeQueue, type CodexNativeQueueResult } from './codexNativeQueue.js';
-import { canReorderNativeQueue, checkedNativeMutation, CodexNativeMutationError, mutateCodexNativeQueue, readCodexNativeQueueOwner } from './codexNativeQueueOwner.js';
+import { editableTeamCodexSource, linkedCodexGoalState, teamQueueGoalLink, validTeamFeedSource, validTeamSourceLink, validTeamHandoffTarget, type TeamFeedSource, type TeamHandoffTarget, teamHandoffGrant, validTeamHandoffText, withdrawableTeamSource, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
+import { CODEX_NATIVE_GOAL_LIMIT, CodexNativeQueueError, readCodexNativeQueue, type CodexNativeQueueResult } from './codexNativeQueue.js';
+import { canReorderNativeQueue, checkedNativeMutation, codexOwnerContinuity, CodexNativeMutationError, mutateCodexNativeQueue, readCodexNativeQueueOwner,
+  readCodexPendingHandoff, validCodexHandoffOperationId, type CodexNativeOwnerResult } from './codexNativeQueueOwner.js';
 import { environmentValue, findExecutable } from './executableDiscovery.js';
 import type { ObservedCodexQueueTarget } from './observedCodexQueueService.js';
 
@@ -15,16 +16,17 @@ interface Options {
   canWrite?(id: string): boolean | Promise<boolean>;
   read?: typeof readCodexNativeQueue;
   readOwner?: typeof readCodexNativeQueueOwner;
+  readPendingHandoff?: typeof readCodexPendingHandoff;
   mutate?: typeof mutateCodexNativeQueue;
   now?: () => number;
 }
-interface Reading {
+interface Reading<T = CodexNativeQueueResult> {
   abort: AbortController;
   ids: Set<string>;
-  done: Promise<CodexNativeQueueResult>;
+  done: Promise<T>;
   checkedOwner?: boolean;
 }
-interface Cached { expires: number; observedAt: string; nonce: string; checkedOwner: boolean; result?: CodexNativeQueueResult; failure?: 'unavailable' | 'unsupported' }
+interface Cached { expires: number; observedAt: string; nonce: string; checkedOwner: boolean; result?: CodexNativeOwnerResult; failure?: 'unavailable' | 'unsupported' }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0');
 function identity(source: Target | undefined): string | undefined {
@@ -42,6 +44,7 @@ function transcript(source: Target): string | undefined {
 /** Memory-only inspection and explicit owner-bound edits shared by all views. */
 export class ObservedCodexNativeQueueService {
   private readonly reads = new Map<string, Reading>();
+  private readonly handoffReads = new Map<string, Reading<string | undefined>>();
   private readonly writes = new Map<string, Reading>();
   private readonly cache = new Map<string, Cached>();
   private readonly uncertain = new Set<string>();
@@ -60,6 +63,8 @@ export class ObservedCodexNativeQueueService {
   private async authorized(id: string) { try { return await this.options.canWrite?.(id) === true; } catch { return false; } }
   private binary() { return findExecutable('codex', { env: this.options.env, platform: process.platform, homeDirectory: this.options.homeDirectory,
     override: environmentValue(this.options.env, 'EXTALIA_CODEX_BIN', process.platform) }); }
+  private operations() { return [...this.reads.values(), ...this.handoffReads.values(), ...this.writes.values()]; }
+  private atCapacity() { return this.reads.size + this.handoffReads.size + this.writes.size >= 2; }
   private trackFailure(error: unknown) { if (error instanceof CodexNativeQueueError && error.cleanupUnconfirmed) this.cleanupFailed = true; }
   private unavailable(id: string, state: 'unavailable' | 'unsupported' | 'private' = 'unavailable'): ObservedCodexNativeQueueStatus {
     return { sessionId: id, state, items: [] };
@@ -109,7 +114,7 @@ export class ObservedCodexNativeQueueService {
     let reading = this.reads.get(key);
     if (!reading) {
       // A stale operation retains its slot until actual process cleanup settles.
-      if (this.reads.size + this.writes.size >= 2) return this.unavailable(id);
+      if (this.handoffReads.has(key) || this.atCapacity()) return this.unavailable(id);
       const abort = new AbortController();
       reading = { abort, ids: new Set([id]), checkedOwner: authorized, done: Promise.resolve().then(async () => {
         const bin = await this.binary();
@@ -159,14 +164,16 @@ export class ObservedCodexNativeQueueService {
   }
 
   async handoff(target: TeamHandoffTarget, goal: string, revision: string,
-    current: () => boolean, onPending?: (itemId: string) => void): Promise<'confirmed' | 'changed' | 'unknown'> {
-    if (!validTeamHandoffTarget(target) || target.sourceId !== 'codex' || !current()) return 'changed';
+    current: () => boolean, onPending?: (itemId: string) => void, operationId?: string,
+    expectedContinuity?: string): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamHandoffTarget(target) || target.sourceId !== 'codex' || !current()
+      || operationId !== undefined && !validCodexHandoffOperationId(operationId)) return 'changed';
     const { sessionId, threadId } = target;
     const before = await this.status(sessionId, { fresh: true });
     const grant = teamHandoffGrant(goal, 'codex', before);
     if (!current() || !grant || revision !== grant.revision || threadId !== before.threadId || sessionId !== before.sessionId) return 'changed';
     try {
-      const after = await this.mutate(sessionId, { action: 'add', text: goal, revision }, current);
+      const after = await this.mutateOwner(sessionId, { action: 'add', text: goal, revision }, current, { handoffOperationId: operationId, expectedContinuity });
       const added = after.items.at(-1);
       // A consumed or concurrently edited queue cannot prove an exact append.
       const confirmed = current() && after.state === 'ready' && after.sessionId === sessionId && after.threadId === threadId
@@ -181,6 +188,77 @@ export class ObservedCodexNativeQueueService {
     } catch (error) {
       return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
     }
+  }
+
+  /** Retain one verified owner and configured route throughout the reviewed append request. */
+  async prepareTeamPromptSync(target: TeamHandoffTarget, revision: string, requestCurrent: () => boolean) {
+    if (!validTeamHandoffTarget(target) || target.sourceId !== 'codex' || !requestCurrent()) return;
+    const { sessionId: id, threadId } = target;
+    const source = this.target(id), key = identity(source);
+    if (!key || source?.threadId !== threadId) return;
+    const generation = this.generation(id), privacy = this.privacyGeneration;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !requestCurrent() || !this.current(id, key, generation, privacy);
+      return !revoked;
+    };
+    if (!current()) return;
+    const reviewed = await this.status(id, { fresh: true });
+    const cached = this.cache.get(key), continuity = cached?.result?.[codexOwnerContinuity];
+    if (!current() || !cached || !continuity || reviewed.state !== 'ready' || reviewed.sessionId !== id || reviewed.threadId !== threadId
+      || this.revision(id, key, cached) !== revision || reviewed.revision !== revision || !reviewed.writeEnabled || !reviewed.addEnabled
+      || reviewed.truncated || reviewed.queueUnavailable) return;
+    const destination = { ...target };
+    let first = true, sending = false;
+    const used = new Set<string>();
+    return async (goal: string, nextRevision: string, rowCurrent: () => boolean, operationId: string) => {
+      if (!current() || !rowCurrent() || sending || used.has(operationId) || !validCodexHandoffOperationId(operationId)
+        || first && nextRevision !== revision) return 'changed' as const;
+      first = false;
+      sending = true;
+      used.add(operationId);
+      let nativeItemId: string | undefined;
+      const active = () => {
+        revoked ||= !rowCurrent();
+        return current();
+      };
+      try {
+        const result = await this.handoff(destination, goal, nextRevision, active, id => { nativeItemId = id; }, operationId, continuity);
+        if (result === 'confirmed' && nativeItemId && active()) return { outcome: 'confirmed', nativeItemId } as const;
+        revoked = true;
+        return result === 'changed' ? result : 'unknown' as const;
+      } catch {
+        revoked = true;
+        return 'unknown' as const;
+      } finally { sending = false; }
+    };
+  }
+
+  /** Read a Team handoff by its host-issued ID. No mutation or fallback is permitted. */
+  async pendingTeamHandoff(target: TeamHandoffTarget, goal: string, operationId: string, stillLinked: () => boolean): Promise<string | undefined> {
+    if (!validTeamHandoffTarget(target) || target.sourceId !== 'codex' || !validCodexHandoffOperationId(operationId)
+      || !validTeamHandoffText(goal) || !stillLinked()) return;
+    const { sessionId: id, threadId } = target;
+    const source = this.target(id), key = identity(source), sourceFile = source && transcript(source);
+    if (!source || !key || !sourceFile || source.threadId !== threadId
+      || this.reads.has(key) || this.writes.has(key) || this.handoffReads.has(key) || this.atCapacity()) return;
+    const generation = this.generation(id), privacy = this.privacyGeneration;
+    const abort = new AbortController();
+    const current = () => !abort.signal.aborted && this.current(id, key, generation, privacy) && stillLinked();
+    const authorize = async () => current() && await this.authorized(id) && current();
+    const operation = { abort, ids: new Set([id]), done: Promise.resolve().then(async () => {
+      if (!await authorize()) return;
+      const bin = await this.binary();
+      if (!bin || !current()) return;
+      const read = this.options.readPendingHandoff ?? readCodexPendingHandoff;
+      const itemId = await read({ bin, codexHome: source.codexHome, env: this.options.env,
+        ...(source.cwd ? { cwd: source.cwd } : {}), transcriptPath: sourceFile, threadId, signal: abort.signal }, operationId, goal);
+      return itemId && await authorize() ? itemId : undefined;
+    }) };
+    this.handoffReads.set(key, operation);
+    try { return await operation.done; }
+    catch (error) { this.trackFailure(error); return undefined; }
+    finally { if (this.handoffReads.get(key) === operation) this.handoffReads.delete(key); }
   }
 
   async reorderLinked(source: TeamSourceLink, itemIds: string[], revision: string,
@@ -246,15 +324,42 @@ export class ObservedCodexNativeQueueService {
     }
   }
 
+  /** Creates a paused goal only for the reviewed, still empty slot on the owning server. */
+  async createTeamGoal(source: TeamFeedSource, goal: string, revision: string,
+    current: () => boolean): Promise<ObservedCodexNativeQueueStatus | undefined> {
+    if (!validTeamFeedSource(source) || source.sourceId !== 'codex' || !validTeamHandoffText(goal)
+      || goal.length > CODEX_NATIVE_GOAL_LIMIT || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || !current()) return;
+    const { sessionId, threadId } = source;
+    if (this.target(sessionId)?.threadId !== threadId) return;
+    const before = await this.status(sessionId, { fresh: true });
+    const grant = teamQueueGoalLink({ goal }, 'codex', before);
+    if (!current() || grant?.kind !== 'create' || grant.source.sessionId !== sessionId || grant.source.threadId !== threadId
+      || grant.sourceRevision !== revision) return;
+    const after = await this.mutateOwner(sessionId, { action: 'saveGoal', objective: goal, revision }, current, { requireEmptyGoal: true });
+    const stamp = after.goal?.codexCreatedAt;
+    if (current() && after.state === 'ready' && after.sessionId === sessionId && after.threadId === threadId
+      && after.writeEnabled === true && after.revision && after.revision !== revision && !after.truncated && !after.queueUnavailable
+      && after.goal?.status === 'paused' && after.goal.objective === goal && !after.goal.truncated
+      && typeof stamp === 'number' && Number.isSafeInteger(stamp) && stamp > 0
+      && JSON.stringify(after.items) === JSON.stringify(before.items)) return after;
+  }
+
   async mutate(id: string, value: ObservedCodexNativeQueueMutation, stillLinked?: () => boolean): Promise<ObservedCodexNativeQueueStatus> {
+    return this.mutateOwner(id, value, stillLinked);
+  }
+
+  private async mutateOwner(id: string, value: ObservedCodexNativeQueueMutation, stillLinked?: () => boolean,
+    { handoffOperationId, requireEmptyGoal, expectedContinuity }: { handoffOperationId?: string; requireEmptyGoal?: true;
+      expectedContinuity?: string } = {}): Promise<ObservedCodexNativeQueueStatus> {
     if (!text(id, 200)) throw new CodexNativeMutationError('input');
     const input = checkedNativeMutation(value), source = this.target(id), key = identity(source);
     const generation = this.generation(id), privacy = this.privacyGeneration;
     const sourceFile = source && transcript(source);
     if (!source || !key || !sourceFile || !this.current(id, key, generation, privacy) || this.uncertain.has(key)) throw new CodexNativeMutationError('unavailable');
     const cached = this.cache.get(key), ownerRevision = cached?.result?.ownerRevision;
-    if (!cached || !ownerRevision || input.revision !== this.revision(id, key, cached)) throw new CodexNativeMutationError('stale');
-    if (this.writes.has(key) || this.reads.has(key) || this.reads.size + this.writes.size >= 2) throw new CodexNativeMutationError('unavailable');
+    if (!cached || !ownerRevision || input.revision !== this.revision(id, key, cached)
+      || expectedContinuity !== undefined && cached.result?.[codexOwnerContinuity] !== expectedContinuity) throw new CodexNativeMutationError('stale');
+    if (this.writes.has(key) || this.reads.has(key) || this.handoffReads.has(key) || this.atCapacity()) throw new CodexNativeMutationError('unavailable');
     const abort = new AbortController();
     const current = () => !abort.signal.aborted && this.current(id, key, generation, privacy) && (!stillLinked || stillLinked());
     const authorize = async () => current() && await this.authorized(id) && current();
@@ -266,13 +371,17 @@ export class ObservedCodexNativeQueueService {
       if (!bin || !current()) throw new CodexNativeMutationError('unavailable');
       return (this.options.mutate ?? mutateCodexNativeQueue)({ bin, codexHome: source.codexHome, env: this.options.env,
         ...(stillLinked && input.action === 'add' ? { requirePendingAppend: true } : {}),
+        ...(handoffOperationId ? { handoffOperationId } : {}),
+        ...(expectedContinuity !== undefined ? { expectedContinuity } : {}),
+        ...(requireEmptyGoal ? { requireEmptyGoal } : {}),
         ...(source.cwd ? { cwd: source.cwd } : {}), transcriptPath: sourceFile, threadId: source.threadId, signal: abort.signal }, input, ownerRevision, authorize);
     }) };
     this.writes.set(key, operation);
-    let result: CodexNativeQueueResult, stillAuthorized: boolean;
+    let result: CodexNativeOwnerResult, stillAuthorized: boolean;
     try {
       result = await operation.done;
       if (stillLinked && (!result.ownerRevision || result.ownerRevision === ownerRevision)) throw new CodexNativeMutationError('unknown');
+      if (expectedContinuity !== undefined && result[codexOwnerContinuity] !== expectedContinuity) throw new CodexNativeMutationError('unknown');
       stillAuthorized = await authorize();
     }
     catch (error) {
@@ -291,8 +400,9 @@ export class ObservedCodexNativeQueueService {
     if (!key) return;
     this.cache.delete(key);
     this.uncertain.delete(key);
-    const operation = this.writes.get(key);
-    if (operation?.ids.has(id)) operation.abort.abort();
+    for (const operation of [this.writes.get(key), this.handoffReads.get(key)]) {
+      if (operation?.ids.has(id)) operation.abort.abort();
+    }
   }
 
   /** Synchronously revoke replies, discard content, then drain exact admitted readers. */
@@ -300,7 +410,7 @@ export class ObservedCodexNativeQueueService {
     this.blocked.add(id); this.generations.set(id, this.generation(id) + 1);
     // Cache entries have no public identity; clear the bounded cache rather than retaining a reverse index.
     this.cache.clear();
-    const reads = [...this.reads.values(), ...this.writes.values()].filter(value => value.ids.has(id));
+    const reads = this.operations().filter(value => value.ids.has(id));
     for (const reading of reads) reading.abort.abort();
     await Promise.allSettled(reads.map(reading => reading.done));
     if (this.cleanupFailed) throw new CodexNativeQueueError('unavailable', true);
@@ -309,11 +419,11 @@ export class ObservedCodexNativeQueueService {
   /** Call synchronously before committing any privacy preference change. */
   invalidatePrivacy(): void {
     ++this.privacyGeneration; this.cache.clear();
-    for (const reading of [...this.reads.values(), ...this.writes.values()]) reading.abort.abort();
+    for (const reading of this.operations()) reading.abort.abort();
   }
   async close(): Promise<void> {
     this.closed = true; this.invalidatePrivacy();
-    await Promise.allSettled([...this.reads.values(), ...this.writes.values()].map(reading => reading.done));
+    await Promise.allSettled(this.operations().map(reading => reading.done));
     if (this.cleanupFailed) throw new CodexNativeQueueError('unavailable', true);
   }
 }

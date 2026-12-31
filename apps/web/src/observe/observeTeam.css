@@ -507,6 +507,19 @@
 .observe-team-queue h4 { margin-inline-end: auto; }
 .observe-team-queue-control { flex: none; }
 
+.observe-team-queue-review-status {
+  margin: 0;
+  padding: 6px 8px;
+  border-inline-start: 2px solid var(--warn);
+  border-radius: 5px;
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: .7rem;
+  line-height: 1.35;
+}
+
+.observe-team-status.review { background: var(--warn-soft); color: var(--warn); }
+
 .observe-team-follow {
   display: grid;
   gap: 3px;
@@ -561,12 +574,29 @@
 .observe-team-queue-grip:not(:disabled):active { cursor: grabbing; }
 .observe-team-queued-goal { min-width: 0; }
 .observe-team-queued-goal summary {
+  display: flex;
+  align-items: center;
   min-height: 26px;
   padding: 4px 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
+}
+
+.observe-team-queue-summary-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.observe-team-review-marker {
+  flex: none;
+  display: inline-block;
+  margin-inline-start: 5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: .61rem;
+  font-weight: 650;
+  line-height: 1.4;
+  vertical-align: 1px;
+  white-space: nowrap;
 }
 
 .observe-team-queued-goal small {
@@ -1006,3 +1036,67 @@
 .observe-team-recipient-review .observe-team-toggle input { margin-block-start: 2px; }
 .observe-team-recipient-review .observe-team-queue-list small { color: var(--muted); }
 .observe-team-recipient-review .observe-team-queue-list > li:has(input:checked) { border-color: var(--accent); }
+
+.team-prompt-sync summary {
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.team-prompt-sync[open] > summary { margin-block-end: 4px; }
+
+.team-prompt-sync-choices {
+  display: grid;
+  gap: 5px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.team-prompt-sync-choices legend { margin-block-end: 5px; }
+
+.team-prompt-sync-choices label {
+  display: flex;
+  align-items: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.team-prompt-sync-choices input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.team-prompt-sync-choices label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.team-prompt-sync-choices label > span > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.team-prompt-sync-choices small,
+.team-prompt-sync-order small {
+  display: block;
+  color: var(--muted);
+}
+
+.team-prompt-sync-preview { display: grid; gap: 5px; min-width: 0; }
+
+.team-prompt-sync-order {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-inline-start: 1.4em;
+}

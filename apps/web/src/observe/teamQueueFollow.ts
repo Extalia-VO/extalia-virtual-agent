@@ -1,7 +1,23 @@
 import {
   projectLinkedTeamQueueOrder, teamPolicyRetainsGoal,
-  type ObservedCodexNativeQueueStatus, type TeamPolicy, type TeamQueuedGoal, type TeamSourceLink,
+  type ObservedCodexNativeQueueStatus, type TeamPolicy, type TeamQueuedGoal, type TeamSourceFeed, type TeamSourceLink,
 } from '@extalia/platform';
+import { sameFeed } from './teamFeedSync';
+
+/** Keep native prompt order within each mirrored conversation. Local goals
+ * and unrelated links can still move across the mirrored slots. */
+export function mirroredQueueLinks(items: readonly TeamQueuedGoal[], feeds: readonly TeamSourceFeed[] = []) {
+  const groups = feeds.filter(feed => feed.mirror).map(({ source }) => ({
+    source, rows: items.filter(item => item.source && sameFeed(source, item.source)),
+  })).filter(group => group.rows.length);
+  const slots = groups.map(group => group.rows.filter(row => row.source?.itemId !== undefined).map(row => row.id));
+  return {
+    active: groups.length > 0,
+    has: (link: TeamSourceLink) => groups.some(group => sameFeed(group.source, link)),
+    permits: (order: string[]) => slots.every(ids => ids.every((id, index) =>
+      order.indexOf(id) > (index ? order.indexOf(ids[index - 1]!) : -1))),
+  };
+}
 
 /** Bind the opt-in to a set of reviewed prompts and their slots, independent of the
  * order inside those slots. A new source message never joins the set by itself. */

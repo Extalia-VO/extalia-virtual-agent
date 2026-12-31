@@ -5,13 +5,15 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ObservedCodexNativeQueueMutation } from '@extalia/platform';
 import { createCodexObservedRpc } from '../src/codexObservedControl.js';
-import { mutateCodexNativeQueue, readCodexNativeQueueOwner } from '../src/codexNativeQueueOwner.js';
+import { codexOwnerContinuity, mutateCodexNativeQueue, readCodexNativeQueueOwner, readCodexPendingHandoff } from '../src/codexNativeQueueOwner.js';
 
 vi.mock('../src/codexObservedControl.js', () => ({ createCodexObservedRpc: vi.fn() }));
 const roots: string[] = [], servers: Server[] = [];
 const threadId = '11111111-1111-4111-8111-111111111111';
 const revision = '1'.repeat(64);
 const completion = { action: 'completeGoal', revision, objective: '  Finish reviewed work  ', codexCreatedAt: 1_700_000_120 } as const;
+const creation = { action: 'saveGoal', revision, objective: 'Review pending work' } as const;
+const creationStamp = 1_700_000_122;
 const row = (id: string, text: string) => ({ id, clientUserMessageId: `message-${id}`, input: [{ type: 'text', text }] });
 const unixTest = it.skipIf(process.platform === 'win32');
 
@@ -31,7 +33,8 @@ async function fixture() {
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
   await chmod(socket, 0o600);
   const options = { bin: process.execPath, env: { HOME: home }, codexHome: home, transcriptPath, threadId, cwd: home };
-  const state = { loaded: true, active: true, source: transcriptPath, queue: [row('a', 'Alpha'), row('b', 'Beta')], goal: null as ({
+  const state = { loaded: true, active: true, source: transcriptPath, model: 'test-model', provider: 'test-provider',
+    queue: [row('a', 'Alpha'), row('b', 'Beta')], goal: null as ({
     threadId: string; objective: string; status: string; createdAt?: number; updatedAt?: number;
     tokenBudget?: number | null; tokensUsed?: number; timeUsedSeconds?: number;
   }) | null,
@@ -39,7 +42,8 @@ async function fixture() {
   const request = vi.fn(async (method: string, params: Record<string, unknown>): Promise<unknown> => {
     if (method === 'initialize') return {};
     if (method === 'thread/loaded/list') return { data: state.loaded ? [threadId] : [] };
-    if (method === 'thread/read') return { thread: { id: threadId, path: state.source, cwd: home, status: { type: state.active ? 'active' : 'idle' } } };
+    if (method === 'thread/read') return { thread: { id: threadId, path: state.source, cwd: home, model: state.model,
+      modelProvider: state.provider, status: { type: state.active ? 'active' : 'idle' } } };
     if (method === 'thread/queue/list') return { data: structuredClone(state.queue), nextCursor: state.nextCursor };
     if (method === 'thread/goal/get') return { goal: structuredClone(state.goal) };
     if (method === 'thread/queue/add') {
@@ -62,7 +66,8 @@ async function fixture() {
       return {};
     }
     if (method === 'thread/goal/set') {
-      state.goal = { ...state.goal, threadId, objective: (params.objective as string | undefined) ?? state.goal!.objective, status: params.status as string };
+      state.goal = { ...state.goal, threadId, objective: (params.objective as string | undefined) ?? state.goal!.objective, status: params.status as string,
+        createdAt: state.goal?.createdAt ?? creationStamp };
       return { goal: structuredClone(state.goal) };
     }
     if (method === 'thread/goal/clear') {
@@ -94,14 +99,69 @@ unixTest('reads and edits the existing owner queue through supported methods and
 unixTest('saves a paused goal and only activates it on explicit resume', async () => {
   const f = await fixture();
   expect(await f.mutate({ revision, action: 'saveGoal', objective: 'Deliver the task' })).toMatchObject({ goal: { objective: 'Deliver the task', status: 'paused' } });
-  expect(await f.mutate({ revision, action: 'resumeGoal' })).toMatchObject({ goal: { objective: 'Deliver the task', status: 'active' } });
+  expect(await f.mutate({ revision, action: 'saveGoal', objective: 'Edit the paused objective' })).toMatchObject({ goal: { objective: 'Edit the paused objective', status: 'paused' } });
+  expect(await f.mutate({ revision, action: 'resumeGoal' })).toMatchObject({ goal: { objective: 'Edit the paused objective', status: 'active' } });
   await expect(f.mutate({ revision, action: 'saveGoal', objective: 'Replace while active' })).rejects.toMatchObject({ reason: 'input' });
-  expect(await f.mutate({ revision, action: 'pauseGoal' })).toMatchObject({ goal: { objective: 'Deliver the task', status: 'paused' } });
+  expect(await f.mutate({ revision, action: 'pauseGoal' })).toMatchObject({ goal: { objective: 'Edit the paused objective', status: 'paused' } });
   expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/set').map(([, params]) => params)).toEqual([
     { threadId, origin: 'user', status: 'paused', objective: 'Deliver the task' },
+    { threadId, origin: 'user', status: 'paused', objective: 'Edit the paused objective' },
     { threadId, origin: 'user', status: 'active' }, { threadId, origin: 'user', status: 'paused' },
   ]);
 });
+
+unixTest('creates a paused goal through the existing owner mutation with an exact receipt', async () => {
+  const f = await fixture();
+  f.state.active = false;
+  const before = await f.read();
+  const after = await mutateCodexNativeQueue({ ...f.options, requireEmptyGoal: true }, creation, before.ownerRevision!, async () => true);
+  expect(after.goal).toEqual({ objective: creation.objective, status: 'paused', codexCreatedAt: creationStamp });
+  expect(after.items).toEqual(before.items);
+  expect(after.ownerRevision).not.toBe(before.ownerRevision);
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/set')).toEqual([
+    ['thread/goal/set', { threadId, origin: 'user', status: 'paused', objective: creation.objective }],
+  ]);
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'turn/start' || method === 'thread/resume')).toEqual([]);
+});
+
+unixTest.each(['existing', 'unavailable', 'truncated queue'] as const)('rejects create-only dispatch with %s state', async problem => {
+  const f = await fixture();
+  if (problem === 'existing') f.state.goal = { threadId, objective: creation.objective, status: 'paused', createdAt: creationStamp };
+  if (problem === 'truncated queue') f.state.nextCursor = 'more-items';
+  if (problem === 'unavailable') {
+    const handler = f.rpc.request.getMockImplementation()!;
+    f.rpc.request.mockImplementation((method, params) => method === 'thread/goal/get' ? Promise.resolve({}) : handler(method, params));
+  }
+  const before = await f.read();
+  await expect(mutateCodexNativeQueue({ ...f.options, requireEmptyGoal: true }, creation, before.ownerRevision!, async () => true))
+    .rejects.toMatchObject({ reason: 'stale' });
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/goal/set', expect.anything());
+});
+
+unixTest.each(['missing stamp', 'changed stamp', 'raw reply objective', 'raw readback objective', 'changed queue metadata', 'truncated queue', 'lost reply'] as const)(
+  'rejects uncertainty without repeating create after %s', async problem => {
+    const f = await fixture();
+    const before = await f.read();
+    const handler = f.rpc.request.getMockImplementation()!;
+    f.rpc.request.mockImplementation(async (method, params) => {
+      const reply = await handler(method, params);
+      if (method !== 'thread/goal/set') return reply;
+      const goal = f.state.goal!;
+      switch (problem) {
+        case 'missing stamp': return { goal: { ...goal, createdAt: undefined } };
+        case 'changed stamp': goal.createdAt = creationStamp + 1; break;
+        case 'raw reply objective': return { goal: { ...goal, objective: goal.objective + '\uD800' } };
+        case 'raw readback objective': goal.objective += '\uD800'; break;
+        case 'changed queue metadata': f.state.queue[0]!.clientUserMessageId = 'different-message'; break;
+        case 'truncated queue': f.state.nextCursor = 'more-items'; break;
+        case 'lost reply': throw new Error('Owner connection closed');
+      }
+      return reply;
+    });
+    await expect(mutateCodexNativeQueue({ ...f.options, requireEmptyGoal: true }, creation, before.ownerRevision!, async () => true))
+      .rejects.toMatchObject({ reason: 'unknown' });
+    expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/set')).toHaveLength(1);
+  });
 
 unixTest('clears a reviewed non-active goal on the owning server and verifies it without changing the queue', async () => {
   const f = await fixture();
@@ -321,6 +381,111 @@ unixTest('rejects a mismatched goal mutation reply or fresh goal objective', asy
     return reply;
   });
   await expect(f.mutate({ revision, action: 'saveGoal', objective: 'Expected objective' })).rejects.toMatchObject({ reason: 'unknown' });
+});
+
+const handoffOperationId = '22222222-2222-4222-8222-222222222222';
+const handoffText = 'Review the handoff';
+
+unixTest.each(['model', 'provider'] as const)('binds the owner revision to the configured Codex %s', async field => {
+  const f = await fixture();
+  const before = await f.read();
+  expect(before[codexOwnerContinuity]).toMatch(/^[a-f0-9]{64}$/);
+  f.state[field] = 'replaced';
+  const after = await f.read();
+  expect(after.items).toEqual(before.items);
+  expect(after.ownerRevision).not.toBe(before.ownerRevision);
+  expect(after[codexOwnerContinuity]).not.toBe(before[codexOwnerContinuity]);
+});
+
+unixTest.each(['before', 'after'] as const)('halts a pinned Codex append when the configured model changes %s dispatch', async timing => {
+  const f = await fixture();
+  const before = await f.read();
+  const handler = f.rpc.request.getMockImplementation()!;
+  let threadReads = 0;
+  f.rpc.request.mockImplementation(async (method, params) => {
+    if (timing === 'before' && method === 'thread/read' && ++threadReads === 2) f.state.model = 'different';
+    const reply = await handler(method, params);
+    if (timing === 'after' && method === 'thread/queue/add') f.state.model = 'different';
+    return reply;
+  });
+  await expect(mutateCodexNativeQueue({ ...f.options, requirePendingAppend: true, handoffOperationId,
+    expectedContinuity: before[codexOwnerContinuity] }, { revision, action: 'add', text: handoffText }, before.ownerRevision!, async () => true))
+    .rejects.toMatchObject({ reason: timing === 'before' ? 'stale' : 'unknown' });
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/queue/add')).toHaveLength(timing === 'before' ? 0 : 1);
+});
+
+unixTest('recovers an owner-verified pending Team append after losing its reply', async () => {
+  const f = await fixture();
+  const before = await f.read();
+  f.state.unknownAdd = true;
+  await expect(mutateCodexNativeQueue({ ...f.options, requirePendingAppend: true, handoffOperationId },
+    { revision, action: 'add', text: handoffText }, before.ownerRevision!, async () => true)).rejects.toMatchObject({ reason: 'unknown' });
+  expect(f.rpc.request).toHaveBeenCalledWith('thread/queue/add', { threadId, clientUserMessageId: handoffOperationId,
+    input: [{ type: 'text', text: handoffText, text_elements: [] }] });
+  expect(await readCodexPendingHandoff(f.options, handoffOperationId, handoffText)).toBe('new');
+  expect(JSON.stringify(await f.read())).not.toContain(handoffOperationId);
+  f.state.queue.pop();
+  f.state.queue.push(row('different', handoffText));
+  expect(await readCodexPendingHandoff(f.options, handoffOperationId, handoffText)).toBeUndefined();
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/queue/add')).toHaveLength(1);
+});
+
+unixTest('rejects invalid or previously used handoff IDs before writing', async () => {
+  const f = await fixture(), before = await f.read();
+  const input = { revision, action: 'add' as const, text: handoffText };
+  const attempt = (operationId: string, expected = before.ownerRevision!) => mutateCodexNativeQueue({
+    ...f.options, requirePendingAppend: true, handoffOperationId: operationId,
+  }, input, expected, async () => true);
+  await expect(attempt('untrusted')).rejects.toMatchObject({ reason: 'input' });
+  f.state.queue[0]!.clientUserMessageId = handoffOperationId;
+  await expect(attempt(handoffOperationId, (await f.read()).ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+  f.state.queue[0] = row(handoffOperationId, 'Reserved ID in another namespace');
+  await expect(attempt(handoffOperationId, (await f.read()).ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/queue/add', expect.anything());
+});
+
+unixTest('refuses truncated, mixed, duplicate and aliased receipt rows', async () => {
+  const f = await fixture();
+  const receipt = { ...row('receipt', handoffText), clientUserMessageId: handoffOperationId };
+  f.state.queue = [receipt];
+  const readReceipt = () => readCodexPendingHandoff(f.options, handoffOperationId, handoffText);
+  expect(await readReceipt()).toBe('receipt');
+  f.state.nextCursor = 'more';
+  expect(await readReceipt()).toBeUndefined();
+  f.state.nextCursor = null;
+  for (const replacement of [
+    { ...receipt, input: [{ type: 'text', text: `${handoffText} ` }] },
+    { ...receipt, input: [...receipt.input, { type: 'image', text: '' }] },
+    { ...receipt, input: [{ ...receipt.input[0]!, text_elements: [{ byteRange: { start: 0, end: 3 } }] }] },
+    { ...receipt, id: handoffOperationId },
+    { ...receipt, input: [{ ...receipt.input[0]!, mention: 'other-source' }] },
+    { ...receipt, messageId: 'alternate' },
+  ]) {
+    f.state.queue = [replacement];
+    expect(await readReceipt()).toBeUndefined();
+  }
+  for (const other of [
+    { ...row('duplicate-operation', handoffText), clientUserMessageId: handoffOperationId },
+    { ...row('target-alias', 'Other'), clientUserMessageId: receipt.id },
+    row(handoffOperationId, 'Other'),
+  ]) {
+    f.state.queue = [receipt, other];
+    expect(await readReceipt()).toBeUndefined();
+  }
+});
+
+unixTest('drops handoff receipt evidence if the owner thread changes while reading', async () => {
+  const f = await fixture();
+  f.state.queue = [{ ...row('receipt', handoffText), clientUserMessageId: handoffOperationId }];
+  const replacement = path.join(f.options.codexHome, 'moved-rollout.jsonl');
+  await writeFile(replacement, '');
+  const handle = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation((method, params) => {
+    if (method === 'thread/queue/list') f.state.source = replacement;
+    return handle(method, params);
+  });
+  await expect(readCodexPendingHandoff(f.options, handoffOperationId, handoffText)).rejects.toBeInstanceOf(Error);
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/queue/add', expect.anything());
 });
 
 unixTest('does not attribute an identical replacement to an already consumed Team append', async () => {

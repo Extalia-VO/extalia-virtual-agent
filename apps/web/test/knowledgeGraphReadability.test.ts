@@ -77,11 +77,25 @@ describe('readable graph screen-space presentation', () => {
     }
   });
 
+  it('uses a spare diagonal before laying a long selected title over a nearby receiver', () => {
+    const origin = label(0, 188, 294, { priority: 'focus', width: 193, height: 28, radius: 9 });
+    const neighbours = [[191, 334], [216, 303], [156, 250], [178, 285]].map(([x, y], i) =>
+      label(i + 1, x!, y!, { priority: 'neighbor', radius: 6 }));
+    const [box] = placeGraphLabels([origin, ...neighbours], { width: 376, height: 588 }, 1, graphViewportInsets(376));
+    expect(box?.index).toBe(0);
+    for (const node of [origin, ...neighbours]) {
+      const gap = node.radius + 4;
+      expect(overlaps(box!, { left: node.x - gap, top: node.y - gap, width: 2 * gap, height: 2 * gap })).toBe(false);
+    }
+  });
+
   it('keeps labels outside top and bottom graph controls even at phone width', () => {
     const placed = placeGraphLabels([label(0, 3, 3, { priority: 'focus', width: 260 }), label(1, 380, 485)],
       { width: 390, height: 500 }, 16, graphViewportInsets(390));
     expect(placed).toHaveLength(2);
     expect(graphViewportInsets(900)).toEqual({ top: 64, bottom: 54 });
+    expect(graphViewportInsets(900, 1000).top).toBe(110);
+    expect(graphViewportInsets(900, 1001).top).toBe(64);
     for (const box of placed) {
       expect(box.top).toBeGreaterThanOrEqual(132);
       expect(box.top + box.height).toBeLessThanOrEqual(446);

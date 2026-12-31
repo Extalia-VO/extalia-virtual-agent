@@ -25,6 +25,8 @@ export interface ObservedCodexNativeQueueStatus {
     workspaceId: string;
     sourceId: 'codex' | 'antigravity' | 'claude-code';
     revision: number;
+    /** A targeted verification started. Refresh Team once without assuming any work was accepted. */
+    checking?: true;
     entries: { itemId?: string; state: 'queued' | 'running' | 'paused' | 'completed' | 'forwarded' | 'review' | 'held' }[];
   };
   sessionId: string;

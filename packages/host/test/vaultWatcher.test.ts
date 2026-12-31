@@ -172,19 +172,19 @@ describe('vault watcher on a real folder', () => {
 
   it.runIf(process.platform === 'darwin' || process.platform === 'win32')('watches recursively on macOS and Windows', async () => {
     const root = await vault();
-    await mkdir(path.join(root, 'Notes'));
+    // FSEvents can replay the setup rename well after watching starts. A dotted
+    // directory name makes that rename inert while its nested Markdown still counts.
+    const notes = path.join(root, 'Notes.archive');
+    await mkdir(notes);
     const { watcher, calls } = harness(root, { mode: 'auto', pollMs: 1_000, quietMs: 50, maxWaitMs: 200 });
     watcher.start();
     await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
-    // FSEvents may replay the folder's creation just after the watch starts: let that settle first.
-    await new Promise(resolve => setTimeout(resolve, 600));
-    const settled = calls.length;
     await mkdir(path.join(root, '.obsidian'));
     await writeFile(path.join(root, '.obsidian', 'workspace.json'), '{}');
-    await new Promise(resolve => setTimeout(resolve, 400));
-    expect(calls).toHaveLength(settled);
-    await writeFile(path.join(root, 'Notes', 'Deep.md'), '# Deep');
-    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(settled), { timeout: 3_000, interval: 50 });
+    await new Promise(resolve => setTimeout(resolve, 1_200));
+    expect(calls).toHaveLength(0);
+    await writeFile(path.join(notes, 'Deep.md'), '# Deep');
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0), { timeout: 3_000, interval: 50 });
   }, 10_000);
 
   it('follows nothing while the daemon is down or the folder is missing', async () => {

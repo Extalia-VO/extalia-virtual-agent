@@ -83,12 +83,57 @@ it('does not mistake a replacement Antigravity goal for an update of the linked 
   }
 });
 
+it('explains why a mirrored queue cannot resume until incompatible recipients are resolved', () => {
+  const changed = { ...item, supervisor: { ...supervisor, model: 'other' } };
+  const linked = { sourceId: source.sourceId, sessionId: source.sessionId, threadId: source.threadId };
+  const mirrored = { source: linked, mirror: true as const };
+  const warning = MESSAGES.en.observeTeam.feedMirrorRecipients;
+  const html = render({ items: [changed], sourceFeeds: [mirrored] });
+  expect(html).toContain(warning);
+  expect(html).toContain('observe-team-queue-control" disabled=""');
+  expect(html).not.toContain(MESSAGES.en.observeTeam.feedMirrorQueue);
+  for (const options of [
+    { items: [item], sourceFeeds: [mirrored] },
+    { items: [changed], sourceFeeds: [{ source: linked }] },
+    { items: [changed], sourceFeeds: [{ ...mirrored, source: { ...linked, threadId: 'elsewhere' } }] },
+    { items: [changed], sourceFeeds: [mirrored], paused: false },
+  ]) expect(render(options)).not.toContain(warning);
+});
+
 function render(overrides: Partial<ComponentProps<typeof ObserveTeamGoalQueue>> = {}) {
   return renderToStaticMarkup(createElement(ObserveTeamGoalQueue, {
     t: MESSAGES.en, items: [item], paused: true, policy: { supervisor, workers }, runtimes: [], revision: 7,
     disabled: false, queueSourceReview: true, sourceSnapshot: native, onChange: vi.fn(), ...overrides,
   }));
 }
+
+it('marks only auto-follow items for review and explains when the queue will stop', () => {
+  const copy = MESSAGES.en.observeTeam;
+  const html = render({ items: [item, localPrompt], queueReviewIds: [item.id] });
+  expect(html).toContain(`>${copy.queuePaused}</span>`);
+  expect(html).toContain(copy.queueReviewPausedHint(1));
+  expect(html).toContain(`aria-label="${copy.queueNeedsReview}"`);
+  expect(html).toContain(`data-team-queue-id="${item.id}" data-team-review="true"`);
+  expect(html).toContain(`data-team-queue-id="${localPrompt.id}"`);
+  expect(html).not.toContain(`data-team-queue-id="${localPrompt.id}" data-team-review`);
+
+  const pending = render({ items: [item, localPrompt], paused: false, queueReviewIds: [item.id] });
+  expect(pending).toContain(copy.queueReviewPendingHint(1));
+  expect(pending).not.toContain(`>${copy.queuePaused}</span>`);
+
+  const linked = { source: { sourceId: source.sourceId, sessionId: source.sessionId, threadId: source.threadId }, mirror: true as const };
+  const withReviewAndMirror = render({ sourceFeeds: [linked], queueReviewIds: [item.id] });
+  expect(withReviewAndMirror).toContain(copy.queueReviewPausedHint(1));
+  expect(withReviewAndMirror).not.toContain(copy.feedMirrorQueue);
+});
+
+it('shows the localized review state for all marked entries and clears it after approval', () => {
+  const copy = MESSAGES.id.observeTeam;
+  const options = { t: MESSAGES.id, items: [item, localPrompt], queueReviewIds: [item.id, localPrompt.id] };
+  expect(render({ ...options, paused: false })).toContain(copy.queueReviewPendingHint(2));
+  expect(render(options)).toContain(copy.queueReviewPausedHint(2));
+  expect(render({ ...options, queueReviewIds: [] })).not.toContain(copy.queueReviewPausedHint(2));
+});
 
 it('offers review only on a paused, review-capable queue without replacing the approved text', () => {
   const copy = MESSAGES.en.observeTeam;
@@ -511,6 +556,20 @@ it('holds Team queue mutations when the destination must be checked and leaves e
   const html = render({ items: [localPrompt, item], queueHandoff, handoffSourceId: 'codex', sourceSnapshot: codexHandoff,
     onSendGoalToSource: vi.fn(), policy: { ...savedPolicy, workers: [] } });
   expect(html).toContain(copy.queueHandoffCheck);
+  expect(html).not.toContain(copy.queueHandoffCheckNow);
+  const onCheckHandoff = vi.fn();
+  const recoverable = render({ items: [localPrompt], queueHandoff, onCheckHandoff });
+  expect(recoverable).toContain(copy.queueHandoffCheckNow);
+  expect(recoverable).toContain(copy.queueHandoffNativeCheckHint);
+  expect(recoverable).toContain(copy.queueHandoffModelHint);
+  expect(recoverable).toContain(copy.queueHandoffReviewKeep);
+  expect(onCheckHandoff).not.toHaveBeenCalled();
+  const codex = renderToStaticMarkup(createElement(TeamQueueHandoffHold, { t: MESSAGES.id, target: {
+    sourceId: 'codex', sessionId: 'watched', threadId: 'thread' }, onCheck: onCheckHandoff,
+    reviewing: false, disabled: false, onReview: vi.fn(), onCancel: vi.fn(), onConfirm: vi.fn() }));
+  expect(codex).toContain(MESSAGES.id.observeTeam.queueHandoffCheckNow);
+  expect(codex).toContain(MESSAGES.id.observeTeam.queueHandoffNativeCheckHint);
+  expect(codex).not.toContain(MESSAGES.id.observeTeam.queueHandoffModelHint);
   expect(html).toContain(queueHandoff.target.threadId);
   expect(html).toContain(copy.queueHandoffReviewKeep);
   expect(html).not.toContain(copy.queueHandoffKeepConfirm);

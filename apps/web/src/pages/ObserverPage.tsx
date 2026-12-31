@@ -224,8 +224,27 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
     && selected.observation?.nativeSessionId === sourceSnapshot.threadId
     && (observedProvider === 'codex' || observedProvider === 'claude-code' || observedProvider === 'antigravity')
     ? observedProvider : undefined;
-  // Use the same workspace revision as the review panel. Refresh once when Team moves ahead of the native poll.
-  const progressRevision = sourceSnapshot?.teamProgress?.workspaceId === teamWorkspaceId ? sourceSnapshot?.teamProgress?.revision : undefined;
+  // An open native queue can discover new work before the Team shortcut's idle
+  // poll. Request a fresh workspace snapshot, never import the displayed data.
+  const progress = inboxSourceId && sourceSnapshot?.teamProgress?.sourceId === inboxSourceId
+    && sourceSnapshot.teamProgress.workspaceId === teamWorkspaceId ? sourceSnapshot.teamProgress : undefined;
+  const progressRevision = progress?.revision;
+  const requestedTeam = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!progress || teamRevision === undefined || document.hidden || progress.revision < teamRevision) return;
+    const ahead = progress.revision > teamRevision;
+    if (!ahead && !progress.checking) return;
+    const key = JSON.stringify([teamKey, progress.revision, ahead]);
+    if (requestedTeam.current === key) return;
+    const timer = setTimeout(() => {
+      if (document.hidden) return;
+      requestedTeam.current = key;
+      setTeamRefresh(value => value + 1);
+    }, ahead ? 0 : 450);
+    return () => clearTimeout(timer);
+  }, [teamKey, teamRevision, progress]);
+
+  // Refresh the native badges once when Team moves ahead of the native poll.
   const requestedProgress = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!inboxSourceId || progressRevision === undefined || teamRevision === undefined || teamRevision <= progressRevision) return;
@@ -483,6 +502,9 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
                 agents={agents} t={t} workspaceId={teamProject.id} active={teamActive} refreshKey={teamRefresh} teamRevision={teamRevision} onPolicyReady={policyReady}
                 onSourceEdit={() => setSourceRefresh(value => value + 1)}
                 inboxSourceId={inboxSourceId}
+                feedTitle={source => sessions.find(row => row.id === source.sessionId && row.workspaceId === teamProject.id
+                  && row.observation?.sourceId === source.sourceId && row.observation.nativeSessionId === source.threadId
+                  && row.observation.watching && row.observation.status === 'watching' && !row.pendingApprovalId)?.title}
                 sourceSnapshot={linked && !selected.pendingApprovalId ? sourceSnapshot : undefined}
                 openSource={source => {
                   if (busy || source.sessionId === selectedId) return;

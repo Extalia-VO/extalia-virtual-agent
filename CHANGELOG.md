@@ -16,6 +16,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.449] - 2026-12-31
+
+- Select waiting text prompts in a paused Observe Team queue and review them in queue order. Link matching pending prompts in Codex, Claude Code or Antigravity, or confirm additions to a writable Codex or Antigravity conversation. Team keeps its rows paused for review and stops on uncertain delivery without sending again.
+
+## [0.4.448] - 2026-12-31
+
+- Link a waiting Team goal to the same active goal in Codex, Claude Code or Antigravity without copying it. A writable Codex conversation with no goal can also save a new paused goal and link it in one review. The Team queue keeps its order and recipients. When the first linked Codex goal is paused, Observe explains how to resume it first.
+
+## [0.4.447] - 2026-12-31
+
+- Observe teams can follow new goals without importing prompts, even when the source exposes no prompt queue. Changes to the open conversation trigger fresh checks sooner. New and revised work stays paused for review. Unpaired Claude sessions now refresh changed local journal evidence.
+
+## [0.4.446] - 2026-12-31
+
+- In the 3D Knowledge graph, selecting a note now frames nearby pulse paths using the current camera angle and available screen space. A brief glow traces the connections through the second hop. Focused titles try extra positions around tightly grouped notes, and wrapped controls reserve space on tablet screens.
+
+## [0.4.445] - 2026-12-31
+
+- Auto-follow now picks up new text prompts and active goals from selected conversations while the supervisor is busy. Approved work continues in order. Team marks incoming items for review and pauses before starting them, including after a restart.
+- When following edits and ordering during a run, Team updates waiting review slots without rewriting the approved backlog. Resume checks marked items against the source and verifies the recipients are available.
+
+## [0.4.444] - 2026-12-31
+
+- Choose **Save and use in Observe** during first setup to route new text drafts to the supervisor. Saving the team alone keeps the original destination. Changing only the default destination preserves auto-follow.
+- When replacing the supervisor or workers, choose which followed conversations and waiting goals move to the new recipients. Keep sync settings and history for selected conversations, leave other goals with their original recipients and pause for review.
+- Explain when a linked goal still needs a recipient change before synced work can resume. Recheck a lost confirmation without repeating the change.
+
+## [0.4.443] - 2026-12-31
+
+- If Team loses confirmation while moving a prompt to Codex or Antigravity, it checks the destination queue again after restart. Use **Check delivery** for an immediate read without resending. A confirmed move leaves Team paused and keeps the prompt from returning through automatic following.
+- Team keeps the original entry for review if the destination already consumed the prompt or cannot verify its identity. After restarting Antigravity, select the same model again to check delivery.
+
+## [0.4.442] - 2026-12-31
+
+- In Observe, choose whether a followed conversation also updates the text and order of linked prompts and the text of active goals. Change this setting without losing pending messages or resetting the follow history.
+- Check the source again before resuming Team and before advancing to the next task. If a linked source changed or cannot be verified, keep work paused. Reordering both Team and Codex queues still requires a preview and confirmation.
+
+## [0.4.441] - 2026-12-31
+
+- Observe can follow a conversation while the host runs. New verified text prompts and active goals appear in the paused Team queue with the saved recipients. Existing items stay in the source. Stop following at any time, including when the source is offline.
+- Recognize distinct Antigravity delivery and prompt IDs only in verified streams. Keep inconsistent or mixed streams out of automatic imports.
+
 ## [0.4.440] - 2026-12-31
 
 - Keep checking linked prompts and goals in paused Team queues while the host runs, even after closing the inspector. Confirm missing prompts or completed goals independently before updating Team. The supervisor shortcut shows how many copies need review separately from waiting work.

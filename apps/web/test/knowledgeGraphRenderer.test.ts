@@ -502,6 +502,37 @@ describe('vault graph renderer integration', () => {
     h.renderer.dispose();
   });
 
+  it.each([0, Math.PI / 2])('frames the visible pulse through its second hop after a camera rotation of %s', angle => {
+    const nodes = ['centre', 'child', 'relay', 'hidden'].map(id => node(id));
+    const g = prepareVaultGraph({ generation: 1, totalNodes: nodes.length, totalEdges: 3, truncated: false, nodes,
+      edges: [['centre', 'child'], ['relay', 'child'], ['centre', 'hidden']].map(([source, target]) =>
+        ({ source: source!, target: target!, type: 'links_to' as const })) });
+    const h = harness(options(g, { mask: new Uint8Array([1, 1, 1, 0]) }), { width: 376, height: 588, labels: false, dpr: 1 });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      const local = [[0, 0, 0], [-55, -32, 16], [-110, 80, 30], [2000, 2000, 300]];
+      const world = local.map(point => new Vector3().fromArray(point).applyAxisAngle(new Vector3(0, 1, 0), angle));
+      h.drawFrame(world.flatMap(point => point.toArray()));
+      h.orbit.target.set(0, 0, 0);
+      h.camera.position.set(0, 0, 480).applyAxisAngle(new Vector3(0, 1, 0), angle);
+      h.camera.lookAt(h.orbit.target);
+      h.camera.updateMatrixWorld();
+      h.renderer.update({ ...h.initial, selected: 0 });
+      clock.mockReturnValue(2100);
+      h.renderer.frame(h.viewport, .016, 1.1);
+      expect(h.orbit.target.toArray()).toEqual([0, 0, 0]);
+      for (const point of world.slice(1, 3)) {
+        const projected = point.clone().project(h.camera);
+        const y = (1 - projected.y) * h.viewport.height / 2;
+        expect(Math.abs(projected.x)).toBeLessThan(.94);
+        expect(y).toBeGreaterThan(132);
+        expect(y).toBeLessThan(h.viewport.height - 54);
+      }
+      expect(h.camera.position.distanceTo(h.orbit.target)).toBeLessThan(480);
+      expect(h.scene.children).toHaveLength(3);
+    } finally { h.renderer.dispose(); clock.mockRestore(); }
+  });
+
   it('does not fly to a selected or active search target hidden by the time mask', () => {
     const g = graph(['a', 'b']);
     const h = harness(options(g));

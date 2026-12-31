@@ -248,11 +248,16 @@ function createBuffers(graph: VaultGraph): Buffers {
         float distanceToHead = relay ? (uSignal - 0.80) / 0.62 - (vSignalAlong - 2.0)
                                      : (uSignal - 0.12) / 0.64 - vSignalAlong;
         float wave = smoothstep(-0.06, 0.0, distanceToHead) * (1.0 - smoothstep(0.0, 0.28, distanceToHead));
-        float crest = wave * (1.0 - smoothstep(0.08, 1.0, graphCrossSection));
+        float crest = wave * (1.0 - smoothstep(0.16, 1.0, graphCrossSection));
+        // Light up the route briefly so a spark on a dimmed second hop
+        // still reads as part of the path. Fade before the signal goes idle.
+        float phase = relay ? uSignal - 0.66 : uSignal;
+        float envelope = smoothstep(0.0, 0.18, phase) * (1.0 - smoothstep(0.72, 0.98, phase));
+        float pathLight = envelope * (1.0 - smoothstep(0.0, 0.58, graphCrossSection));
         vec3 spark = mix(vec3(0.74, 1.0, 1.0), vec3(0.02, 0.18, 0.46), uSignalLight);
-        tint = mix(tint, spark, crest);
+        tint = mix(tint, spark, max(crest, pathLight * 0.65));
         float intensity = relay ? min(0.68, 16.0 * vGraphOpacity) : min(1.0, 2.4 * vGraphOpacity);
-        opacity = max(opacity, alpha * intensity * crest);
+        opacity = max(opacity, alpha * intensity * max(crest, 0.56 * pathLight));
       }
       gl_FragColor = vec4(tint, opacity);`,
   );
@@ -661,7 +666,27 @@ export class VaultGraphRenderer {
     const element = this.ctx.gl.domElement;
     // Narrow stages (phones) see less sideways: back off so neighbours stay in view.
     const aspect = Math.max(0.5, Math.min(1, element.clientWidth / Math.max(1, element.clientHeight)));
-    const distance = Math.min(700, Math.max(140, this.radius * 1.1, buffers.looks[index]!.radius * 30) / aspect);
+    let distance = Math.min(700, Math.max(140, this.radius * 1.1, buffers.looks[index]!.radius * 30) / aspect);
+    // Keep the travelling signal in the usable viewport as the camera centres
+    // on a note. Resolve in camera space once per selection, never per frame.
+    if (this.options.dimensions !== 2 && this.signal?.origin === index && this.signal.cascade) {
+      const width = element.clientWidth, height = element.clientHeight;
+      const insets = graphViewportInsets(width, globalThis.innerWidth);
+      const tangent = Math.tan(camera.getEffectiveFOV() * Math.PI / 360);
+      const horizontal = tangent * Math.max(0.2, (width - 36) / Math.max(1, height));
+      const up = tangent * Math.max(0.2, 1 - 2 * (insets.top + 18) / Math.max(1, height));
+      const down = tangent * Math.max(0.2, 1 - 2 * (insets.bottom + 18) / Math.max(1, height));
+      const inverse = camera.quaternion.clone().invert();
+      const offset = new Vector3();
+      // A distant outlier must not pull a zoomed-in camera out to the entire vault.
+      const limit = Math.min(5000, Math.max(distance * 2, camera.position.distanceTo(orbit.target) * 1.25));
+      for (let i = 0; i < buffers.count; i++) {
+        if (buffers.signalRoles[i]! < 2) continue;
+        offset.fromArray(buffers.display, i * 3).sub(at).applyQuaternion(inverse);
+        const extent = Math.max(Math.abs(offset.x) / horizontal, offset.y / up, -offset.y / down);
+        distance = Math.max(distance, Math.min(limit, offset.z + extent));
+      }
+    }
     this.userMoved = true;
     this.fly = {
       from: camera.position.clone(), to: at.clone().addScaledVector(toward, distance), fromTarget: orbit.target.clone(), toTarget: at,
@@ -905,7 +930,7 @@ export class VaultGraphRenderer {
       orbit.update();
       if (t >= 1) this.fly = null; else invalidate();
     } else if (orbit && !this.userMoved && this.hasFrame) {
-      const insets = graphViewportInsets(size.width);
+      const insets = graphViewportInsets(size.width, globalThis.innerWidth);
       const usableHeight = Math.max(80, size.height - insets.top - insets.bottom);
       const aspect = Math.max(0.45, Math.min(1, (size.width - 24) / usableHeight));
       const want = (this.radius / Math.sin(fovRad / 2)) / aspect * .95 * size.height / usableHeight + 20;
@@ -976,7 +1001,7 @@ export class VaultGraphRenderer {
     }
     const tier = QUALITY_TIERS[this.quality.tier]!;
     const phone = size.width < 600;
-    const insets = graphViewportInsets(size.width);
+    const insets = graphViewportInsets(size.width, globalThis.innerWidth);
     const usableHeight = Math.max(80, size.height - insets.top - insets.bottom);
     const aspect = Math.max(.45, Math.min(1, (size.width - 24) / usableHeight));
     const fitDistance = (this.radius / Math.sin(this.ctx.camera.fov * Math.PI / 360)) / aspect * .95 * size.height / usableHeight + 20;

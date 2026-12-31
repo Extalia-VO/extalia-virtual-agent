@@ -1,9 +1,11 @@
 import { sourceLabel } from '@extalia/core';
 import { TeamRecipientReview, type RecipientSelection } from './TeamRecipientReview';
-import { confirmsQueueRecipients, teamRecipientRequest, teamRecipientReview } from './teamQueueRecipients';
+import { saveQueueRecipients, teamRecipientRequest, teamRecipientReview } from './teamQueueRecipients';
 import { teamQueueFollowPlan } from './teamQueueFollow';
 import { buildTeamQueueHandoff } from './TeamQueueHandoff';
-import { editableTeamCodexSource, linkedTeamGoalState, linkedTeamQueueOrder, linkedTeamReorder, MAX_TEAM_QUEUED_GOALS, overlapsTeamSource, teamCodexGoalControl, teamConsultationTurns, teamSourceText, teamTargetPaused, validTeamSourceLink, withdrawableTeamSource } from '@extalia/platform';
+import { buildTeamQueueGoalLink, confirmsTeamQueueGoalLink } from './TeamQueueGoalLink';
+import { recoveredTeamPromptLink, reviewableTeamPromptSync, usePromptSyncSource, verifiedPromptSyncReceipt, type SubmitTeamPromptSync } from './TeamPromptSync';
+import { editableTeamCodexSource, linkedTeamGoalState, linkedTeamQueueOrder, linkedTeamReorder, MAX_TEAM_QUEUED_GOALS, overlapsTeamSource, teamCodexGoalControl, teamConsultationTurns, teamPromptSyncPlan, teamSourceText, teamTargetPaused, validTeamSourceLink, withdrawableTeamSource } from '@extalia/platform';
 import type {
   AgentHostApi,
   ObservedCodexNativeQueueStatus,
@@ -17,6 +19,7 @@ import type {
   TeamSourceLink,
   TeamSourceImport,
   TeamSourceInspection,
+  TeamPromptSyncPlan,
   TeamStep,
   TeamTarget,
 } from '@extalia/platform';
@@ -27,6 +30,8 @@ import { Icon } from '../ui/Icon';
 import { AgentAppLogo } from '../ui/OriginMark';
 import { Select } from '../ui/Select';
 import { TeamSourceInbox } from './TeamSourceInbox';
+import { TeamAutoFollow, type TeamAutoFollowProps } from './TeamAutoFollow';
+import { feedRequest, saveFeedChange, type FeedChange } from './teamFeedSync';
 import { TeamHeldPromptList } from './TeamHeldPromptList';
 import { changePromptHold, nextPromptHold } from './teamPromptHolds';
 import { TeamSourceClosures } from './TeamSourceClosures';
@@ -55,6 +60,7 @@ export interface ObserveTeamProps {
   agents: ObserveTeamHost;
   workspaceId: string;
   goalDraft?: ImportedTeamGoal;
+  feedTitle?: TeamAutoFollowProps['titleFor'];
   inboxSourceId?: TeamSourceLink['sourceId'];
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
   openSource?: (source: TeamSourceLink) => (() => void) | undefined;
@@ -880,6 +886,8 @@ export interface ObserveTeamViewProps {
   goalSource?: TeamSourceLink;
   inboxSourceId?: TeamSourceLink['sourceId'];
   onImportSources?: (entries: TeamSourceImport[], revision: number) => Promise<boolean>;
+  feedTitle?: TeamAutoFollowProps['titleFor'];
+  onFeedChange?: TeamAutoFollowProps['onChange'];
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
   inspections?: ReadonlyMap<string, TeamSourceInspection>;
   openSource?: ObserveTeamProps['openSource'];
@@ -906,19 +914,22 @@ export interface ObserveTeamViewProps {
   supported: boolean;
   hasWorkspace: boolean;
   onRefresh: () => void;
+  onCheckHandoff?: () => void;
   onSupervisorChange: (target: TeamTarget | null) => void;
   onDefaultForObserveChange: (value: boolean) => void;
   onToggleWorkerModel: (target: TeamTarget) => void;
   onSwapRoles: (worker: TeamTarget) => void;
   onToggleExpand: (runtimeId: string) => void;
   onRemoveStale: (entry: StaleTeamTarget) => void;
-  onSavePolicy: () => void;
+  onSavePolicy: (mode?: 'activate') => void;
   onApplyRecipients?: (selection: RecipientSelection) => void;
   onGoalChange: (value: string) => void;
   onEditModeChange?: (enabled: boolean) => void;
   onEditPathsChange?: (value: string) => void;
   onStart: () => void;
   onQueueChange?: ChangeQueue;
+  onSyncPrompts?: SubmitTeamPromptSync;
+  checkingPromptSync?: boolean;
   onSendGoalToSource?: (text: string) => void;
   copySourceGoal?: boolean | 'text';
   onStop: (runId: string) => void;
@@ -932,6 +943,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const defaultHintId = useId();
   const latest = useRef<HTMLDivElement>(null);
   const submitted = useRef(false);
+  const [promptSyncEvidence, setPromptSyncEvidence] = useState<string>();
   useEffect(() => {
     if (submitted.current && !props.starting) {
       submitted.current = false;
@@ -996,13 +1008,21 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const goalPaused = latestRun?.status === 'paused';
   const historyRuns = snapshot?.runs.filter(run => run !== latestRun) ?? [];
   const queued = snapshot?.queue;
+  const onSyncPrompts = props.onSyncPrompts;
+  const pendingSourceSession = props.checkingPromptSync ? sourceSnapshot?.sessionId : undefined;
+  const promptSyncModel = snapshot && props.inboxSourceId && onSyncPrompts && !props.onAcknowledgeDelivery
+    && !props.discoveryFailed && !editMode && !teamSettingsChanged(snapshot, draft)
+    ? reviewableTeamPromptSync(snapshot, props.inboxSourceId, sourceSnapshot) : undefined;
+  const reviewingPromptSync = promptSyncEvidence !== undefined && promptSyncEvidence === promptSyncModel?.evidence;
+  if (promptSyncEvidence && !reviewingPromptSync) setPromptSyncEvidence(undefined);
   const review = snapshot && props.onApplyRecipients && !editMode && !props.onAcknowledgeDelivery && !props.discoveryFailed
     ? teamRecipientReview(snapshot, draft) : undefined;
-  const saveTeamButton = <button type="button" className="observe-team-btn" disabled={!saveAllowed} onClick={props.onSavePolicy}>
-    {props.saving ? copy.savingPolicy : review?.saving ? copy.recipientSaveOnly : copy.savePolicy}
+  const firstSetup = snapshot && !snapshot.supervisor && !!draft.supervisor && !snapshot.sourceFeeds?.length && !snapshot.queue?.length;
+  const saveTeamButton = <button type="button" className="observe-team-btn" disabled={!saveAllowed} onClick={() => props.onSavePolicy()}>
+    {props.saving ? copy.savingPolicy : firstSetup || review?.saving ? copy.recipientSaveOnly : copy.savePolicy}
   </button>;
   const recipientControl = snapshot && review && props.onApplyRecipients
-    ? <TeamRecipientReview t={t} snapshot={snapshot} draft={draft} review={review}
+    ? <TeamRecipientReview t={t} snapshot={snapshot} draft={draft} review={review} titleFor={props.feedTitle}
         disabled={unverified || (review.saving && !saveAllowed)} onApply={props.onApplyRecipients}>
         {review.saving && saveTeamButton}
       </TeamRecipientReview> : null;
@@ -1079,6 +1099,9 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                 t={t} snapshot={snapshot} sourceId={props.inboxSourceId} status={sourceSnapshot}
                 disabled={unverified || teamSettingsChanged(snapshot, draft) || !!editMode} onImport={props.onImportSources} />
             )}
+          {props.onFeedChange && snapshot.sourceFeeds && <TeamAutoFollow t={t} snapshot={snapshot}
+            sourceId={props.inboxSourceId} status={sourceSnapshot} titleFor={props.feedTitle} onChange={props.onFeedChange}
+            disabled={unverified} editing={teamSettingsChanged(snapshot, draft) || editMode || !!props.onAcknowledgeDelivery} />}
           {((savedSupervisor && (!running || queued !== undefined)) || goalSource || props.incomingGoals?.some(item => item.source)) && (
             <form className="observe-team-section observe-team-composer" onSubmit={event => {
               event.preventDefault();
@@ -1257,17 +1280,28 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             disabled={unverified || running || dirty || editMode || !!props.onAcknowledgeDelivery} />}
           {!review?.saving && recipientControl}
           {queued && props.onQueueChange && <ObserveTeamGoalQueue t={t} policy={snapshot} items={queued} paused={snapshot.queuePaused === true}
-            runtimes={runtimes} revision={snapshot.revision} disabled={unverified} onChange={props.onQueueChange}
-            sourceSnapshot={sourceSnapshot} openSource={props.openSource} inspections={props.inspections}
+            queueReviewIds={snapshot.queueReviewIds}
+            runtimes={runtimes} revision={snapshot.revision} disabled={unverified || !!pendingSourceSession} onChange={props.onQueueChange}
+            sourceSnapshot={pendingSourceSession ? undefined : sourceSnapshot} sourceReadPendingSession={pendingSourceSession}
+            openSource={props.openSource} inspections={props.inspections}
             codexSourceEdit={snapshot.sourceLinks && snapshot.codexSourceEdit && !props.onAcknowledgeDelivery}
             queueOrderSync={snapshot.sourceLinks && snapshot.queueOrderSync && !props.onAcknowledgeDelivery}
             codexOrderSync={snapshot.codexOrderSync} queueLinkedReorder={snapshot.queueLinkedReorder}
             workspaceId={snapshot.workspaceId} routeKey={snapshot.routeKey}
             followSourceId={snapshot.queueOrderFollow && !editMode && !teamSettingsChanged(snapshot, draft)
               ? props.inboxSourceId : undefined}
-            queueHandoff={snapshot.queueHandoff}
+            queueHandoff={snapshot.queueHandoff} sourceFeeds={snapshot.sourceFeeds}
+            onCheckHandoff={snapshot.queueHandoffRecovery ? props.onCheckHandoff : undefined}
             handoffSourceId={snapshot.sourceLinks && snapshot.queueHandoffEnabled && !running && !props.onAcknowledgeDelivery
               && !editMode && !teamSettingsChanged(snapshot, draft) ? props.inboxSourceId : undefined}
+            goalLink={snapshot.queueGoalLink && props.inboxSourceId && !props.onAcknowledgeDelivery
+              && !props.discoveryFailed && !editMode && !teamSettingsChanged(snapshot, draft)
+              ? { snapshot, sourceId: props.inboxSourceId, titleFor: props.feedTitle } : undefined}
+            promptSync={promptSyncModel && onSyncPrompts ? {
+              snapshot, model: promptSyncModel, titleFor: props.feedTitle, onSync: onSyncPrompts,
+              checking: props.checkingPromptSync, reviewing: reviewingPromptSync,
+              onReview: open => setPromptSyncEvidence(open ? promptSyncModel.evidence : undefined),
+            } : undefined}
             queueSourceWithdrawal={snapshot.sourceLinks && snapshot.queueSourceWithdrawal && !props.onAcknowledgeDelivery}
             queueSourceReview={snapshot.sourceLinks && snapshot.queueSourceReview && !props.onAcknowledgeDelivery}
             onSendGoalToSource={props.onSendGoalToSource} copySourceGoal={props.copySourceGoal} />}
@@ -1396,7 +1430,11 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               </ul>
             )}
 
-            {draft.supervisor && <div className="observe-team-default">
+            {firstSetup ? <div className="observe-team-default">
+              <p id={defaultHintId} className="observe-team-muted">{copy.defaultForObserveHint}</p>
+              <button type="button" className="observe-team-btn primary" disabled={!saveAllowed} aria-describedby={defaultHintId}
+                onClick={() => props.onSavePolicy('activate')}>{copy.saveAndActivate}</button>
+            </div> : draft.supervisor && <div className="observe-team-default">
               <label className="observe-team-toggle">
                 <input type="checkbox" checked={draft.defaultForObserve === true} aria-describedby={defaultHintId}
                   disabled={unverified || goalPaused}
@@ -1406,6 +1444,10 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               <p id={defaultHintId} className="observe-team-muted">{copy.defaultForObserveHint}</p>
             </div>}
 
+            {!!snapshot.sourceFeeds?.length && teamSettingsChanged(snapshot, draft) && <p role="status" className="observe-team-muted">{
+              snapshot.queueFeedReview && !dirty ? copy.feedRoutingKept
+                : review?.feeds.length ? copy.feedPolicyReview : copy.feedPolicyChange
+            }</p>}
             {review?.saving ? recipientControl : <div className="observe-team-actions">{saveTeamButton}</div>}
             {dirty && !savedSupervisor && <p className="observe-team-muted">{copy.policyUnsaved}</p>}
           </div>
@@ -1484,7 +1526,7 @@ export function ObserveTeam(props: ObserveTeamProps) {
 }
 
 function ObserveTeamProject({
-  t, agents, workspaceId, active = true, refreshKey, teamRevision, onSourceEdit, goalDraft, sourceSnapshot, inboxSourceId, openSource, onPolicyReady, onSendGoalToSource, copySourceGoal,
+  t, agents, workspaceId, active = true, refreshKey, teamRevision, onSourceEdit, goalDraft, feedTitle, sourceSnapshot, inboxSourceId, openSource, onPolicyReady, onSendGoalToSource, copySourceGoal,
 }: ObserveTeamProps) {
   const trimmedWorkspaceId = workspaceId.trim();
   const hasWorkspace = trimmedWorkspaceId.length > 0;
@@ -1492,6 +1534,7 @@ function ObserveTeamProject({
   const supported = typeof rpc === 'function';
 
   const [snapshot, setSnapshot] = useState<ObserveTeamSnapshot | null>(null);
+  const appliedSnapshot = useRef<ObserveTeamSnapshot | null>(null);
   const [draft, setDraft] = useState<TeamPolicy>({ supervisor: null, workers: [] });
   const [goalEditor, setGoalEditor] = useState(() => goalDraft
     ? refreshTeamGoalDraft(importTeamGoal(emptyTeamGoalDraft(), goalDraft, true), sourceSnapshot)
@@ -1514,6 +1557,7 @@ function ObserveTeamProject({
   const [uncertainDelivery, setUncertainDelivery] = useState(false);
   const [changingGoal, setChangingGoal] = useState(false);
   const [changingQueue, setChangingQueue] = useState(false);
+  const [awaitingPromptSource, refreshPromptSource] = usePromptSyncSource(sourceSnapshot, trimmedWorkspaceId, onSourceEdit);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1549,6 +1593,7 @@ function ObserveTeamProject({
     if (next.workspaceId !== undefined && next.workspaceId !== trimmedWorkspaceId) throw new Error('Unexpected Observe team workspace');
     setDiscoveryFailed(false);
     setQuotaHistory(old => quotaRows(next, old));
+    appliedSnapshot.current = next;
     setSnapshot(next);
     if (!preserveDraft) {
       setDraft(savedTeamPolicy(next));
@@ -1590,11 +1635,16 @@ function ObserveTeamProject({
     try {
       const next = await rpc({ action, workspaceId: trimmedWorkspaceId });
       if (currentRead.current === request) {
+        const recoveredLink = recoveredTeamPromptLink(appliedSnapshot.current, next, trimmedWorkspaceId);
+        if (recoveredLink) refreshPromptSource(next.revision);
         applySnapshot(next, dirtyRef.current);
-        if (next.handoffReceipt?.outcome === 'confirmed' && !next.queueHandoff && next.queuePaused
+        if (recoveredLink) {
+          setError(null);
+          setNotice(t.observeTeam.queuePromptSyncRecovered);
+        } else if (next.workspaceId === trimmedWorkspaceId && next.handoffReceipt?.outcome === 'confirmed' && !next.queueHandoff && next.queuePaused
           && next.queue && !next.queue.some(row => row.id === next.handoffReceipt?.itemId)) {
           setError(null);
-          setNotice(t.observeTeam.queueHandoffConfirmed(sourceLabel('claude-code')));
+          setNotice(t.observeTeam.queueHandoffConfirmed(sourceLabel(next.handoffReceipt.recoveredFrom ?? 'claude-code')));
         }
       }
     } catch {
@@ -1605,7 +1655,7 @@ function ObserveTeamProject({
         setRefreshing(false);
       }
     }
-  }, [applySnapshot, hasWorkspace, rpc, trimmedWorkspaceId, t]);
+  }, [applySnapshot, hasWorkspace, refreshPromptSource, rpc, trimmedWorkspaceId, t]);
 
   useEffect(() => {
     if (!active) return;
@@ -1629,7 +1679,7 @@ function ObserveTeamProject({
 
   // Use existing native and cross-session reads. A hidden inspector never initiates a transition.
   const lastSettlement = useRef<{ key: string; at: number } | undefined>(undefined);
-  const settlement = active && !mutating && !loading && !refreshing && !discoveryFailed && !uncertainDelivery
+  const settlement = active && !mutating && !loading && !refreshing && !discoveryFailed && !uncertainDelivery && !awaitingPromptSource
     && !policyDirty && !editMode && snapshot && (teamRevision === undefined || teamRevision <= snapshot.revision)
     ? nextGoalSettlement(snapshot, trimmedWorkspaceId, inboxSourceId, sourceSnapshot, inspections, openSource)
       ?? nextPromptHold(snapshot, trimmedWorkspaceId, inboxSourceId, sourceSnapshot, inspections, openSource) : undefined;
@@ -1685,9 +1735,9 @@ function ObserveTeamProject({
         .map(q => Date.parse(q.resetAt!) - now).filter(ms => ms > 0);
       const observingWork = running || Boolean(snapshot.queue?.length && !snapshot.queuePaused)
         || snapshot.queueHandoff?.target.sourceId === 'claude-code';
-      const delay = observingWork ? POLL_INTERVAL_MS : Math.min(snapshot.discoveryPartial || discoveryFailed ? 30_000 : 300_000, ...resets.map(ms => Math.max(10_000, ms + 1500)));
+      const delay = snapshot.queueHandoffRecovery ? 15_000 : observingWork ? POLL_INTERVAL_MS : Math.min(snapshot.discoveryPartial || discoveryFailed ? 30_000 : 300_000, ...resets.map(ms => Math.max(10_000, ms + 1500)));
       timer = setTimeout(async () => {
-        if (document.visibilityState === 'visible') await discover(observingWork ? 'read' : 'refresh', observingWork);
+        if (document.visibilityState === 'visible') await discover(observingWork || snapshot.queueHandoffRecovery ? 'read' : 'refresh', observingWork || !!snapshot.queueHandoffRecovery);
         if (!disposed) schedule();
       }, delay);
     };
@@ -1702,18 +1752,20 @@ function ObserveTeamProject({
     if (!active || !hasWorkspace || !rpc || !snapshot || document.hidden || uncertainDelivery || editMode
       || mutating || refreshing || loading || discoveryFailed || snapshot.workspaceId !== trimmedWorkspaceId
       || (teamRevision !== undefined && teamRevision > snapshot.revision)) return;
-    const request = teamRecipientRequest(snapshot, draft, selection.evidence, selection.itemIds);
+    const request = teamRecipientRequest(snapshot, draft, selection.evidence, selection.itemIds, selection.retainFeeds);
     if (!request || (request.policy && !canSaveTeamPolicy({ snapshot, draft, running, busy: false })) || !claimMutation()) return;
     setChangingQueue(true);
     setError(null);
     setNotice(null);
     let refresh = false;
     try {
-      const next = await rpc(request);
+      const next = await saveQueueRecipients(rpc, snapshot, request);
       if (!mountedRef.current) return;
-      if (!confirmsQueueRecipients(snapshot, next, request)) throw new Error('Unverified recipient update');
+      if (!next) throw new Error('Unverified recipient update');
       applySnapshot(next, false);
-      setNotice(t.observeTeam.recipientDone(request.itemIds.length));
+      setNotice(request.retainFeeds?.length
+        ? t.observeTeam.recipientFeedsDone(request.retainFeeds.length, request.itemIds.length)
+        : t.observeTeam.recipientDone(request.itemIds.length));
     } catch {
       if (!mountedRef.current) return;
       refresh = true;
@@ -1727,17 +1779,22 @@ function ObserveTeamProject({
     }
   }
 
-  const handleSavePolicy = useCallback(() => {
-    if (!hasWorkspace || !rpc || !snapshot || !canSaveTeamPolicy({ snapshot, draft, running,
+  const handleSavePolicy = useCallback((mode?: 'activate') => {
+    if (mode === 'activate' && (!draft.supervisor || snapshot?.supervisor || snapshot?.sourceFeeds?.length || snapshot?.queue?.length)) return;
+    const policy = savedTeamPolicy(mode === 'activate' ? { ...draft, defaultForObserve: true } : draft);
+    if (!hasWorkspace || !rpc || !snapshot || !canSaveTeamPolicy({ snapshot, draft: policy, running,
       busy: mutating || loading || refreshing || discoveryFailed }) || !claimMutation()) return;
     setSaving(true);
     setError(null);
     setNotice(null);
-    rpc({ action: 'save', workspaceId: trimmedWorkspaceId, revision: snapshot.revision, policy: savedTeamPolicy(draft) })
+    rpc({ action: 'save', workspaceId: trimmedWorkspaceId, revision: snapshot.revision, policy })
       .then(next => {
         if (!mountedRef.current) return;
+        if (next.revision !== snapshot.revision + 1 || teamSettingsChanged(next, policy)
+          || (policy.defaultForObserve && (!next.routeKey || next.workspaceId !== trimmedWorkspaceId)))
+          throw new Error('Team settings unconfirmed');
         applySnapshot(next, false);
-        setNotice(t.observeTeam.policySaved);
+        setNotice(policy.defaultForObserve ? t.observeTeam.policyActivated : t.observeTeam.policySaved);
       })
       .catch(() => {
         if (!mountedRef.current) return;
@@ -1749,7 +1806,7 @@ function ObserveTeamProject({
         setSaving(false);
       });
   }, [applySnapshot, claimMutation, discoveryFailed, draft, hasWorkspace, loading, mutating, refreshing, rpc, running,
-    snapshot, t.observeTeam.errors.generic, t.observeTeam.policySaved, trimmedWorkspaceId]);
+    snapshot, t.observeTeam.errors.generic, t.observeTeam.policyActivated, t.observeTeam.policySaved, trimmedWorkspaceId]);
 
   const handleStart = useCallback(() => {
     if (!hasWorkspace || !rpc || !snapshot) return;
@@ -1836,6 +1893,44 @@ function ObserveTeamProject({
     trimmedWorkspaceId,
   ]);
 
+  async function handleFeedChange(change: FeedChange) {
+    if (!active || !hasWorkspace || !rpc || !snapshot || document.hidden || mutating || loading || refreshing || discoveryFailed
+      || snapshot.workspaceId !== trimmedWorkspaceId || snapshot.revision !== change.revision || change.workspaceId !== trimmedWorkspaceId
+      || snapshot.routeKey !== change.routeKey || (teamRevision !== undefined && teamRevision > snapshot.revision)
+      || ((change.action === 'startSourceFeed' || change.action === 'setSourceFeedMirror' && change.mirror)
+        && (policyDirty || editMode || uncertainDelivery || running))
+      || !feedRequest(snapshot, change.action, change.source, inboxSourceId, sourceSnapshot,
+        change.action === 'stopSourceFeed' ? undefined : change.mirror,
+        change.action === 'startSourceFeed' ? change.goalsOnly : undefined) || !claimMutation()) return false;
+    setChangingQueue(true);
+    setError(null);
+    setNotice(null);
+    let confirmed = false;
+    try {
+      const next = await saveFeedChange(rpc, snapshot, change);
+      if (!mountedRef.current || !next) return false;
+      applySnapshot(next, dirtyRef.current);
+      setNotice(change.action === 'setSourceFeedMirror'
+        ? change.mirror ? t.observeTeam.feedMirrorEnabled : t.observeTeam.feedMirrorDisabled
+        : change.action === 'startSourceFeed'
+          ? change.goalsOnly ? t.observeTeam.feedGoalsStarted : t.observeTeam.feedStarted
+          : t.observeTeam.feedStopped);
+      confirmed = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      mutation.current = false;
+      if (mountedRef.current) {
+        setChangingQueue(false);
+        if (!confirmed) {
+          setError(t.observeTeam.feedError);
+          void discover('read', true);
+        }
+      }
+    }
+  }
+
   async function handleImportSources(entries: TeamSourceImport[], revision: number) {
     if (!active || !hasWorkspace || !rpc || !snapshot || snapshot.workspaceId !== trimmedWorkspaceId || snapshot.revision !== revision
       || (teamRevision !== undefined && teamRevision > revision) || !sourceSnapshot || !inboxSourceId || document.hidden
@@ -1867,8 +1962,55 @@ function ObserveTeamProject({
     }
   }
 
+  async function handleSyncPrompts(plan: TeamPromptSyncPlan, evidence: string) {
+    if (!hasWorkspace || !rpc || !snapshot || !sourceSnapshot || !inboxSourceId || !active || document.hidden
+      || loading || refreshing || discoveryFailed || mutating || uncertainDelivery || running || policyDirty || editMode
+      || awaitingPromptSource || snapshot.workspaceId !== trimmedWorkspaceId
+      || (teamRevision !== undefined && teamRevision > snapshot.revision)) return;
+    const current = reviewableTeamPromptSync(snapshot, inboxSourceId, sourceSnapshot);
+    const reviewed = current?.evidence === evidence
+      ? teamPromptSyncPlan(snapshot, inboxSourceId, sourceSnapshot, plan.entries.map(entry => entry.itemId)) : undefined;
+    if (!reviewed || JSON.stringify(reviewed) !== JSON.stringify(plan) || !claimMutation()) return;
+
+    setChangingQueue(true);
+    setError(null);
+    setNotice(null);
+    let resultingRevision: number | undefined;
+    try {
+      const next = await rpc({ action: 'syncQueuedPrompts', workspaceId: trimmedWorkspaceId, revision: snapshot.revision, plan: reviewed });
+      if (!mountedRef.current) return;
+      const receipt = verifiedPromptSyncReceipt(snapshot, next, reviewed, trimmedWorkspaceId);
+      if (!receipt) throw new Error('Missing prompt sync receipt');
+      resultingRevision = next.revision;
+      applySnapshot(next, dirtyRef.current);
+      const count = receipt.linkedIds.length;
+      if (receipt.outcome === 'confirmed') setNotice(t.observeTeam.queuePromptSyncDone(count));
+      else setError(receipt.outcome === 'changed'
+        ? t.observeTeam.queuePromptSyncChanged(count, reviewed.entries.length)
+        : t.observeTeam.queuePromptSyncUnknown(count, reviewed.entries.length));
+    } catch {
+      if (mountedRef.current) setError(t.observeTeam.queuePromptSyncUnverified);
+    } finally {
+      mutation.current = false;
+      if (mountedRef.current) {
+        // Fence the last status delivered while the write was in flight before either side can settle rows.
+        refreshPromptSource(resultingRevision, sourceSnapshot);
+        setChangingQueue(false);
+        void discover('read');
+      }
+    }
+  }
+
   async function handleQueueChange(input: TeamGoalQueueChange, reviewedRevision?: number): Promise<boolean> {
     if (!hasWorkspace || !rpc || !snapshot?.queue || mutating || loading || refreshing || discoveryFailed) return false;
+    if (input.action === 'linkQueuedGoal') {
+      if (!active || document.hidden || !inboxSourceId || uncertainDelivery || policyDirty || editMode
+        || snapshot.workspaceId !== trimmedWorkspaceId || reviewedRevision !== snapshot.revision
+        || (teamRevision !== undefined && teamRevision > snapshot.revision)) return false;
+      const row = snapshot.queue.find(item => item.id === input.itemId);
+      const review = row && buildTeamQueueGoalLink(snapshot, row, inboxSourceId, sourceSnapshot);
+      if (!review || JSON.stringify(review.change.target) !== JSON.stringify(input.target)) return false;
+    }
     const heldChange = input.action === 'restoreHeldPrompt' || input.action === 'dismissHeldPrompt';
     if (heldChange && (!active || document.hidden || uncertainDelivery || policyDirty || editMode || running
       || !snapshot.queuePromptSync || snapshot.queueHandoff || !snapshot.queuePaused || reviewedRevision !== snapshot.revision
@@ -1936,6 +2078,11 @@ function ObserveTeamProject({
       const next = heldChange ? await changePromptHold(rpc, snapshot, { ...input, ...scope }) : await rpc({ ...input, ...scope });
       if (!mountedRef.current) return false;
       if (!next) throw new Error('Missing prompt receipt');
+      if (input.action === 'linkQueuedGoal' && !confirmsTeamQueueGoalLink(snapshot, next, input, trimmedWorkspaceId)) {
+        failed = true;
+        setError(t.observeTeam.queueGoalLinkFailed);
+        return false;
+      }
       if (orderChange && !confirmsTeamOrder(snapshot, next, sourceSnapshot, input, trimmedWorkspaceId)) {
         failed = true;
         const changed = next.workspaceId === trimmedWorkspaceId && next.sourceOrder?.itemId === input.itemId
@@ -1975,6 +2122,7 @@ function ObserveTeamProject({
       if (input.action === 'reorderLinkedCodex') setNotice(t.observeTeam.queuePairDone);
       if (input.action === 'syncQueuedOrder') setNotice(input.direction === 'toCodex'
         ? t.observeTeam.queueOrderSyncedToCodex : t.observeTeam.queueOrderSyncedToTeam);
+      if (input.action === 'linkQueuedGoal') setNotice(t.observeTeam.queueGoalLinkDone(sourceLabel(input.target.source.sourceId)));
       if (input.action === 'handoffQueued') setNotice(t.observeTeam.queueHandoffConfirmed(sourceLabel(input.target.sourceId)));
       if (input.action === 'resolveQueuedHandoff') setNotice(t.observeTeam.queueHandoffKept);
       if (input.action === 'withdrawQueuedSource') setNotice(t.observeTeam.queueWithdrawn);
@@ -1988,9 +2136,11 @@ function ObserveTeamProject({
       return true;
     } catch {
       failed = true;
-      if (mountedRef.current) setError(input.action === 'resumeQueue' && input.followOrderItemId !== undefined
+      if (mountedRef.current) setError(input.action === 'resumeQueue' && snapshot.sourceFeeds?.some(feed => feed.mirror)
+        ? t.observeTeam.feedMirrorStale : input.action === 'resumeQueue' && input.followOrderItemId !== undefined
         ? t.observeTeam.queueFollowResumeUnknown : input.action === 'restoreHeldPrompt' ? t.observeTeam.heldPromptFailed
         : orderChange ? t.observeTeam.queueOrderUnknown
+        : input.action === 'linkQueuedGoal' ? t.observeTeam.queueGoalLinkFailed
         : input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff' ? t.observeTeam.queueHandoffUnknown
         : input.action === 'withdrawQueuedSource' ? t.observeTeam.queueWithdrawalUnknown
         : input.action === 'editQueuedCodexSource' ? t.observeTeam.codexSourceUnknown : t.observeTeam.queueError);
@@ -2000,10 +2150,11 @@ function ObserveTeamProject({
       if (mountedRef.current) {
         if ((input.action === 'resumeQueue' && input.followOrderItemId !== undefined)
           || input.action === 'editQueuedCodexSource' || input.action === 'withdrawQueuedSource' || orderChange
-          || input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff') onSourceEdit?.();
+          || input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff' || input.action === 'linkQueuedGoal') onSourceEdit?.();
         setChangingQueue(false);
         // Block stale controls while checking a potentially persisted handoff.
-        if (failed) void discover('read', input.action !== 'handoffQueued' && input.action !== 'resolveQueuedHandoff');
+        if (input.action === 'linkQueuedGoal') void discover('read');
+        else if (failed) void discover('read', input.action !== 'handoffQueued' && input.action !== 'resolveQueuedHandoff');
       }
     }
   }
@@ -2131,6 +2282,8 @@ function ObserveTeamProject({
       goalSource={goalSource}
       inboxSourceId={active && (teamRevision === undefined || teamRevision <= (snapshot?.revision ?? -1)) ? inboxSourceId : undefined}
       onImportSources={handleImportSources}
+      feedTitle={feedTitle}
+      onFeedChange={handleFeedChange}
       sourceSnapshot={sourceSnapshot}
       openSource={openSource}
       inspections={inspections}
@@ -2160,6 +2313,7 @@ function ObserveTeamProject({
       supported={supported}
       hasWorkspace={hasWorkspace}
       onRefresh={handleRefresh}
+      onCheckHandoff={() => void discover('read')}
       onSupervisorChange={supervisor => {
         setNotice(null);
         setDraft(prev => applySupervisorChange(prev, supervisor));
@@ -2197,6 +2351,8 @@ function ObserveTeamProject({
       onEditPathsChange={setEditPathsText}
       onStart={handleStart}
       onQueueChange={handleQueueChange}
+      onSyncPrompts={active ? handleSyncPrompts : undefined}
+      checkingPromptSync={awaitingPromptSource}
       onSendGoalToSource={onSendGoalToSource} copySourceGoal={copySourceGoal}
       onControlCodexGoal={uncertainDelivery || discoveryFailed ? undefined : handleControlCodexGoal}
       onChangeGoal={handleChangeGoal}

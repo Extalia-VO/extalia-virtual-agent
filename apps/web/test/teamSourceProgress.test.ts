@@ -15,6 +15,13 @@ function read(patch: Partial<ObservedCodexNativeQueueStatus> = {}, sourceId = 'c
   return validateCodexNativeQueue({ ...status, ...patch }, 'observed', 'thread', sourceId);
 }
 
+it('accepts a host verification hint only on a valid progress snapshot', () => {
+  const checking = { ...progress, checking: true as const };
+  expect(read({ teamProgress: checking }).teamProgress).toEqual(checking);
+  expect(read({ teamProgress: { ...checking, checking: 'yes' as never } }).teamProgress).toBeUndefined();
+  expect(read({ teamProgress: { ...checking, sourceId: 'antigravity' } }).teamProgress).toBeUndefined();
+});
+
 it('keeps the Team count scoped, freezes mismatched revisions and preserves native work', () => {
   const current = read();
   expect(current.teamProgress).toEqual(progress);

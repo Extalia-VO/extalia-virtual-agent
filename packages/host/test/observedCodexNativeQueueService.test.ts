@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexNativeQueueError, type CodexNativeQueueOptions, type CodexNativeQueueResult } from '../src/codexNativeQueue.js';
-import { CodexNativeMutationError, type mutateCodexNativeQueue } from '../src/codexNativeQueueOwner.js';
+import { codexOwnerContinuity, CodexNativeMutationError, type CodexNativeOwnerResult, type mutateCodexNativeQueue, type readCodexPendingHandoff } from '../src/codexNativeQueueOwner.js';
 import { ObservedCodexNativeQueueService } from '../src/observedCodexNativeQueueService.js';
 import type { ObservedCodexQueueTarget } from '../src/observedCodexQueueService.js';
 
@@ -24,19 +24,149 @@ async function writableFixture() {
   const f = await fixture();
   const owner = { ...result(), ownerRevision: 'native-source-revision', goal: null };
   owner.items[0]!.editable = true;
-  const readOwner = vi.fn(async (): Promise<CodexNativeQueueResult> => owner);
+  const readOwner = vi.fn(async (): Promise<CodexNativeOwnerResult> => owner);
   let authorized = true;
   const mutate = vi.fn<typeof mutateCodexNativeQueue>(async (_options, _input, _revision, authorize) => {
     if (!await authorize()) throw new CodexNativeMutationError('unavailable');
     return { ...owner, items: Array.from(owner.items) };
   });
+  const readPendingHandoff = vi.fn<typeof readCodexPendingHandoff>(async () => undefined);
   const service = new ObservedCodexNativeQueueService({ ...f.options, target: id => {
     const target = f.options.target(id);
     return target && { ...target, transcriptPath: path.join(f.root, 'rollout.jsonl') };
-  }, canWrite: () => authorized, readOwner, mutate });
+  }, canWrite: () => authorized, readOwner, readPendingHandoff, mutate });
   services.push(service);
-  return { ...f, service, readOwner, mutate, allow: (next: boolean) => { authorized = next; } };
+  return { ...f, service, readOwner, readPendingHandoff, mutate, allow: (next: boolean) => { authorized = next; } };
 }
+
+describe('creating a paused goal for a Team queue link', () => {
+  const source = { sourceId: 'codex' as const, sessionId: ID, threadId: THREAD };
+  const objective = 'Review the pending work';
+  const saved = { objective, status: 'paused' as const, codexCreatedAt: 1_700_000_001 };
+
+  it('returns the verified paused goal after a fresh owner read and one write', async () => {
+    const f = await writableFixture();
+    const reviewed = await f.service.status(ID);
+    f.mutate.mockResolvedValueOnce({ items: reviewed.items, ownerRevision: 'saved-revision', goal: saved });
+    const after = await f.service.createTeamGoal(source, objective, reviewed.revision!, () => true);
+    expect(after).toMatchObject({ sessionId: ID, threadId: THREAD, state: 'ready', writeEnabled: true, items: reviewed.items, goal: saved });
+    expect(after?.revision).not.toBe(reviewed.revision);
+    expect(f.readOwner).toHaveBeenCalledTimes(2);
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requireEmptyGoal: true, threadId: THREAD }),
+      { action: 'saveGoal', objective, revision: reviewed.revision }, 'native-source-revision', expect.any(Function));
+  });
+
+  it.each([
+    ['existing paused goal', { goal: { ...saved } }],
+    ['goal read unavailable', { goal: undefined }],
+    ['truncated queue', { truncated: true }],
+    ['changed native revision', { ownerRevision: 'changed-revision' }],
+  ] satisfies [string, Partial<CodexNativeQueueResult>][])('does not dispatch when fresh evidence reveals %s', async (_case, change) => {
+    const f = await writableFixture();
+    const reviewed = await f.service.status(ID);
+    f.readOwner.mockResolvedValueOnce({ items: reviewed.items, ownerRevision: 'native-source-revision', goal: null, ...change });
+    await expect(f.service.createTeamGoal(source, objective, reviewed.revision!, () => true)).resolves.toBeUndefined();
+    expect(f.readOwner).toHaveBeenCalledTimes(2);
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a wrong target, ineligible input, revoked scope and read-only fallback', async () => {
+    const f = await writableFixture();
+    const { revision } = await f.service.status(ID);
+    await expect(f.service.createTeamGoal({ ...source, threadId: 'other' }, objective, revision!, () => true)).resolves.toBeUndefined();
+    await expect(f.service.createTeamGoal(source, '/command', revision!, () => true)).resolves.toBeUndefined();
+    await expect(f.service.createTeamGoal(source, objective, revision!, () => false)).resolves.toBeUndefined();
+    expect(f.readOwner).toHaveBeenCalledOnce();
+    f.readOwner.mockRejectedValueOnce(new CodexNativeQueueError());
+    f.read.mockResolvedValue({ ...result(), goal: null });
+    await expect(f.service.createTeamGoal(source, objective, revision!, () => true)).resolves.toBeUndefined();
+    f.allow(false);
+    await expect(f.service.createTeamGoal(source, objective, revision!, () => true)).resolves.toBeUndefined();
+    expect(f.read).toHaveBeenCalledTimes(2);
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['active', { goal: { ...saved, status: 'active' } }],
+    ['wrong objective', { goal: { ...saved, objective: 'Other work' } }],
+    ['missing stamp', { goal: { ...saved, codexCreatedAt: undefined } }],
+    ['changed queue', { items: [] }],
+    ['truncated readback', { truncated: true }],
+  ] satisfies [string, Partial<CodexNativeQueueResult>][])('withholds the receipt on %s readback', async (_case, change) => {
+    const f = await writableFixture();
+    const reviewed = await f.service.status(ID);
+    f.mutate.mockResolvedValueOnce({ items: reviewed.items, ownerRevision: 'saved-revision', goal: saved, ...change });
+    await expect(f.service.createTeamGoal(source, objective, reviewed.revision!, () => true)).resolves.toBeUndefined();
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['unchanged native revision', 'lost acknowledgement'] as const)('prevents replay after %s', async issue => {
+    const f = await writableFixture();
+    const reviewed = await f.service.status(ID);
+    if (issue === 'lost acknowledgement') f.mutate.mockRejectedValueOnce(new CodexNativeMutationError('unknown'));
+    else f.mutate.mockResolvedValueOnce({ items: reviewed.items, ownerRevision: 'native-source-revision', goal: saved });
+    const create = () => f.service.createTeamGoal(source, objective, reviewed.revision!, () => true);
+    await expect(create()).rejects.toMatchObject({ reason: 'unknown' });
+    await expect(create()).resolves.toBeUndefined();
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks the Team route at owner dispatch and discards a late confirmation on revocation', async () => {
+    const f = await writableFixture(), pending = deferred<CodexNativeQueueResult>();
+    const reviewed = await f.service.status(ID);
+    let inScope = true;
+    f.mutate.mockReturnValueOnce(pending.promise);
+    const create = f.service.createTeamGoal(source, objective, reviewed.revision!, () => inScope);
+    await vi.waitFor(() => expect(f.mutate).toHaveBeenCalledOnce());
+    inScope = false;
+    await expect(f.mutate.mock.calls[0]![3]()).resolves.toBe(false);
+    pending.resolve({ items: reviewed.items, ownerRevision: 'saved-revision', goal: saved });
+    await expect(create).resolves.toBeUndefined();
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+});
+
+describe('reviewed Team prompt synchronization with Codex', () => {
+  const target = { sourceId: 'codex' as const, sessionId: ID, threadId: THREAD };
+  const operations = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'] as const;
+  const owner = { ...result(), goal: null, addEnabled: true, ownerRevision: 'before', [codexOwnerContinuity]: 'verified-owner' };
+
+  it.each(['same owner', 'replaced owner', 'revoked permission'] as const)('continues on a fresh revision with %s', async mode => {
+    const f = await writableFixture();
+    let native = owner;
+    f.readOwner.mockImplementation(async () => native);
+    f.mutate.mockImplementation(async (_options, input, _revision, authorize) => {
+      expect(await authorize()).toBe(true);
+      if (input.action !== 'add') throw new Error('Unexpected mutation');
+      const id = `item-${native.items.length}`;
+      native = { ...native, ownerRevision: id, items: [...native.items, { id, text: input.text, nonTextItems: 0 }] };
+      return native;
+    });
+    const first = await f.service.status(ID);
+    const send = await f.service.prepareTeamPromptSync(target, first.revision!, () => true);
+    expect(send).toBeTypeOf('function');
+    expect(JSON.stringify(first)).not.toContain('verified-owner');
+    await expect(send!('First prompt', first.revision!, () => true, operations[0])).resolves.toEqual({ outcome: 'confirmed', nativeItemId: 'item-1' });
+    if (mode === 'replaced owner') native = { ...native, ownerRevision: 'replacement', [codexOwnerContinuity]: 'other' };
+    const second = await f.service.status(ID, { fresh: true });
+    if (mode === 'revoked permission') f.allow(false);
+    await expect(send!('Second prompt', second.revision!, () => true, operations[1])).resolves.toEqual(mode === 'same owner'
+      ? { outcome: 'confirmed', nativeItemId: 'item-2' } : 'changed');
+    expect(f.mutate.mock.calls.map(([options]) => [options.handoffOperationId, options.expectedContinuity])).toEqual(mode === 'same owner'
+      ? operations.map(id => [id, 'verified-owner']) : [[operations[0], 'verified-owner']]);
+  });
+
+  it('requires the reviewed revision and a verified owner proof to prepare a batch', async () => {
+    const f = await writableFixture();
+    f.readOwner.mockResolvedValue(owner);
+    const { revision } = await f.service.status(ID);
+    await expect(f.service.prepareTeamPromptSync(target, '0'.repeat(64), () => true)).resolves.toBeUndefined();
+    f.readOwner.mockResolvedValue({ ...owner, [codexOwnerContinuity]: undefined });
+    await expect(f.service.prepareTeamPromptSync(target, revision!, () => true)).resolves.toBeUndefined();
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+});
 
 describe('paused Team moves into Codex', () => {
   const target = { sourceId: 'codex' as const, sessionId: ID, threadId: THREAD };
@@ -60,6 +190,71 @@ describe('paused Team moves into Codex', () => {
       expect(f.mutate).toHaveBeenCalledTimes(1);
       expect(f.mutate.mock.calls[0]?.[1]).toEqual({ action: 'add', text, revision });
     });
+  const operationId = '22222222-2222-4222-8222-222222222222';
+
+  it('binds the host handoff ID only after reviewing the target and revision', async () => {
+    const f = await writableFixture();
+    f.readOwner.mockResolvedValue(owner);
+    const { revision } = await f.service.status(ID);
+    expect(await f.service.handoff(target, text, revision!, () => true, undefined, 'malformed')).toBe('changed');
+    expect(f.mutate).not.toHaveBeenCalled();
+    f.mutate.mockResolvedValue({ ...owner, ownerRevision: 'after', items: [...owner.items, added] });
+    expect(await f.service.handoff(target, text, revision!, () => true, undefined, operationId)).toBe('confirmed');
+    expect(f.mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requirePendingAppend: true, handoffOperationId: operationId }),
+      { action: 'add', text, revision }, 'before', expect.any(Function));
+    const projected = await f.service.status(ID);
+    expect(JSON.stringify(projected)).not.toContain(operationId);
+    const publicInput = { action: 'add' as const, text: 'Separate prompt', revision: projected.revision!, operationId };
+    await f.service.mutate(ID, publicInput);
+    expect(f.mutate.mock.calls[1]?.[0]).not.toHaveProperty('handoffOperationId');
+    expect(f.mutate.mock.calls[1]?.[1]).not.toHaveProperty('operationId');
+  });
+
+  it('reads pending evidence fresh without the display cache, fallback or a new write', async () => {
+    const f = await writableFixture();
+    const check = () => f.service.pendingTeamHandoff(target, text, operationId, () => true);
+    f.readPendingHandoff.mockResolvedValue('receipt-item');
+    await expect(check()).resolves.toBe('receipt-item');
+    await expect(check()).resolves.toBe('receipt-item');
+    expect(f.readPendingHandoff).toHaveBeenCalledTimes(2);
+    expect(f.readPendingHandoff).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, codexHome: f.root,
+      transcriptPath: path.join(f.root, 'rollout.jsonl'), signal: expect.any(AbortSignal) }), operationId, text);
+    expect(f.readOwner).not.toHaveBeenCalled();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.mutate).not.toHaveBeenCalled();
+
+    f.allow(false);
+    await expect(check()).resolves.toBeUndefined();
+    f.allow(true);
+    await expect(f.service.pendingTeamHandoff({ ...target, threadId: 'other' }, text, operationId, () => true)).resolves.toBeUndefined();
+    await expect(f.service.pendingTeamHandoff(target, text, 'malformed', () => true)).resolves.toBeUndefined();
+    await expect(f.service.pendingTeamHandoff(target, '/command', operationId, () => true)).resolves.toBeUndefined();
+    expect(f.readPendingHandoff).toHaveBeenCalledTimes(2);
+    f.readPendingHandoff.mockRejectedValueOnce(new CodexNativeQueueError());
+    await expect(check()).resolves.toBeUndefined();
+    expect(f.read).not.toHaveBeenCalled();
+  });
+
+  it.each(['privacy', 'owner change', 'route revoked', 'write permission', 'watch dropped'] as const)('discards a pending handoff receipt after %s changes during the read', async mode => {
+      const f = await writableFixture(), pendingRead = deferred<string | undefined>();
+      let inRoute = true;
+      f.readPendingHandoff.mockReturnValueOnce(pendingRead.promise);
+      const check = () => f.service.pendingTeamHandoff(target, text, operationId, () => inRoute);
+      const pending = check();
+      await vi.waitFor(() => expect(f.readPendingHandoff).toHaveBeenCalledOnce());
+      expect(await check()).toBeUndefined();
+      let dropping: Promise<void> | undefined;
+      if (mode === 'privacy') { f.privacy(true); f.service.invalidatePrivacy(); }
+      if (mode === 'owner change') f.change({ ...f.source(), sourceFingerprint: 'replaced-rollout' });
+      if (mode === 'route revoked') inRoute = false;
+      if (mode === 'write permission') f.allow(false);
+      if (mode === 'watch dropped') dropping = f.service.drop(ID);
+      pendingRead.resolve('receipt-item');
+      await expect(pending).resolves.toBeUndefined();
+      await dropping;
+      expect(f.mutate).not.toHaveBeenCalled();
+    });
+
   it('rejects stale grants, changed identities, duplicates and revoked routes before dispatch', async () => {
     const f = await writableFixture();
     f.readOwner.mockResolvedValue(owner);

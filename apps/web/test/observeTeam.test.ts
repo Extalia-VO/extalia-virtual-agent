@@ -125,6 +125,36 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
 }
 
 describe('ObserveTeam helpers', () => {
+  it.each(['en', 'id'] as const)('offers explicit supervisor activation on first save and keeps existing routing opt-in (%s)', language => {
+    const t = MESSAGES[language];
+    const snapshot = { ...BASE_SNAPSHOT, supervisor: null, workers: [], queue: [], runs: [] };
+    const html = renderView({ t, snapshot, draft: savedTeamPolicy(BASE_SNAPSHOT) });
+    expect(html).toContain(t.observeTeam.defaultForObserveHint);
+    expect(html).toContain(t.observeTeam.saveAndActivate);
+    expect(html).toContain(t.observeTeam.recipientSaveOnly);
+    expect(renderView({ t })).not.toContain(t.observeTeam.saveAndActivate);
+    expect(renderView({ t, snapshot, draft: savedTeamPolicy(snapshot) })).not.toContain(t.observeTeam.saveAndActivate);
+  });
+
+  it.each(['en', 'id'] as const)('distinguishes changing recipients from changing the default destination (%s)', language => {
+    const t = MESSAGES[language];
+    const source = { sessionId: 'observed', threadId: 'conversation', sourceId: 'codex' as const };
+    const snapshot = { ...BASE_SNAPSHOT, queueFeedReview: true as const, queueRecipientReview: true as const,
+      workspaceId: 'workspace', routeKey: 'route', queuePaused: false, queue: [], sourceFeeds: [{ source }] };
+    const changed = swapTeamRoles(snapshot, snapshot.workers[0]!);
+    const options = { t, snapshot, onApplyRecipients: vi.fn(), draft: changed };
+    const review = renderView(options);
+    expect(review).toContain(t.observeTeam.recipientReviewFeeds(1));
+    expect(review).toContain(t.observeTeam.feedPolicyReview);
+    expect(review).not.toContain(t.observeTeam.recipientReview(0));
+    const same = renderView({ ...options, draft: { ...savedTeamPolicy(snapshot), defaultForObserve: true } });
+    expect(same).toContain(t.observeTeam.feedRoutingKept);
+    expect(same).not.toContain(t.observeTeam.feedPolicyChange);
+    expect(same).not.toContain(t.observeTeam.recipientReviewFeeds(1));
+    const old = renderView({ ...options, snapshot: { ...snapshot, queueFeedReview: undefined } });
+    expect(old).toContain(t.observeTeam.feedPolicyChange);
+    expect(old).not.toContain(t.observeTeam.recipientReviewFeeds(1));
+  });
   it('keeps a normal save separate from reviewing queued recipients and offers the saved team after a change', () => {
     const row = { id: 'queued-item', goal: 'Review the status page', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
     const snapshot: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', routeKey: 'route', queuePaused: true,

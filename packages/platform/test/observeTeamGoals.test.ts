@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   queuedGoalOutcome, validTeamSourceClosure, teamHandoffGrant, validTeamHandoffTarget, validTeamHandoffText, editableTeamCodexSource, linkedCodexGoalState, linkedPromptMissing, linkedTeamQueueOrder, linkedTeamReorder, linkedTeamGoalState, projectLinkedTeamQueueOrder, teamCodexGoalControl, teamSourceInbox, teamSourceText, validatedTeamProgress, validHoldablePrompt, validTeamSourceLink, withdrawableTeamSource,
-  type TeamQueuedGoal, type TeamRun, type TeamSourceLink,
+  projectTeamFeedMirror, teamPromptSyncPlan, teamQueueGoalLink, teamFeedKey, teamFeedSnapshot, teamGoalFeedSnapshot, validTeamFeedSource, type TeamFeedSource, type TeamQueuedGoal, type TeamRun, type TeamSourceLink, type ObserveTeamSnapshot,
 } from '../src/observeTeam.js';
 import type { ObservedCodexNativeGoal, ObservedCodexNativeQueueStatus } from '../src/observedCodexNativeQueue.js';
 
@@ -37,6 +37,87 @@ const agy = { ...claude, sourceId: 'antigravity', goalId: 'a'.repeat(64) } as co
 const observed = (link: TeamSourceLink, status: ObservedCodexNativeGoal['status']): ObservedCodexNativeQueueStatus => ({
   state: 'ready', sessionId: link.sessionId, threadId: link.threadId, items: [], writeEnabled: true, revision: 'b'.repeat(64),
   goal: { objective: goal, status, instanceId: link.goalId, codexCreatedAt: link.codexCreatedAt },
+});
+
+describe('reviewing outbound Team prompts', () => {
+  const supervisor = { id: 'codex', model: 'sample' };
+  const row = (id: string, text: string) => ({ id, goal: text, supervisor, workers: [] });
+  const queue = [row('local-a', 'First'), row('local-b', 'Second'), row('local-c', 'Last')];
+  const team: ObserveTeamSnapshot = { queue, queuePromptLink: true, queuePromptAppend: true, queuePaused: true, revision: 4,
+    supervisor, workers: [], runs: [], runtimes: [] };
+  const first = { id: 'native-a', text: 'First', nonTextItems: 0 };
+  const status = { ...observed(codex, 'active'), goal: null, items: [first], addEnabled: true };
+
+  it('distinguishes links from appends and keeps the selected Team order', () => {
+    const result = teamPromptSyncPlan(team, 'codex', status, ['local-c', 'local-a']);
+    const source = { sourceId: 'codex', sessionId: 'observed', threadId: 'thread' };
+    expect(result).toEqual({ source, entries: [{ itemId: 'local-a', goal: 'First', nativeId: 'native-a' },
+      { itemId: 'local-c', goal: 'Last' }], append: { target: source, revision: status.revision } });
+    for (const ids of [[], ['unknown'], ['local-b', 'local-b'], ['local-c', 'unknown']])
+      expect(teamPromptSyncPlan(team, 'codex', status, ids)).toBeUndefined();
+    const full = { ...status, items: Array.from({ length: 49 }, (_, index) => ({ ...first, id: String(index), text: 'Task ' + index })) };
+    expect(teamPromptSyncPlan(team, 'codex', full)?.entries).toHaveLength(3);
+    expect(teamPromptSyncPlan(team, 'codex', full, ['local-b', 'local-c'])).toBeUndefined();
+    expect(teamPromptSyncPlan(team, 'codex', full, ['local-b'])?.entries).toHaveLength(1);
+  });
+
+  it('supports exact read-only Claude links and requires a complete Antigravity queue with a pinned model for new prompts', () => {
+    const paired = { ...status, claudeHandoff: { revision: 'c'.repeat(64) } };
+    const existing = teamPromptSyncPlan(team, 'claude-code', paired);
+    expect(existing?.entries).toEqual([{ itemId: 'local-a', goal: 'First', nativeId: first.id }]);
+    expect(existing?.append).toBeUndefined();
+    const active = { ...status, antigravityEnqueue: { revision: 'a'.repeat(64), model: 'worker' } };
+    expect(teamPromptSyncPlan(team, 'antigravity', active)).toBeUndefined();
+    const full = { ...active, antigravityQueueComplete: true as const };
+    expect(teamPromptSyncPlan(team, 'antigravity', full)?.append?.target.model).toBe('worker');
+    expect(teamPromptSyncPlan(team, 'antigravity', { ...full, antigravityEnqueue: undefined })?.entries).toHaveLength(1);
+  });
+
+  it('never substitutes a send for an ineligible, mixed, truncated, held or ambiguous native match', () => {
+    const selected = ['local-a'];
+    for (const items of [[first, { ...first, id: 'extra' }], [first, first], [{ ...first, text: 'First ' }],
+      [{ ...first, nonTextItems: 1 }], [{ ...first, truncated: true }]])
+      expect(teamPromptSyncPlan(team, 'codex', { ...status, items }, selected)).toBeUndefined();
+    for (const patch of [{ queueUnavailable: true }, { truncated: true }, { goal: undefined }])
+      expect(teamPromptSyncPlan(team, 'codex', { ...status, ...patch }, selected)).toBeUndefined();
+    const linked = { ...queue[0]!, source: { sourceId: 'codex' as const, sessionId: 'observed', threadId: 'thread', itemId: first.id } };
+    expect(teamPromptSyncPlan({ ...team, heldPrompts: [{ item: { ...linked, id: 'old' }, position: 1, observedAt: 1 }] },
+      'codex', status, selected)).toBeUndefined();
+    expect(teamPromptSyncPlan({ ...team, queue: [...queue, row('again', 'First')] }, 'codex', status, selected)).toBeUndefined();
+    expect(teamPromptSyncPlan({ ...team, queuePaused: false }, 'codex', status)).toBeUndefined();
+    expect(teamPromptSyncPlan({ ...team, queuePromptAppend: undefined }, 'codex', status, ['local-b'])).toBeUndefined();
+  });
+});
+
+describe('linking an existing Team goal', () => {
+  it('offers a new paused goal only for a positively empty, writable Codex slot', () => {
+    const empty = { ...observed(codex, 'active'), goal: null };
+    expect(teamQueueGoalLink({ goal }, 'codex', empty)).toEqual({ kind: 'create', sourceRevision: empty.revision,
+      source: { sourceId: 'codex', sessionId: 'observed', threadId: 'thread' } });
+    for (const patch of [{ goal: undefined }, { revision: 'expired' }, { writeEnabled: false }, { queueUnavailable: true },
+      { truncated: true }, { sessionId: '' }, { threadId: ' ' }])
+      expect(teamQueueGoalLink({ goal }, 'codex', { ...empty, ...patch })).toBeUndefined();
+    for (const sourceId of ['claude-code', 'antigravity'] as const)
+      expect(teamQueueGoalLink({ goal }, sourceId, empty)).toBeUndefined();
+    for (const text of ['!run', '/goal', '[Attached file: report]', 'x'.repeat(4001)])
+      expect(teamQueueGoalLink({ goal: text }, 'codex', empty)).toBeUndefined();
+    expect(teamQueueGoalLink({ goal, source: agy }, 'codex', empty)).toBeUndefined();
+  });
+
+  it('requires exact text and an identified eligible goal, independently of prompt access', () => {
+    for (const source of [codex, agy, { ...claude, goalId: '12345678-abcd-abcd-abcd-123456789abc' }]) {
+      const status = { ...observed(source, 'active'), queueUnavailable: true, writeEnabled: false };
+      const derive = (snapshot: ObservedCodexNativeQueueStatus) => teamQueueGoalLink({ goal }, source.sourceId, snapshot);
+      expect(derive(status)).toEqual({ kind: 'link', status: 'active', source });
+      expect(derive(observed(source, 'paused'))).toEqual(source.sourceId === 'codex'
+        ? { kind: 'link', status: 'paused', source } : undefined);
+      for (const patch of [{ objective: goal + ' ' }, { objective: goal + ' changed' }, { truncated: true },
+        { codexCreatedAt: undefined, instanceId: undefined }])
+        expect(derive({ ...status, goal: { ...status.goal!, ...patch } })).toBeUndefined();
+      for (const state of ['complete', 'usageLimited', 'budgetLimited', 'blocked', 'cancelled'] as const)
+        expect(derive(observed(source, state))).toBeUndefined();
+    }
+  });
 });
 
 describe('verified absence of a linked prompt', () => {
@@ -342,6 +423,133 @@ describe('live supervisor inbox', () => {
     expect(validatedTeamProgress({ ...snapshot, items: items.filter(row => row.id !== 'second') }, 'codex')).toBeUndefined();
     expect(validatedTeamProgress({ ...snapshot, teamProgress: { ...teamProgress, entries: [{ state: 'held' }] } }, 'codex'))
       .toBeUndefined();
+  });
+});
+
+describe('native source feeds', () => {
+  const source: TeamFeedSource = { sourceId: 'codex', sessionId: codex.sessionId, threadId: codex.threadId };
+  const status = observed(codex, 'active');
+  const text = (id: string, value = id) => ({ id, text: value, nonTextItems: 0 });
+  const key = (itemId: string) => teamFeedKey({ ...source, itemId });
+
+  const policy = { supervisor: { id: 'lead', model: 'supervisor' }, workers: [{ id: 'reviewer', model: 'worker' }] };
+  const row = (id: string, link?: TeamSourceLink): TeamQueuedGoal => ({ id, source: link, goal: 'Before ' + id, ...policy });
+
+  it.each([codex, { ...claude, goalId: '00000000-0000-4000-8000-000000000004' }, agy])(
+    'mirrors active goal text and native prompt slots together without moving unrelated work for $sourceId', link => {
+      const { sourceId, sessionId, threadId } = link;
+      const feed = { sourceId, sessionId, threadId };
+      const snapshot = { ...observed(link, 'active'), antigravityQueueComplete: true as const,
+        items: [text('b', 'Revised B'), text('ignored'), text('a', 'Revised A')] };
+      const queue = [row('A', { ...feed, itemId: 'a' }), row('goal', link), row('local'),
+        row('unrelated', { ...feed, threadId: 'other', itemId: 'b' }), row('B', { ...feed, itemId: 'b' })];
+      const next = projectTeamFeedMirror(queue, policy, feed, snapshot)!;
+      expect(next.map(item => [item.id, item.goal])).toEqual([['B', 'Revised B'], ['goal', goal], ['local', 'Before local'],
+        ['unrelated', 'Before unrelated'], ['A', 'Revised A']]);
+      expect(next[0]?.workers).toBe(queue[4]?.workers);
+      expect(next[1]?.source).toBe(link);
+      expect(next[2]).toBe(queue[2]);
+      expect(next[3]).toBe(queue[3]);
+      expect(queue[0]?.goal).toBe('Before A');
+      expect(projectTeamFeedMirror(next, policy, feed, snapshot)).toBe(next);
+    });
+
+  it('rejects ambiguous, inactive or substituted work instead of updating a partial batch', () => {
+    const a = row('A', { ...source, itemId: 'a' });
+    const queue = [a, row('goal', codex)];
+    const data = { ...status, items: [text('a', 'Revised')] };
+    for (const patch of [
+      { goal: null }, { goal: observed(codex, 'paused').goal }, { goal: observed({ ...codex, codexCreatedAt: 456 }, 'active').goal },
+      { items: [] }, { items: [text('a'), text('a')] }, { items: [text('a', '/goal')] },
+      { items: [{ ...text('a'), nonTextItems: 1 }] }, { truncated: true },
+    ]) expect(projectTeamFeedMirror(queue, policy, source, { ...data, ...patch })).toBeUndefined();
+    expect(projectTeamFeedMirror(queue, { ...policy, workers: [] }, source, data)).toBeUndefined();
+    expect(projectTeamFeedMirror([...queue, { ...a, id: 'B' }], policy, source, data)).toBeUndefined();
+    expect(projectTeamFeedMirror([...queue, row('A')], policy, source, data)).toBeUndefined();
+    expect(projectTeamFeedMirror([row('legacy', source)], policy, source, data)).toBeUndefined();
+  });
+
+  it.each([codex, { ...claude, goalId: '00000000-0000-4000-8000-000000000004' }, agy])(
+    'isolates goal evidence from incomplete prompts without weakening full feeds for $sourceId', link => {
+      const { sourceId, sessionId, threadId } = link;
+      const source = { sourceId, sessionId, threadId };
+      const active = { ...observed(link, 'active'), queueUnavailable: true, items: [text('ignored')] };
+      expect(teamFeedSnapshot(source, active)).toBeUndefined();
+      expect(teamGoalFeedSnapshot(source, active)).toEqual({ keys: [teamFeedKey(link)],
+        candidates: [{ key: teamFeedKey(link), source: link, goal }] });
+      expect(teamGoalFeedSnapshot(source, observed(link, 'complete'))).toEqual({ keys: [teamFeedKey(link)], candidates: [] });
+      for (const patch of [{ state: 'private' as const }, { threadId: 'other' }, { sessionId: 'other' }, { goal: undefined },
+        { goal: { ...active.goal!, truncated: true } }, { goal: { ...active.goal!, objective: ' /clear' } },
+        { goal: { ...active.goal!, objective: '[ Attached file : note]' } }, { goal: { ...active.goal!, objective: ' ' } },
+        { goal: { ...active.goal!, instanceId: undefined, codexCreatedAt: undefined } }])
+        expect(teamGoalFeedSnapshot(source, { ...active, ...patch })).toBeUndefined();
+    });
+
+  it('records every identity and keeps eligible text in native order without provider progress', () => {
+    const items = [text('z', '  Last ID first  '), text('command', ' /goal finish'), text('shell', '!ls'),
+      { ...text('media', ''), nonTextItems: 1, attachments: [{ kind: 'file' as const }] },
+      text('attachment-placeholder', '[ Attached file : example]'), text('too-long', 'a'.repeat(8001)), text('a', 'First ID last')];
+    const teamProgress = { workspaceId: 'workspace', sourceId: 'codex' as const, revision: 1,
+      entries: [{ itemId: 'z', state: 'queued' as const }] };
+    const baseline = teamFeedSnapshot(source, { ...status, items, teamProgress });
+    const goalKey = teamFeedKey(codex);
+    expect(baseline).toEqual({ keys: [goalKey, ...items.map(({ id }) => key(id))], candidates: [
+      { key: goalKey, source: codex, goal },
+      { key: key('z'), source: { ...source, itemId: 'z' }, goal: 'Last ID first' },
+      { key: key('a'), source: { ...source, itemId: 'a' }, goal: 'First ID last' },
+    ] });
+    const edited = teamFeedSnapshot(source, { ...observed(codex, 'paused'),
+      items: [text('command', 'An edited command'), text('media', 'An edited attachment'), text('new', 'A new prompt')] });
+    expect(edited?.keys).toEqual([goalKey, key('command'), key('media'), key('new')]);
+    expect(edited?.candidates.filter(entry => !baseline?.keys.includes(entry.key)).map(entry => entry.goal)).toEqual(['A new prompt']);
+    const replacement = teamFeedSnapshot(source, observed({ ...codex, codexCreatedAt: 124 }, 'active'));
+    expect(replacement?.candidates[0]?.key).not.toBe(goalKey);
+  });
+
+  it('validates the exact source and rejects incomplete, duplicate, and unstable queue snapshots', () => {
+    for (const invalid of [undefined, [], { ...source, sourceId: 'other' }, { ...source, itemId: 'extra' },
+      { ...source, sessionId: ' observed' }, { ...source, threadId: 'thread\u007f' }, { ...source, sessionId: 'a'.repeat(257) }]) {
+      expect(validTeamFeedSource(invalid)).toBe(false);
+      expect(teamFeedSnapshot(invalid as TeamFeedSource, status)).toBeUndefined();
+    }
+    expect(validTeamFeedSource(source)).toBe(true);
+    expect(teamFeedSnapshot(source)).toBeUndefined();
+    for (const patch of [{ sessionId: 'other' }, { threadId: 'other' }, { state: 'private' as const },
+      { queueUnavailable: true }, { truncated: true }, { items: Array<ObservedCodexNativeQueueStatus['items'][number]>(1) },
+      { items: Array.from({ length: 51 }, (_, index) => text('row-' + index)) },
+      { items: [text('same'), text('same', 'Same ID, different text')] }, { items: [text('')] },
+      { items: [text(' leading-space')] }, { items: [{ ...text('row'), truncated: true }] },
+      { items: [{ ...text('row'), nonTextItems: -1 }] }, { items: [{ ...text('row'), attachments: [{ kind: 'file' as const }] }] },
+    ]) expect(teamFeedSnapshot(source, { ...status, ...patch })).toBeUndefined();
+    const antigravity = { ...source, sourceId: 'antigravity' as const };
+    const complete = { ...status, goal: undefined, antigravityQueueComplete: true as const };
+    for (const id of ['queuedMessages-0', 'queuedUserInputs-1', 'step-2', 'event-3']) {
+      expect(teamFeedKey({ ...antigravity, itemId: id })).toBeUndefined();
+      expect(teamFeedSnapshot(antigravity, { ...complete, items: [text(id)] })).toBeUndefined();
+    }
+    expect(teamFeedSnapshot(antigravity, { ...complete, antigravityQueueComplete: undefined })).toBeUndefined();
+    expect(teamFeedSnapshot(antigravity, complete)).toEqual({ keys: [], candidates: [] });
+  });
+
+  it('requires Codex to confirm an empty goal and tracks inactive identified goals', () => {
+    expect(teamFeedSnapshot(source, { ...status, goal: undefined })).toBeUndefined();
+    expect(teamFeedSnapshot(source, { ...status, goal: null })).toEqual({ keys: [], candidates: [] });
+    const legacy = { ...status, goal: { status: 'active' as const, objective: goal } };
+    expect(teamFeedKey(source)).toBeUndefined();
+    expect(teamFeedSnapshot(source, legacy)).toBeUndefined();
+    const cl = { ...claude, goalId: '00000000-0000-4000-8000-000000000004' };
+    const ag = { sourceId: agy.sourceId, sessionId: agy.sessionId, threadId: agy.threadId };
+    expect(teamFeedSnapshot(claude, { ...observed(cl, 'complete'), items: [text('event-19', 'Journal input')] })).toEqual({
+      keys: [teamFeedKey(cl), teamFeedKey({ ...claude, itemId: 'event-19' })],
+      candidates: [{ key: teamFeedKey({ ...claude, itemId: 'event-19' }), source: { ...claude, itemId: 'event-19' }, goal: 'Journal input' }],
+    });
+    const paused = teamFeedSnapshot(source, observed(codex, 'paused'));
+    expect(paused).toEqual({ keys: [teamFeedKey(codex)], candidates: [] });
+    expect(teamFeedSnapshot(source, status)?.candidates[0]?.key).toBe(paused?.keys[0]);
+    expect(teamFeedSnapshot(ag, { ...observed(agy, 'cancelled'), antigravityQueueComplete: true }))
+      .toEqual({ keys: [teamFeedKey(agy)], candidates: [] });
+    expect(teamFeedKey({ ...source, itemId: String(codex.codexCreatedAt) })).not.toBe(teamFeedKey(codex));
+    expect(teamFeedKey({ ...source, itemId: 'same' })).not.toBe(teamFeedKey({ ...claude, itemId: 'same' }));
   });
 });
 

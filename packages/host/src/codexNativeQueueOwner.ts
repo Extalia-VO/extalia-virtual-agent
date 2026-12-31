@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { ObservedCodexNativeQueueMutation } from '@extalia/platform';
+import { validTeamHandoffText, type ObservedCodexNativeQueueMutation } from '@extalia/platform';
 import { CODEX_NATIVE_GOAL_LIMIT, CodexNativeQueueError, projectCodexNativeGoal, projectCodexNativeQueue,
   type CodexNativeQueueOptions, type CodexNativeQueueResult } from './codexNativeQueue.js';
 import { createCodexObservedRpc, type CodexObservedRpc } from './codexObservedControl.js';
@@ -10,6 +10,11 @@ type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : undefined;
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && value.trim().length > 0 && !value.includes('\0');
 const effects = new Set(['thread/queue/changed', 'thread/goal/updated', 'thread/goal/cleared', 'thread/status/changed', 'thread/closed']);
+const routingEffects = new Set(['thread/settings/updated', 'model/rerouted']);
+
+/** The proof is kept in the host result and omitted from the public queue projection. */
+export const codexOwnerContinuity = Symbol('codexOwnerContinuity');
+export type CodexNativeOwnerResult = CodexNativeQueueResult & { [codexOwnerContinuity]?: string };
 
 export class CodexNativeMutationError extends Error {
   constructor(readonly reason: 'stale' | 'unavailable' | 'input' | 'unknown', message?: string) {
@@ -20,6 +25,10 @@ export class CodexNativeMutationError extends Error {
 }
 
 export interface CodexNativeOwnerOptions extends CodexNativeQueueOptions { transcriptPath: string }
+
+export function validCodexHandoffOperationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
 interface SocketPin { path: string; identity: string }
 
 async function ownerSocket(codexHome: string): Promise<SocketPin> {
@@ -53,8 +62,9 @@ async function ownerSocket(codexHome: string): Promise<SocketPin> {
 interface Owner {
   rpc: CodexObservedRpc;
   pin: SocketPin;
-  active: boolean;
+  thread: OwnerThread;
   changed(): boolean;
+  routingChanged(): boolean;
 }
 
 async function requireLoadedThread(rpc: CodexObservedRpc, threadId: string): Promise<void> {
@@ -72,18 +82,25 @@ async function requireLoadedThread(rpc: CodexObservedRpc, threadId: string): Pro
   throw new CodexNativeQueueError();
 }
 
-async function activeOwnerThread(rpc: CodexObservedRpc, options: CodexNativeOwnerOptions): Promise<boolean> {
+interface OwnerThread { active: boolean; model?: string; provider?: string }
+
+async function readOwnerThread(rpc: CodexObservedRpc, options: CodexNativeOwnerOptions): Promise<OwnerThread> {
   const thread = object(object(await rpc.request('thread/read', { threadId: options.threadId, includeTurns: false }))?.thread);
   // UUID ownership alone is insufficient when a Codex profile was copied.
   const status = object(thread?.status)?.type;
   if (thread?.id !== options.threadId || status !== 'idle' && status !== 'active' && status !== 'systemError' || !text(thread.path, 4096)
     || !path.isAbsolute(thread.path) || await realpath(thread.path) !== options.transcriptPath
     || options.cwd && (typeof thread.cwd !== 'string' || path.normalize(thread.cwd) !== path.normalize(options.cwd))) throw new CodexNativeQueueError();
-  return status === 'active';
+  return { active: status === 'active', model: text(thread.model, 256) ? thread.model : undefined,
+    provider: text(thread.modelProvider, 256) ? thread.modelProvider : undefined };
+}
+
+function ownerContinuity(pin: SocketPin, thread: OwnerThread): string | undefined {
+  if (thread.model && thread.provider) return createHash('sha256').update(JSON.stringify([pin.identity, thread.model, thread.provider])).digest('hex');
 }
 
 async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner) => Promise<T>): Promise<T> {
-  let rpc: CodexObservedRpc | undefined, aborted = false, notifications = 0, changed = false;
+  let rpc: CodexObservedRpc | undefined, aborted = false, notifications = 0, changed = false, routingChanged = false;
   const abort = () => { aborted = true; void rpc?.close().catch(() => undefined); };
   const timer = setTimeout(abort, 10_000);
   options.signal?.addEventListener('abort', abort, { once: true });
@@ -96,17 +113,20 @@ async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner
       onClose: () => { aborted = true; }, onMessage: value => {
         const event = object(value);
         if (!event || event.id !== undefined || ++notifications > 128) { abort(); return; }
-        if (typeof event.method === 'string' && effects.has(event.method) && object(event.params)?.threadId === options.threadId) changed = true;
+        if (typeof event.method === 'string' && object(event.params)?.threadId === options.threadId) {
+          if (effects.has(event.method)) changed = true;
+          if (routingEffects.has(event.method)) routingChanged = true;
+        }
       } });
     check();
     await rpc.request('initialize', { clientInfo: { name: 'extalia_native_queue', version: '1' }, capabilities: { experimentalApi: true } });
     await rpc.notify('initialized', {});
     await requireLoadedThread(rpc, options.threadId);
-    const active = await activeOwnerThread(rpc, options);
+    const thread = await readOwnerThread(rpc, options);
     if ((await ownerSocket(options.codexHome)).identity !== pin.identity) throw new CodexNativeQueueError();
     check();
     changed = false;
-    return await run({ rpc, pin, active, changed: () => aborted || changed || options.signal?.aborted === true });
+    return await run({ rpc, pin, thread, changed: () => aborted || changed || options.signal?.aborted === true, routingChanged: () => routingChanged });
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
@@ -115,30 +135,33 @@ async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner
 }
 
 interface OwnerSnapshot {
-  result: CodexNativeQueueResult;
+  result: CodexNativeOwnerResult;
   rows: ObjectValue[];
   rawGoal: ObjectValue | undefined;
 }
 
-async function readOwner(owner: Owner, threadId: string, active = owner.active): Promise<OwnerSnapshot> {
+async function readOwner(owner: Owner, threadId: string, thread = owner.thread): Promise<OwnerSnapshot> {
   const queue = await owner.rpc.request('thread/queue/list', { threadId, limit: 50 });
-  const result = projectCodexNativeQueue(queue, true);
+  const result: CodexNativeOwnerResult = projectCodexNativeQueue(queue, true);
   const goal = await owner.rpc.request('thread/goal/get', { threadId }).catch(() => undefined);
   const projected = projectCodexNativeGoal(goal, threadId);
   if (projected !== undefined) result.goal = projected;
-  result.addEnabled = active;
+  result.addEnabled = thread.active;
   const rawGoal = object(object(goal)?.goal);
   // Accounting can advance during the same goal. Bind edits to its identity, objective, status and budget.
   const goalRevision = rawGoal && projected ? [rawGoal.threadId, rawGoal.createdAt, rawGoal.objective, rawGoal.status, rawGoal.tokenBudget] : projected;
   // Keep raw queue rows in the revision so changes to rich text, media or item metadata are detected.
-  result.ownerRevision = createHash('sha256').update(JSON.stringify([owner.pin.identity, queue, goalRevision])).digest('hex');
+  const continuity = ownerContinuity(owner.pin, thread);
+  if (continuity !== undefined) result[codexOwnerContinuity] = continuity;
+  result.ownerRevision = createHash('sha256').update(JSON.stringify([owner.pin.identity, queue, goalRevision,
+    ...(continuity === undefined ? [] : [continuity])])).digest('hex');
   return { result, rows: (queue as { data: ObjectValue[] }).data, rawGoal };
 }
 
-export function readCodexNativeQueueOwner(options: CodexNativeOwnerOptions): Promise<CodexNativeQueueResult> {
+export function readCodexNativeQueueOwner(options: CodexNativeOwnerOptions): Promise<CodexNativeOwnerResult> {
   return withOwner(options, async owner => {
     const { result } = await readOwner(owner, options.threadId);
-    if (owner.changed()) throw new CodexNativeQueueError();
+    if (owner.changed() || owner.routingChanged()) throw new CodexNativeQueueError();
     return result;
   });
 }
@@ -167,8 +190,8 @@ export function canReorderNativeQueue(result: CodexNativeQueueResult): boolean {
   return !result.truncated && result.items.every(item => item.editable === true);
 }
 
-function nativeRequest(threadId: string, { result: state, rawGoal }: OwnerSnapshot,
-  input: ObservedCodexNativeQueueMutation): { method: string; params: ObjectValue } {
+function nativeRequest(threadId: string, { result: state, rows, rawGoal }: OwnerSnapshot,
+  input: ObservedCodexNativeQueueMutation, handoffOperationId?: string): { method: string; params: ObjectValue } {
   const { action } = input;
   if (action === 'update' || action === 'delete') {
     const item = state.items.find(item => item.id === input.itemId);
@@ -179,7 +202,11 @@ function nativeRequest(threadId: string, { result: state, rawGoal }: OwnerSnapsh
   }
   if (action === 'add') {
     if (!state.addEnabled) throw new CodexNativeMutationError('unavailable', 'Codex native queue additions require an active turn.');
-    return { method: 'thread/queue/add', params: { threadId, clientUserMessageId: randomUUID(), input: [{ type: 'text', text: input.text, text_elements: [] }] } };
+    if (handoffOperationId !== undefined && (state.truncated
+      || rows.some(row => row.id === handoffOperationId || row.clientUserMessageId === handoffOperationId)))
+      throw new CodexNativeMutationError('stale');
+    return { method: 'thread/queue/add', params: { threadId, clientUserMessageId: handoffOperationId ?? randomUUID(),
+      input: [{ type: 'text', text: input.text, text_elements: [] }] } };
   }
   if (action === 'reorder') {
     const known = new Set(state.items.map(item => item.id));
@@ -215,8 +242,35 @@ function exactText(row: ObjectValue, expected: unknown): boolean {
     && (item.text_elements === undefined || Array.isArray(item.text_elements) && item.text_elements.length === 0);
 }
 
+function pendingHandoffItem({ result, rows }: OwnerSnapshot, operationId: string, goal: string): string | undefined {
+  if (result.truncated) return;
+  const candidates = rows.filter(row => row.id === operationId || row.clientUserMessageId === operationId);
+  const row = candidates[0];
+  if (candidates.length !== 1 || !row || row.clientUserMessageId !== operationId || row.id === operationId
+    || !text(row.id, 256) || row.id !== row.id.trim() || /\p{Cc}/u.test(row.id) || !exactText(row, goal)
+    || Object.keys(row).some(key => !['id', 'clientUserMessageId', 'input', 'responsesapiClientMetadata'].includes(key))) return;
+  // Reject aliases in either namespace before returning the native queue item ID.
+  if (rows.some(other => other !== row && (other.id === row.id || other.clientUserMessageId === row.id))) return;
+  const input = object((row.input as unknown[])[0]);
+  if (!input || Object.keys(input).some(key => key !== 'type' && key !== 'text' && key !== 'text_elements')) return;
+  return row.id;
+}
+
+/** Read pending receipt evidence from the verified owner without using the display cache or a fallback client. */
+export async function readCodexPendingHandoff(options: CodexNativeOwnerOptions, operationId: string, goal: string): Promise<string | undefined> {
+  if (!validCodexHandoffOperationId(operationId) || !validTeamHandoffText(goal)) return;
+  return withOwner(options, async owner => {
+    const snapshot = await readOwner(owner, options.threadId);
+    const itemId = pendingHandoffItem(snapshot, operationId, goal);
+    if (!itemId || owner.changed()) return;
+    await readOwnerThread(owner.rpc, options);
+    if ((await ownerSocket(options.codexHome)).identity === owner.pin.identity && !owner.changed()) return itemId;
+    return undefined;
+  });
+}
+
 function verifyMutationReply(input: ObservedCodexNativeQueueMutation, params: ObjectValue, reply: ObjectValue,
-  before: OwnerSnapshot): (after: OwnerSnapshot) => boolean {
+  before: OwnerSnapshot, requireEmptyGoal?: true): (after: OwnerSnapshot) => boolean {
   if (input.action === 'add' || input.action === 'update') {
     const row = object(reply.queuedSubmission);
     const clientId = input.action === 'add' ? params.clientUserMessageId : before.rows.find(item => item.id === input.itemId)?.clientUserMessageId;
@@ -257,34 +311,64 @@ function verifyMutationReply(input: ObservedCodexNativeQueueMutation, params: Ob
   const expectedObjective = input.action === 'saveGoal' ? input.objective : before.result.goal?.objective;
   const expectedStatus = params.status;
   const matches = (goal: CodexNativeQueueResult['goal']) => !!goal && !goal.truncated && goal.objective === expectedObjective && goal.status === expectedStatus;
-  if (!matches(projectCodexNativeGoal(reply, params.threadId as string))) throw new CodexNativeMutationError('unknown');
+  const acknowledged = projectCodexNativeGoal(reply, params.threadId as string);
+  if (!matches(acknowledged)) throw new CodexNativeMutationError('unknown');
+  if (requireEmptyGoal) {
+    const stamp = acknowledged?.codexCreatedAt;
+    if (!stamp || object(reply.goal)?.objective !== expectedObjective) throw new CodexNativeMutationError('unknown');
+    const beforeQueue = JSON.stringify(before.rows);
+    return after => matches(after.result.goal) && after.result.goal?.codexCreatedAt === stamp
+      && after.rawGoal?.objective === expectedObjective && !after.result.truncated && JSON.stringify(after.rows) === beforeQueue;
+  }
   return after => matches(after.result.goal);
 }
 
-export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions & { requirePendingAppend?: boolean }, value: ObservedCodexNativeQueueMutation,
-  expectedRevision: string, authorize: () => Promise<boolean>): Promise<CodexNativeQueueResult> {
-  const input = value.action === 'completeGoal' ? checkedNativeMutation(value) : value;
+export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions & { requirePendingAppend?: boolean; handoffOperationId?: string; requireEmptyGoal?: true;
+  expectedContinuity?: string },
+  value: ObservedCodexNativeQueueMutation, expectedRevision: string, authorize: () => Promise<boolean>): Promise<CodexNativeOwnerResult> {
+  const { handoffOperationId, requireEmptyGoal, expectedContinuity } = options;
+  if (requireEmptyGoal && (value.action !== 'saveGoal' || !validTeamHandoffText(value.objective))) throw new CodexNativeMutationError('input');
+  const input = value.action === 'completeGoal' || requireEmptyGoal ? checkedNativeMutation(value) : value;
+  if (handoffOperationId !== undefined && (options.requirePendingAppend !== true || input.action !== 'add'
+    || !validCodexHandoffOperationId(handoffOperationId) || !validTeamHandoffText(input.text))) throw new CodexNativeMutationError('input');
+  if (expectedContinuity !== undefined && handoffOperationId === undefined) throw new CodexNativeMutationError('input');
   let sent = false;
   try {
     return await withOwner(options, async owner => {
       const current = await readOwner(owner, options.threadId);
       if (current.result.ownerRevision !== expectedRevision || owner.changed()) throw new CodexNativeMutationError('stale');
-      const { method, params } = nativeRequest(options.threadId, current, input);
-      if (input.action === 'add' && !await activeOwnerThread(owner.rpc, options)) throw new CodexNativeMutationError('stale');
+      if (requireEmptyGoal && (current.result.goal !== null || current.result.truncated)) throw new CodexNativeMutationError('stale');
+      const { method, params } = nativeRequest(options.threadId, current, input, handoffOperationId);
+      const sameRouting = (continuity: string | undefined) => expectedContinuity === undefined || continuity === expectedContinuity && !owner.routingChanged();
+      if (input.action === 'add') {
+        const thread = await readOwnerThread(owner.rpc, options);
+        if (!thread.active || !sameRouting(current.result[codexOwnerContinuity]) || !sameRouting(ownerContinuity(owner.pin, thread)))
+          throw new CodexNativeMutationError('stale');
+      }
       if ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || !(await authorize())) throw new CodexNativeMutationError('unavailable');
-      if (owner.changed()) throw new CodexNativeMutationError('stale');
+      if (owner.changed() || !sameRouting(current.result[codexOwnerContinuity])) throw new CodexNativeMutationError('stale');
       sent = true;
       const reply = object(await owner.rpc.request(method, params));
       if (input.action === 'delete' && reply?.deleted === false) { sent = false; throw new CodexNativeMutationError('stale'); }
       if (!reply) throw new CodexNativeMutationError('unknown');
-      const verifyReadback = verifyMutationReply(input, params, reply, current);
-      const after = await readOwner(owner, options.threadId, await activeOwnerThread(owner.rpc, options));
+      const verifyReadback = verifyMutationReply(input, params, reply, current, requireEmptyGoal);
+      const after = await readOwner(owner, options.threadId, await readOwnerThread(owner.rpc, options));
       if (!verifyReadback(after)) throw new CodexNativeMutationError('unknown');
-      if (input.action === 'completeGoal' && ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || options.signal?.aborted))
+      if ((input.action === 'completeGoal' || requireEmptyGoal) && ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || options.signal?.aborted))
         throw new CodexNativeMutationError('unknown');
       // A consumed add followed by someone else's identical prompt is not a Team transfer receipt.
-      if (options.requirePendingAppend && input.action === 'add' && after.rows.at(-1)?.id !== object(reply.queuedSubmission)?.id)
-        throw new CodexNativeMutationError('unknown');
+      if (options.requirePendingAppend && input.action === 'add') {
+        const expectedId = object(reply.queuedSubmission)?.id;
+        if (after.rows.at(-1)?.id !== expectedId
+          || handoffOperationId && pendingHandoffItem(after, handoffOperationId, input.text) !== expectedId)
+          throw new CodexNativeMutationError('unknown');
+      }
+      if (expectedContinuity !== undefined) {
+        const thread = await readOwnerThread(owner.rpc, options);
+        if (!sameRouting(after.result[codexOwnerContinuity]) || !sameRouting(ownerContinuity(owner.pin, thread))
+          || (await ownerSocket(options.codexHome)).identity !== owner.pin.identity || !sameRouting(after.result[codexOwnerContinuity]) || options.signal?.aborted)
+          throw new CodexNativeMutationError('unknown');
+      }
       return after.result;
     });
   } catch (error) {

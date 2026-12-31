@@ -325,9 +325,9 @@ export interface GraphLabelCandidate {
 }
 export interface PlacedGraphLabel extends GraphLabelCandidate { left: number; top: number }
 
-/** The phone toolbar wraps; camera fitting and labels reserve the same control bands. */
-export function graphViewportInsets(width: number): { top: number; bottom: number } {
-  return { top: width < 600 ? 132 : 64, bottom: 54 };
+/** The toolbar wraps with the browser media query even on a wide graph stage. */
+export function graphViewportInsets(width: number, viewportWidth = Infinity): { top: number; bottom: number } {
+  return { top: width < 600 ? 132 : viewportWidth <= 1000 ? 110 : 64, bottom: 54 };
 }
 
 /** Deterministic bounded screen-space placement; overview labels never collide or cross the viewport. */
@@ -351,6 +351,12 @@ export function placeGraphLabels(candidates: readonly GraphLabelCandidate[], vie
     const anchors = [[x - width / 2, y + gap], [x + gap, y - height / 2], [x - gap - width, y - height / 2],
       [x - width / 2, y - gap - height], [x + gap, y + gap], [x - gap - width, y - gap - height],
       [x - width / 2, y + gap + height + 4], [x - width / 2, y - gap - height * 2 - 4]];
+    // A close cluster can fill the first row on every side. Try the
+    // remaining diagonals and one more row before covering a receiving node.
+    if (candidate.priority === 'focus') anchors.push(
+      [x - gap - width, y + gap], [x + gap, y - gap - height],
+      [x - width / 2, y + gap + 2 * (height + 4)], [x - width / 2, y - gap - 3 * height - 8],
+    );
     let fallback: PlacedGraphLabel | undefined;
     for (const [anchorX, anchorY] of anchors) {
       const left = Math.max(leftInset, Math.min(viewport.width - width - rightInset, anchorX!));

@@ -1,16 +1,18 @@
-import { editableTeamCodexSource, teamPolicyRetainsGoal, teamSourceText, validTeamSourceLink, withdrawableTeamSource, type ObservedCodexNativeQueueStatus, type ObserveTeamRequest, type ObserveTeamSnapshot, type TeamPolicy, type TeamQueuedGoal, type TeamRuntime, type TeamSourceInspection, type TeamSourceLink, type TeamTarget } from '@extalia/platform';
+import { editableTeamCodexSource, identifiedTeamGoal, linkedCodexGoalState, teamPolicyRetainsGoal, teamSourceText, validTeamSourceLink, withdrawableTeamSource, type ObservedCodexNativeQueueStatus, type ObserveTeamRequest, type ObserveTeamSnapshot, type TeamFeedSource, type TeamPolicy, type TeamQueuedGoal, type TeamRuntime, type TeamSourceInspection, type TeamSourceLink, type TeamTarget } from '@extalia/platform';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { teamQueueFollowPlan } from './teamQueueFollow';
+import { mirroredQueueLinks, teamQueueFollowPlan } from './teamQueueFollow';
 import type { Messages } from '../i18n';
 import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { CopyButton } from '../ui/CopyButton';
 import { Icon } from '../ui/Icon';
 import { MAX_TEAM_GOAL_LENGTH, moveQueuedGoal, sameTeamSourceLink, teamSourceState, validTeamGoal } from './observeTeamGoals';
 import { buildTeamQueueHandoff, TeamQueueHandoff, TeamQueueHandoffHold, teamQueueHandoffChange, type TeamQueueHandoffReview } from './TeamQueueHandoff';
+import { buildTeamQueueGoalLink, TeamQueueGoalLink } from './TeamQueueGoalLink';
+import { TeamPromptSync, type SubmitTeamPromptSync, type TeamPromptSyncReview } from './TeamPromptSync';
 import { buildTeamQueueOrderReview, pairedQueueReview, PairedQueueReview, TeamQueueOrderReview, teamQueueOrderChange, type TeamQueueOrderDirection, type TeamQueueOrderReviewState } from './TeamQueueOrderReview';
 
 type QueueAction = 'restoreHeldPrompt' | 'dismissHeldPrompt' | 'recoverGoal' | 'removeQueued' | 'withdrawQueuedSource' | 'editQueued' | 'editQueuedCodexSource' | 'refreshQueuedSource' | 'rebindQueued'
-  | 'reorderQueued' | 'reorderLinkedCodex' | 'syncQueuedOrder' | 'pauseQueue' | 'resumeQueue' | 'handoffQueued' | 'resolveQueuedHandoff';
+  | 'reorderQueued' | 'reorderLinkedCodex' | 'syncQueuedOrder' | 'pauseQueue' | 'resumeQueue' | 'handoffQueued' | 'resolveQueuedHandoff' | 'linkQueuedGoal';
 type WithoutQueueScope<T> = T extends ObserveTeamRequest ? Omit<T, 'revision' | 'workspaceId'> : never;
 export type TeamGoalQueueChange = WithoutQueueScope<Extract<ObserveTeamRequest, { action: QueueAction }>>;
 
@@ -142,17 +144,27 @@ function focusReviewHeading(heading: HTMLElement | null) {
 }
 
 export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revision, disabled, onChange, copySourceGoal, onSendGoalToSource,
-  sourceSnapshot, queueSourceReview, openSource, codexSourceEdit, inspections, queueSourceWithdrawal, queueOrderSync, codexOrderSync, queueLinkedReorder,
-  handoffSourceId, queueHandoff, followSourceId, workspaceId, routeKey }: TeamGoalSourceOptions & {
+  sourceSnapshot, sourceReadPendingSession, queueSourceReview, openSource, codexSourceEdit, inspections, queueSourceWithdrawal, queueOrderSync, codexOrderSync, queueLinkedReorder,
+  handoffSourceId, queueHandoff, onCheckHandoff, followSourceId, workspaceId, routeKey, sourceFeeds, queueReviewIds, goalLink, promptSync }: TeamGoalSourceOptions & {
   t: Messages; items: readonly TeamQueuedGoal[]; paused: boolean; policy: TeamPolicy; runtimes: readonly TeamRuntime[];
+  queueReviewIds?: readonly string[];
   revision: number; disabled: boolean; onChange: (input: TeamGoalQueueChange, reviewedRevision?: number) => Promise<boolean>;
-  sourceSnapshot?: ObservedCodexNativeQueueStatus; queueSourceReview?: boolean; openSource?: (source: TeamSourceLink) => (() => void) | undefined;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus; sourceReadPendingSession?: string; queueSourceReview?: boolean; openSource?: (source: TeamSourceLink) => (() => void) | undefined;
   codexSourceEdit?: boolean; inspections?: ReadonlyMap<string, TeamSourceInspection>; queueSourceWithdrawal?: boolean;
   queueOrderSync?: boolean; codexOrderSync?: boolean; queueLinkedReorder?: boolean;
   followSourceId?: TeamSourceLink['sourceId']; workspaceId?: string; routeKey?: string;
-  handoffSourceId?: TeamSourceLink['sourceId']; queueHandoff?: ObserveTeamSnapshot['queueHandoff'];
+  sourceFeeds?: ObserveTeamSnapshot['sourceFeeds'];
+  handoffSourceId?: TeamSourceLink['sourceId']; queueHandoff?: ObserveTeamSnapshot['queueHandoff']; onCheckHandoff?: () => void;
+  goalLink?: { snapshot: ObserveTeamSnapshot; sourceId: TeamSourceLink['sourceId']; titleFor?: (source: TeamFeedSource) => string | undefined };
+  promptSync?: { snapshot: ObserveTeamSnapshot; model: TeamPromptSyncReview; titleFor?: (source: TeamFeedSource) => string | undefined;
+    onSync: SubmitTeamPromptSync; checking?: boolean; reviewing: boolean; onReview: (reviewing: boolean) => void };
 }) {
   const copy = t.observeTeam, id = useId();
+  const reviewIds = new Set(queueReviewIds ?? []);
+  const reviewCount = items.reduce((count, item) => count + Number(reviewIds.has(item.id)), 0);
+  const first = items[0];
+  const pausedForCodexGoal = paused && first && identifiedTeamGoal(first.source)
+    && linkedCodexGoalState(first.source, first.goal, sourceSnapshot) === 'paused';
   const [edit, setEdit] = useState<{ item: TeamQueuedGoal; text: string }>();
   const [remove, setRemove] = useState<TeamQueuedGoal>();
   const [review, setReview] = useState<{ itemId: string; revision: number }>();
@@ -170,6 +182,9 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   const [submittedOrderSnapshot, setSubmittedOrderSnapshot] = useState<ObservedCodexNativeQueueStatus>();
   const [handoff, setHandoff] = useState<TeamQueueHandoffReview>();
   const [handoffBusy, setHandoffBusy] = useState(false);
+  const [goalLinkEvidence, setGoalLinkEvidence] = useState<string>();
+  const [goalLinkBusy, setGoalLinkBusy] = useState(false);
+  const [submittedGoalLinkSnapshot, setSubmittedGoalLinkSnapshot] = useState<ObservedCodexNativeQueueStatus>();
   const [submittedHandoffSnapshot, setSubmittedHandoffSnapshot] = useState<ObservedCodexNativeQueueStatus>();
   const [keepHandoff, setKeepHandoff] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
@@ -178,6 +193,7 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   const withdrawalPending = useRef(false);
   const orderPending = useRef(false);
   const handoffPending = useRef(false);
+  const goalLinkPending = useRef(false);
   const confirming = remove && items.find(item => item.id === remove.id && item.goal === remove.goal);
   const canRebind = (item: TeamQueuedGoal) => paused && !queueHandoff && !!policy.supervisor && !teamPolicyRetainsGoal(policy, item);
   const reviewedItem = review && review.revision === revision ? items.find(item => item.id === review.itemId && canRebind(item)) : undefined;
@@ -185,9 +201,10 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   const rows = items.map(item => ({
     item,
     inspection: inspections?.get(item.id),
-    navigateToSource: validTeamSourceLink(item.source) && sourceSnapshot?.sessionId !== item.source.sessionId
+    navigateToSource: validTeamSourceLink(item.source) && sourceReadPendingSession !== item.source.sessionId && sourceSnapshot?.sessionId !== item.source.sessionId
       ? openSource?.(item.source) : undefined,
     handoffOption: paused && !queueHandoff ? buildTeamQueueHandoff(item, policy, revision, handoffSourceId, sourceSnapshot) : undefined,
+    linkOption: goalLink && paused && !queueHandoff ? buildTeamQueueGoalLink(goalLink.snapshot, item, goalLink.sourceId, sourceSnapshot) : undefined,
   }));
   const reviewedSource = paused && !queueHandoff && queueSourceReview && sourceReview
     ? rows.find(({ item, inspection, navigateToSource }) => matchesQueuedSourceReview(sourceReview, item, revision,
@@ -208,6 +225,11 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   if (handoff && !reviewedHandoff) setHandoff(undefined);
   const awaitingHandoffRead = !!submittedHandoffSnapshot && submittedHandoffSnapshot === sourceSnapshot;
   if (submittedHandoffSnapshot && sourceSnapshot && !awaitingHandoffRead) setSubmittedHandoffSnapshot(undefined);
+  const reviewedGoalLink = goalLinkEvidence
+    ? rows.find(row => row.linkOption?.evidence === goalLinkEvidence)?.linkOption : undefined;
+  if (goalLinkEvidence && !reviewedGoalLink) setGoalLinkEvidence(undefined);
+  const awaitingGoalLinkRead = !!submittedGoalLinkSnapshot && submittedGoalLinkSnapshot === sourceSnapshot;
+  if (submittedGoalLinkSnapshot && sourceSnapshot && !awaitingGoalLinkRead) setSubmittedGoalLinkSnapshot(undefined);
   const handoffItem = queueHandoff && items.find(item => item.id === queueHandoff.itemId);
   const holdKey = queueHandoff && handoffItem && JSON.stringify([revision, queueHandoff, handoffItem.goal]);
   const reviewingKeep = !!holdKey && keepHandoff === holdKey;
@@ -222,18 +244,23 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   const follow = useMemo(() => paused && queueOrderSync && !queueHandoff && followSourceId
     ? teamQueueFollowPlan(items, policy, followSourceId, sourceSnapshot, workspaceId, routeKey) : undefined,
   [paused, queueOrderSync, queueHandoff, followSourceId, items, policy, sourceSnapshot, workspaceId, routeKey]);
-  const live = following && follow?.scope === following ? follow : undefined;
+  const mirrors = mirroredQueueLinks(items, sourceFeeds);
+  const mirrorBlocked = paused && items.some(item => item.source && mirrors.has(item.source) && !teamPolicyRetainsGoal(policy, item));
+  const mirrored = follow && followSourceId && sourceSnapshot?.threadId && mirrors.has({
+    sourceId: followSourceId, sessionId: sourceSnapshot.sessionId, threadId: sourceSnapshot.threadId,
+  }) ? follow : undefined;
+  const live = !mirrored && following && follow?.scope === following ? follow : undefined;
   if (following && !live) {
     setFollowing(undefined);
-    setFollowStopped(paused);
+    setFollowStopped(paused && !mirrored);
   }
   if (!paused && followStopped) setFollowStopped(false);
-  const paired = queueLinkedReorder && codexOrderSync ? live?.paired : undefined;
+  const paired = queueLinkedReorder && codexOrderSync ? (live ?? mirrored)?.paired : undefined;
   const preview = pair && paired && pair.revision === revision && pair.sourceRevision === paired.sourceRevision
     ? pairedQueueReview(items, sourceSnapshot, pair.itemId, pair.toItemId) : undefined;
   if (pair && !preview) setPair(undefined);
   // A stale native read after a confirmed write must never be projected back onto Team.
-  if (readback && (!live || sourceSnapshot?.revision !== readback.before)) {
+  if (readback && ((!live && !mirrored) || sourceSnapshot?.revision !== readback.before)) {
     setReadback(undefined);
     if (live && (!paired || readback.expected.length !== sourceSnapshot?.items.length
       || !readback.expected.every((key, index) => key === sourceSnapshot.items[index]?.id))) {
@@ -250,9 +277,10 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
     }, 10_000);
     return () => clearTimeout(timer);
   }, [readback]);
-  const busy = disabled || !!preview || !!readback || !!edit || !!confirming || !!reviewedItem || !!reviewedSource
+  const otherBusy = disabled || !!preview || !!readback || !!edit || !!confirming || !!reviewedItem || !!reviewedSource
     || !!reviewedWithdrawal || withdrawing || !!reviewedOrder || syncingOrder || !!reviewedHandoff || handoffBusy || reviewingKeep
-    || !!codexEdit && codexEdit.phase !== 'stale';
+    || !!reviewedGoalLink || goalLinkBusy || !!codexEdit && codexEdit.phase !== 'stale';
+  const busy = otherBusy || !!promptSync?.reviewing;
   const controlsLocked = busy || !!live;
   const queueChangesLocked = controlsLocked || !!queueHandoff;
   // Only previously linked slots can move. Do not replay an unconfirmed change, or
@@ -290,11 +318,15 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
 
   async function move(source: string, target: string) {
     if (!allowMove || !movable.includes(source) || !movable.includes(target) || source === target) return false;
-    if (live) {
+    if (live || (paired?.linkedIds.includes(source) && paired.linkedIds.includes(target))) {
       if (paired && !document.hidden) setPair({ revision, sourceRevision: paired.sourceRevision, itemId: source, toItemId: target });
       return false;
     }
     const itemIds = moveQueuedGoal(items.map(item => item.id), source, target);
+    if (itemIds && !mirrors.permits(itemIds)) {
+      setMoved(copy.feedMirrorQueue);
+      return false;
+    }
     if (itemIds && await onChange({ action: 'reorderQueued', itemIds })) {
       setMoved(copy.queueMoved(itemIds.indexOf(source) + 1, itemIds.length));
       return true;
@@ -409,6 +441,21 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
     }
   }
 
+  async function confirmGoalLink() {
+    if (disabled || !reviewedGoalLink || awaitingGoalLinkRead || goalLinkPending.current) return;
+    setGoalLinkEvidence(undefined);
+    if (document.hidden) return;
+    goalLinkPending.current = true;
+    setGoalLinkBusy(true);
+    setSubmittedGoalLinkSnapshot(sourceSnapshot);
+    try {
+      await onChange(reviewedGoalLink.change, reviewedGoalLink.revision).catch(() => false);
+    } finally {
+      goalLinkPending.current = false;
+      setGoalLinkBusy(false);
+    }
+  }
+
   async function confirmKeepHandoff() {
     if (disabled || !queueHandoff || !reviewingKeep || handoffPending.current || document.hidden) return;
     handoffPending.current = true;
@@ -425,9 +472,14 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   return <section className="observe-team-section observe-team-queue" aria-labelledby={`${id}-heading`}>
     <div className="observe-team-section-head">
       <h4 id={`${id}-heading`}>{copy.goalQueue}{items.length ? ` (${items.length})` : ''}</h4>
-      {paused && <span className="observe-team-status paused" role="status">{copy.queuePaused}</span>}
-      <button type="button" className="observe-team-btn observe-team-queue-control" disabled={busy || !!queueHandoff || !!live?.change || followStopped}
+      {paused && <span className={`observe-team-status paused${reviewCount ? ' review' : ''}`} role="status">
+        {copy.queuePaused}
+      </span>}
+      <button type="button" className="observe-team-btn observe-team-queue-control"
+        disabled={busy || !!queueHandoff || !!live?.change || followStopped || mirrorBlocked || pausedForCodexGoal}
+        aria-describedby={pausedForCodexGoal ? `${id}-codex-resume` : undefined}
         onClick={() => {
+          if (pausedForCodexGoal) return;
           if (live) {
             if (busy || document.hidden || live.change || orderPending.current) return;
             void onChange({ action: 'resumeQueue', followOrderItemId: live.itemId }, revision).then(ok => {
@@ -438,11 +490,20 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
         <Icon name={paused ? 'play' : 'pause'} />{paused ? copy.resumeQueue : copy.pauseQueue}
       </button>
     </div>
+    {promptSync && <TeamPromptSync key={promptSync.model.evidence} t={t} snapshot={promptSync.snapshot} model={promptSync.model}
+      status={sourceSnapshot} titleFor={promptSync.titleFor} reviewing={promptSync.reviewing} onReview={promptSync.onReview}
+      onSync={promptSync.onSync} disabled={otherBusy || !!live || !!queueHandoff || !!promptSync.checking} />}
+    {pausedForCodexGoal && <p id={`${id}-codex-resume`} className="observe-team-muted" role="status">{copy.queueGoalLinkResumeCodexFirst}</p>}
+    {reviewCount > 0 && <p className="observe-team-queue-review-status" role="status">
+      {paused ? copy.queueReviewPausedHint(reviewCount) : copy.queueReviewPendingHint(reviewCount)}
+    </p>}
+    {mirrorBlocked ? <p className="observe-team-alert warn" role="status">{copy.feedMirrorRecipients}</p>
+      : mirrors.active && paused && !reviewCount && <p className="observe-team-muted">{copy.feedMirrorQueue}{mirrored?.paired && <> {copy.queuePairHint}</>}</p>}
     <span role="status" className="visually-hidden">{moved}</span>
     {withdrawing && <p role="status" className="observe-team-muted">{copy.queueWithdrawalWorking}</p>}
     {(syncingOrder || readback) && <p role="status" className="observe-team-muted">{copy.queueOrderWorking}</p>}
     {handoffBusy && <p role="status" className="observe-team-muted">{copy.queueHandoffWorking}</p>}
-    {queueHandoff && <TeamQueueHandoffHold t={t} target={queueHandoff.target} goal={handoffItem?.goal} reviewing={reviewingKeep}
+    {queueHandoff && <TeamQueueHandoffHold t={t} onCheck={onCheckHandoff} target={queueHandoff.target} goal={handoffItem?.goal} reviewing={reviewingKeep}
       disabled={disabled || handoffBusy || !holdKey || (!reviewingKeep && controlsLocked)}
       onReview={() => { if (holdKey && !controlsLocked && !document.hidden) { endDrag(); setKeepHandoff(holdKey); } }}
       onCancel={() => setKeepHandoff(undefined)} onConfirm={() => void confirmKeepHandoff()} />}
@@ -450,7 +511,7 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
       <span role="status" className="observe-team-muted">{copy.queueFollowStopped}</span>
       <button type="button" className="observe-team-btn" onClick={() => setFollowStopped(false)}>{copy.queueFollowDismiss}</button>
     </div>}
-    {follow && followSourceId && !followStopped && (!follow.change || live) && <div className="observe-team-follow">
+    {!mirrored && follow && followSourceId && !followStopped && (!follow.change || live) && <div className="observe-team-follow">
       <label>
         <input type="checkbox" checked={!!live} disabled={busy || awaitingOrderRead}
           onChange={event => {
@@ -473,7 +534,7 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
       onCancel={() => setPair(undefined)} onConfirm={() => void confirmPair()} />}
     {reviewedOrder && <TeamQueueOrderReview t={t} review={reviewedOrder} provider={SOURCE_NAMES[reviewedOrder.source.sourceId]}
       disabled={disabled} onCancel={() => setOrderReview(undefined)} onConfirm={direction => void confirmOrder(direction)}
-      onFollow={follow && !followStopped ? () => {
+      onFollow={!mirrored && follow && !followStopped ? () => {
         if (disabled || document.hidden || awaitingOrderRead || orderPending.current) return;
         setOrderReview(undefined);
         setFollowing(follow.scope);
@@ -535,15 +596,17 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
       </div>
     </form>}
     {!!items.length && <ol className="observe-team-queue-list">
-      {rows.map(({ item, inspection, navigateToSource, handoffOption }, index) => {
+      {rows.map(({ item, inspection, navigateToSource, handoffOption, linkOption }, index) => {
         const link = item.source;
         const source = inspectedTeamSource(item, sourceSnapshot, inspection, !!navigateToSource);
+        const pendingSourceRead = !!link && link.sessionId === sourceReadPendingSession;
         const codexOwner = paused && !queueHandoff && codexSourceEdit ? editableTeamCodexSource(item, sourceSnapshot) : undefined;
         const withdrawalOwner = paused && !queueHandoff && queueSourceWithdrawal ? withdrawableTeamSource(item, sourceSnapshot) : undefined;
         const canReorder = allowMove && movable.includes(item.id);
-        const gripLabel = paired && movable.includes(item.id) ? copy.queuePairGrip : copy.queueReorder;
+        const gripLabel = paired?.linkedIds.includes(item.id) ? copy.queuePairGrip : copy.queueReorder;
         const localRemovalLabel = handoffItem?.id === item.id ? copy.queueRemoveTeamOnly : copy.queueRemove;
-        return <li key={item.id} data-team-queue-id={item.id}
+        const needsReview = reviewIds.has(item.id);
+        return <li key={item.id} data-team-queue-id={item.id} data-team-review={needsReview || undefined}
           data-team-drop={dropTarget === item.id || undefined}
           onDragOver={event => {
             if (!canReorder || !drag.current) return;
@@ -572,7 +635,8 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
               <Icon name="grip" />
             </button>
             <details className="observe-team-queued-goal">
-              <summary title={item.goal}>{item.goal}</summary>
+              <summary title={item.goal}><span className="observe-team-queue-summary-text">{item.goal}</span>{needsReview && <span className="observe-team-review-marker" role="note"
+                aria-label={copy.queueNeedsReview}>{copy.queueNeedsReview}</span>}</summary>
               <p>{item.goal}</p>
               <small>{copy.supervisor}: {teamTargetLabel(item.supervisor, runtimes)}</small>
               {item.workers.length > 0 && <small>{copy.workers}: {item.workers.map(worker => teamTargetLabel(worker, runtimes)).join(', ')}</small>}
@@ -587,8 +651,8 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
               <TeamGoalSourceLabel t={t} source={link} />
               {navigateToSource && <button type="button" className="observe-team-btn" disabled={controlsLocked}
                 onClick={navigateToSource}>{copy.queueOpenSource}</button>}
-              {navigateToSource && inspections && !inspection && <span className="observe-team-muted" role="status">{copy.queueSourceChecking}</span>}
-              {(!navigateToSource || inspection) && <>
+              {(pendingSourceRead || (navigateToSource && inspections && !inspection)) && <span className="observe-team-muted" role="status">{copy.queueSourceChecking}</span>}
+              {!pendingSourceRead && (!navigateToSource || inspection) && <>
                 <span className="observe-team-muted" role="status" data-team-source-state={source.state}>{copy.queueSourceStates[source.state]}</span>
                 {!queueHandoff && queueSourceReview && source.state === 'updated' && (paused
                   ? reviewedSource?.id !== item.id && <button type="button" className="observe-team-btn" disabled={controlsLocked}
@@ -615,13 +679,23 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
             </div>
             : <TeamGoalSourceActions t={t} text={item.goal} disabled={queueChangesLocked} copySourceGoal={copySourceGoal}
               onSendGoalToSource={onSendGoalToSource} />}
-          {handoffOption && reviewedHandoff?.itemId !== item.id && <div className="observe-team-actions">
-            <button type="button" className="observe-team-btn" disabled={queueChangesLocked || awaitingHandoffRead} onClick={() => {
+          {(linkOption && reviewedGoalLink?.item.id !== item.id || handoffOption && reviewedHandoff?.itemId !== item.id) && <div className="observe-team-actions">
+            {linkOption && reviewedGoalLink?.item.id !== item.id && <button type="button" className="observe-team-btn"
+              disabled={queueChangesLocked || awaitingGoalLinkRead} onClick={() => {
+                if (queueChangesLocked || awaitingGoalLinkRead || goalLinkPending.current || document.hidden) return;
+                endDrag();
+                setGoalLinkEvidence(linkOption.evidence);
+              }}>{linkOption.change.target.kind === 'create' ? copy.queueGoalLinkCreateAction
+                : copy.queueGoalLinkAction(SOURCE_NAMES[linkOption.change.target.source.sourceId])}</button>}
+            {handoffOption && reviewedHandoff?.itemId !== item.id && <button type="button" className="observe-team-btn" disabled={queueChangesLocked || awaitingHandoffRead} onClick={() => {
               if (queueChangesLocked || awaitingHandoffRead || handoffPending.current || document.hidden) return;
               endDrag();
               setHandoff(handoffOption);
-            }}>{copy.queueHandoffMove(SOURCE_NAMES[handoffOption.target.sourceId])}</button>
+            }}>{copy.queueHandoffMove(SOURCE_NAMES[handoffOption.target.sourceId])}</button>}
           </div>}
+          {reviewedGoalLink?.item.id === item.id && <TeamQueueGoalLink t={t} review={reviewedGoalLink} titleFor={goalLink?.titleFor}
+            recipients={recipients(copy.queueHandoffRecipients, item.supervisor, item.workers)}
+            disabled={disabled} onCancel={() => setGoalLinkEvidence(undefined)} onConfirm={() => void confirmGoalLink()} />}
           {reviewedHandoff?.itemId === item.id && <TeamQueueHandoff t={t} review={reviewedHandoff}
             recipients={recipients(copy.queueHandoffRecipients, reviewedHandoff.supervisor, reviewedHandoff.workers)}
             disabled={disabled} onCancel={() => setHandoff(undefined)} onConfirm={() => void confirmHandoff()} />}

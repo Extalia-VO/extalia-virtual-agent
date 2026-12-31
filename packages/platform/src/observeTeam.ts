@@ -37,6 +37,24 @@ export function sameTeamRecipients(a: TeamPolicy, b: TeamPolicy): boolean {
 }
 
 export const MAX_TEAM_QUEUED_GOALS = 20;
+export const MAX_TEAM_SOURCE_FEEDS = 8;
+export const MAX_TEAM_FEED_KEYS = 512;
+
+export interface TeamFeedSource {
+  sourceId: TeamSourceLink['sourceId'];
+  sessionId: string;
+  threadId: string;
+}
+
+export interface TeamSourceFeed {
+  source: TeamFeedSource;
+  /** Separate opt-in. Existing feeds only copy new items. */
+  mirror?: true;
+  /** Follow identified goals independently, without importing or editing prompts. */
+  goalsOnly?: true;
+  full?: true;
+}
+
 /** An explicit reference to a source goal or to one still-pending prompt. */
 export interface TeamSourceLink {
   sourceId: 'codex' | 'claude-code' | 'antigravity';
@@ -148,6 +166,120 @@ function validPromptId(id: unknown): id is string {
   return typeof id === 'string' && !!id && id.length <= 256 && id === id.trim() && !/\p{Cc}/u.test(id);
 }
 
+export function validTeamFeedSource(input: unknown): input is TeamFeedSource {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).sort().join(',') !== 'sessionId,sourceId,threadId') return false;
+  const source = input as TeamFeedSource;
+  return (source.sourceId === 'codex' || source.sourceId === 'claude-code' || source.sourceId === 'antigravity')
+    && validPromptId(source.sessionId) && validPromptId(source.threadId);
+}
+
+/** Only source identity participates, so a text edit cannot create a new feed entry. */
+export function teamFeedKey(source: TeamSourceLink): string | undefined {
+  if (!validTeamSourceLink(source) || !validPromptId(source.sessionId) || !validPromptId(source.threadId)) return;
+  const { sourceId, sessionId, threadId, itemId, goalId, codexCreatedAt } = source;
+  if (itemId !== undefined) {
+    // Claude's event IDs refer to the original journal record, not a position in the current queue.
+    if (validPromptId(itemId) && !(sourceId === 'antigravity' && /^event-\d+$/u.test(itemId)))
+      return JSON.stringify([sourceId, sessionId, threadId, 'prompt', itemId]);
+  } else if (identifiedTeamGoal(source)) {
+    return JSON.stringify([sourceId, sessionId, threadId, 'goal', codexCreatedAt ?? goalId]);
+  }
+}
+
+/** A native goal has its own identity and completeness evidence. Never treat an
+ * unavailable prompt queue as empty or use its rows when following only goals. */
+export function teamGoalFeedSnapshot(source: TeamFeedSource, status?: ObservedCodexNativeQueueStatus) {
+  if (!validTeamFeedSource(source) || status?.state !== 'ready' || status.threadId !== source.threadId
+    || status.sessionId !== source.sessionId) return;
+  const goal = status.goal;
+  if (goal === null && source.sourceId === 'codex') return { keys: [], candidates: [] };
+  if (!goal || goal.truncated !== undefined && goal.truncated !== false || typeof goal.objective !== 'string'
+    || goal.objective.length > (source.sourceId === 'codex' ? 4000 : 8000)) return;
+  const link: TeamSourceLink = { ...source, ...(goal.instanceId !== undefined && { goalId: goal.instanceId }),
+    ...(goal.codexCreatedAt !== undefined && { codexCreatedAt: goal.codexCreatedAt }) };
+  const key = teamFeedKey(link);
+  const text = goal.objective.trim();
+  if (!key || linkedTeamGoalState(link, text, status) === 'changed' || /^[/!]|\[\s*attached\s+file\s*:/iu.test(text)) return;
+  return { keys: [key], candidates: goal.status === 'active' ? [{ key, source: link, goal: text }] : [] };
+}
+
+/** Record ineligible rows as seen too. Only a complete read can seed or advance a feed. */
+export function teamFeedSnapshot(source: TeamFeedSource, status?: ObservedCodexNativeQueueStatus):
+  { keys: string[]; candidates: { key: string; source: TeamSourceLink; goal: string }[] } | undefined {
+  // Codex reports an empty goal as null. Omission means that its independent goal read failed.
+  if (!validTeamFeedSource(source) || status?.state !== 'ready'
+    || (source.sourceId === 'codex' && status.goal === undefined)
+    || status.sessionId !== source.sessionId || status.threadId !== source.threadId
+    || (status.truncated !== undefined && status.truncated !== false)
+    || (status.queueUnavailable !== undefined && status.queueUnavailable !== false)
+    || (source.sourceId === 'antigravity' && status.antigravityQueueComplete !== true)
+    || !Array.isArray(status.items) || status.items.length > 50) return;
+
+  const keys = new Set<string>();
+  const candidates: { key: string; source: TeamSourceLink; goal: string }[] = [];
+  const include = (link: TeamSourceLink, text?: string) => {
+    const key = teamFeedKey(link);
+    if (key === undefined || keys.has(key)) return false;
+    keys.add(key);
+    if (text && text.length <= 8000 && !/^[/!]|\[\s*attached\s+file\s*:/iu.test(text)) {
+      candidates.push({ key, source: link, goal: text });
+    }
+    return true;
+  };
+
+  const goal = status.goal;
+  if (goal != null) {
+    const link = { ...source, ...(goal.instanceId === undefined ? {} : { goalId: goal.instanceId }),
+      ...(goal.codexCreatedAt === undefined ? {} : { codexCreatedAt: goal.codexCreatedAt }) };
+    const text = teamSourceText(link, status);
+    // If the provider reports a goal, its identity must join the baseline even while inactive.
+    if (!include(link, source.sourceId === 'codex' && goal.objective?.length > 4000 ? undefined : text)) return;
+  }
+  for (const row of status.items) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)
+      || (row.truncated !== undefined && row.truncated !== false)
+      || typeof row.text !== 'string' || row.text.length > 16_000 || row.text.includes('\0')
+      || !Number.isSafeInteger(row.nonTextItems) || row.nonTextItems < 0
+      || (row.attachments !== undefined && (!Array.isArray(row.attachments)
+        || row.attachments.length > Math.min(row.nonTextItems, 8)))) return;
+    const text = row.nonTextItems === 0 && !row.attachments?.length && row.text.length <= 8000 ? row.text.trim() : undefined;
+    if (!validPromptId(row.id) || !include({ ...source, itemId: row.id }, text)) return;
+  }
+  return { keys: [...keys], candidates };
+}
+
+/** Project one conversation onto its own waiting slots. An unavailable or ambiguous
+ * link invalidates the whole plan. An unchanged plan retains the queue reference. */
+export function projectTeamFeedMirror(queue: TeamQueuedGoal[], policy: TeamPolicy, source: TeamFeedSource,
+  status?: ObservedCodexNativeQueueStatus): TeamQueuedGoal[] | undefined {
+  const feed = teamFeedSnapshot(source, status);
+  if (!feed || !policy.supervisor || queue.length > MAX_TEAM_QUEUED_GOALS
+    || new Set(queue.map(row => row.id)).size !== queue.length) return;
+  const candidates = new Map(feed.candidates.map(candidate => [candidate.key, candidate]));
+  const linked = new Map<string, TeamQueuedGoal>();
+  const promptSlots: number[] = [];
+  const next = queue.slice();
+  for (const [index, item] of queue.entries()) {
+    const link = item.source;
+    if (!link || link.sessionId !== source.sessionId || link.sourceId !== source.sourceId || link.threadId !== source.threadId) continue;
+    const key = teamFeedKey(link);
+    if (!key || linked.has(key) || !teamPolicyRetainsGoal(policy, item)) return;
+    const candidate = candidates.get(key);
+    if (!candidate || teamSourceText(link, status) !== candidate.goal) return;
+    const updated = item.goal === candidate.goal ? item : { ...item, goal: candidate.goal };
+    linked.set(key, updated);
+    if (link.itemId === undefined) next[index] = updated;
+    else promptSlots.push(index);
+  }
+  let slot = 0;
+  for (const { key, source: native } of feed.candidates) {
+    const row = linked.get(key);
+    if (row && native.itemId !== undefined) next[promptSlots[slot++]!] = row;
+  }
+  return next.some((item, index) => item !== queue[index]) ? next : queue;
+}
+
 /** A saved prompt with a stable source identity and the exact reviewed text. */
 export function validHoldablePrompt(item: TeamQueuedGoal): item is TeamQueuedGoal & { source: TeamSourceLink & { itemId: string } } {
   return validPromptId(item?.id) && validTeamSourceLink(item.source) && validPromptId(item.source.itemId)
@@ -203,6 +335,30 @@ export function identifiedTeamGoal(source: unknown): source is TeamSourceLink {
 function exactQueuedGoalText(source: TeamSourceLink, goal: unknown): goal is string {
   return typeof goal === 'string' && !!goal && goal === goal.trim() && !/\0|\[\s*attached\s+file\s*:/iu.test(goal)
     && goal.length <= (source.sourceId === 'codex' ? 4000 : 8000);
+}
+
+export type TeamGoalLinkTarget =
+  | { kind: 'create'; source: TeamFeedSource; sourceRevision: string }
+  | { kind: 'link'; source: TeamSourceLink; status: 'active' | 'paused' };
+
+/** A matching label alone never links work. The user reviews an identified goal
+ * or an explicitly empty, writable Codex slot. An omitted goal is not empty. */
+export function teamQueueGoalLink(item: Pick<TeamQueuedGoal, 'goal' | 'source'>, sourceId: TeamSourceLink['sourceId'],
+  status?: ObservedCodexNativeQueueStatus): TeamGoalLinkTarget | undefined {
+  if (item.source !== undefined || !validTeamHandoffText(item.goal) || status?.state !== 'ready' || !status.threadId
+    || (sourceId === 'codex' && item.goal.length > 4000)) return;
+  const source = { sourceId, sessionId: status.sessionId, threadId: status.threadId };
+  if (!validTeamFeedSource(source)) return;
+  const goal = status.goal;
+  if (goal === null && sourceId === 'codex' && status.writeEnabled === true && typeof status.revision === 'string'
+    && /^[a-f0-9]{64}$/.test(status.revision) && !status.queueUnavailable && !status.truncated && Array.isArray(status.items))
+    return { kind: 'create', source, sourceRevision: status.revision };
+  if (!goal || goal.objective !== item.goal || (goal.status !== 'active' && goal.status !== 'paused')
+    || !teamGoalFeedSnapshot(source, status)) return;
+  const link: TeamSourceLink = { ...source, ...(goal.instanceId !== undefined && { goalId: goal.instanceId }),
+    ...(goal.codexCreatedAt !== undefined && { codexCreatedAt: goal.codexCreatedAt }) };
+  if (identifiedTeamGoal(link) && linkedTeamGoalState(link, item.goal, status) === goal.status)
+    return { kind: 'link', source: link, status: goal.status };
 }
 
 export function queuedGoalOutcome(item: TeamQueuedGoal, status?: ObservedCodexNativeQueueStatus): TeamSourceClosure['outcome'] | undefined {
@@ -298,6 +454,54 @@ export function teamHandoffGrant(goal: string, sourceId: TeamSourceLink['sourceI
     return { target, revision };
 }
 
+export interface TeamPromptSyncPlan {
+  source: TeamFeedSource;
+  /** Existing IDs mean link only. Their absence requires a reviewed append grant. */
+  entries: { itemId: string; goal: string; nativeId?: string }[];
+  append?: { target: TeamHandoffTarget; revision: string };
+}
+
+/** Build options from one complete conversation. Only the selected rows, in
+ * Team order, become the plan. Never turn an ambiguous text match into a send. */
+export function teamPromptSyncPlan(snapshot: ObserveTeamSnapshot, sourceId: TeamSourceLink['sourceId'],
+  status?: ObservedCodexNativeQueueStatus, selectedIds?: readonly string[]): TeamPromptSyncPlan | undefined {
+  const { queue, runs } = snapshot;
+  if (!snapshot.queuePromptLink || !snapshot.queuePaused || snapshot.queueHandoff || !queue?.length || !status?.threadId
+    || runs.some(run => run.status === 'running' || run.status === 'paused')) return;
+  const source = { sourceId, sessionId: status.sessionId, threadId: status.threadId };
+  if (!teamFeedSnapshot(source, status)) return;
+  const selected = selectedIds && new Set(selectedIds);
+  if (selected && (!selected.size || selected.size !== selectedIds?.length)) return;
+  const progress = validatedTeamProgress(status, sourceId);
+  const plan: TeamPromptSyncPlan = { source, entries: [] };
+  let additions = 0;
+  for (const item of queue) {
+    const { id: itemId, goal } = item;
+    if (selected && !selected.has(itemId)) continue;
+    if (item.source !== undefined || !teamPolicyRetainsGoal(snapshot, item) || !validTeamHandoffText(goal)
+      || queue.some(other => other !== item && other.goal === goal)) continue;
+    const matches = status.items.filter(row => row.text.trim() === goal);
+    if (matches.length) {
+      const row = matches[0]!;
+      const link = { ...source, itemId: row.id };
+      if (matches.length !== 1 || row.text !== goal || teamSourceText(link, status) !== goal
+        || progress?.entries.some(entry => entry.itemId === row.id)
+        || queue.some(other => overlapsTeamSource(other.source, link))
+        || snapshot.heldPrompts?.some(held => overlapsTeamSource(held.item.source, link))
+        || runs.some(run => run.status === 'completed' && run.goal === goal && overlapsTeamSource(run.source, link))) continue;
+      plan.entries.push({ itemId, goal, nativeId: row.id });
+    } else if (snapshot.queuePromptAppend && sourceId !== 'claude-code') {
+      const grant = teamHandoffGrant(goal, sourceId, status);
+      if (!grant) continue;
+      plan.append = grant;
+      plan.entries.push({ itemId, goal });
+      additions++;
+    }
+  }
+  if (!plan.entries.length || (selected && (selected.size !== plan.entries.length || status.items.length + additions > 50))) return;
+  return plan;
+}
+
 export interface TeamSourceImport {
   id: string;
   source: TeamSourceLink;
@@ -312,7 +516,8 @@ export function validatedTeamProgress(status: ObservedCodexNativeQueueStatus, so
     || typeof progress.workspaceId !== 'string' || !progress.workspaceId.trim() || progress.workspaceId.length > 256
     || progress.workspaceId.includes('\0') || !Number.isSafeInteger(progress.revision) || progress.revision < 0
     || !Array.isArray(progress.entries) || progress.entries.length > 51
-    || Object.keys(progress).some(key => !['workspaceId', 'sourceId', 'revision', 'entries'].includes(key))) return;
+    || (progress.checking !== undefined && progress.checking !== true)
+    || Object.keys(progress).some(key => !['workspaceId', 'sourceId', 'revision', 'checking', 'entries'].includes(key))) return;
   const eligible = new Set(teamProgressCandidates(progress.sourceId, status).map(row => row.source.itemId));
   for (const entry of progress.entries) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !eligible.delete(entry.itemId)
@@ -523,10 +728,22 @@ export type TeamSourceInspection = { itemId: string } & (
 export interface ObserveTeamSnapshot extends TeamPolicy {
   /** Allows an explicit selection of linked prompts and goals to enter a paused queue together. */
   sourceInbox?: true;
+  /** Present when the host supports following new source entries, including with no current feeds. */
+  sourceFeeds?: TeamSourceFeed[];
+  sourceFeedMirror?: true;
+  sourceGoalFeed?: true;
+  queueGoalLink?: true;
+  queueGoalCreate?: true;
+  queuePromptLink?: true;
+  queuePromptAppend?: true;
+  /** Per-request acknowledgement, never a replay authorization. */
+  promptSyncReceipt?: { linkedIds: string[]; outcome: 'confirmed' | 'changed' | 'unknown' };
   queueHandoffEnabled?: true;
-  /** An unresolved provider delivery. Pausing survives a restart until the user reconciles it. */
-  queueHandoff?: { itemId: string; target: TeamHandoffTarget };
-  handoffReceipt?: { itemId: string; outcome: 'confirmed' | 'changed' | 'unknown' };
+  /** Exact native delivery evidence can clear this hold without another send. */
+  queueHandoffRecovery?: true;
+  /** Unresolved deliveries remain paused across restarts. */
+  queueHandoff?: { itemId: string; target: TeamHandoffTarget; link?: true };
+  handoffReceipt?: { itemId: string; outcome: 'confirmed' | 'changed' | 'unknown'; recoveredFrom?: 'codex' | 'antigravity' };
   queueGoalSettlement?: true;
   /** The last five native closures, separate from supervisor execution history. */
   sourceClosures?: TeamSourceClosure[];
@@ -549,6 +766,10 @@ export interface ObserveTeamSnapshot extends TeamPolicy {
   queueLinkedReorder?: true;
   /** Review a new or saved team against selected waiting entries before redirecting work. */
   queueRecipientReview?: true;
+  /** Can carry explicitly reviewed auto-follow subscriptions to new Team recipients. */
+  queueFeedReview?: true;
+  /** Native items received during a consultation. Stop before dispatch until explicitly resumed. */
+  queueReviewIds?: string[];
   /** The host verifies and follows linked native prompt order before Team dispatch. */
   queueOrderFollow?: true;
   /** One response only. Both directions leave the Team queue paused. */
@@ -575,15 +796,20 @@ export type ObserveTeamRequest = { workspaceId: string } & (
   | { action: 'read' | 'refresh' | 'policy' }
   | { action: 'controlCodexGoal'; intent: 'pause' | 'resume'; revision: number; runId: string; sourceRevision: string }
   | { action: 'save'; revision: number; policy: TeamPolicy }
-  | { action: 'applyQueueRecipients'; revision: number; routeKey: string; itemIds: string[]; policy?: TeamPolicy }
+  | { action: 'applyQueueRecipients'; revision: number; routeKey: string; itemIds: string[]; policy?: TeamPolicy; retainFeeds?: TeamFeedSource[] }
   | { action: 'start'; revision: number; goal: string; editPaths?: string[] }
   | { action: 'submit'; source?: TeamSourceLink; routeKey: string; id: string; goal: string; includeQueue?: true }
   | { action: 'receipt'; source?: TeamSourceLink; routeKey: string; id: string; goal: string }
   | { action: 'recoverGoal'; revision: number; runId: string }
   | { action: 'enqueue'; revision: number; goal: string }
+  | { action: 'syncQueuedPrompts'; revision: number; plan: TeamPromptSyncPlan }
+  | { action: 'linkQueuedGoal'; revision: number; itemId: string; target: TeamGoalLinkTarget }
   | { action: 'handoffQueued'; revision: number; itemId: string; target: TeamHandoffTarget; sourceRevision: string; goal: string }
   | { action: 'resolveQueuedHandoff'; revision: number; itemId: string }
   | { action: 'importSourceQueue'; revision: number; routeKey: string; entries: TeamSourceImport[] }
+  | { action: 'startSourceFeed'; revision: number; routeKey: string; source: TeamFeedSource; mirror?: true; goalsOnly?: true }
+  | { action: 'setSourceFeedMirror'; revision: number; routeKey: string; source: TeamFeedSource; mirror: boolean }
+  | { action: 'stopSourceFeed'; revision: number; routeKey: string; source: TeamFeedSource }
   | { action: 'settleQueuedGoal'; revision: number; itemId: string; outcome: TeamSourceClosure['outcome'] }
   | { action: 'holdMissingPrompt'; revision: number; itemId: string }
   | { action: 'restoreHeldPrompt'; revision: number; itemId: string }

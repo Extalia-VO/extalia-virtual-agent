@@ -58,9 +58,9 @@ export function TeamQueueHandoff({ t, review, recipients, disabled, onCancel, on
   </section>;
 }
 
-export function TeamQueueHandoffHold({ t, target, goal, reviewing, disabled, onReview, onCancel, onConfirm }: {
+export function TeamQueueHandoffHold({ t, target, goal, reviewing, disabled, onCheck, onReview, onCancel, onConfirm }: {
   t: Messages; target: TeamHandoffTarget; goal?: string; reviewing: boolean; disabled: boolean;
-  onReview: () => void; onCancel: () => void; onConfirm: () => void;
+  onCheck?: () => void; onReview: () => void; onCancel: () => void; onConfirm: () => void;
 }) {
   const copy = t.observeTeam, id = useId();
   return <section className="observe-team-import observe-team-queue-handoff-hold" aria-labelledby={id}>
@@ -68,8 +68,12 @@ export function TeamQueueHandoffHold({ t, target, goal, reviewing, disabled, onR
     <HandoffDestination t={t} target={target} />
     {goal && <p className="observe-team-run-goal">{goal}</p>}
     <p className="observe-team-muted">{reviewing ? copy.queueHandoffKeepHint
-      : target.sourceId === 'claude-code' ? copy.queueHandoffClaudeCheckHint : copy.queueHandoffCheckHint}</p>
+      : target.sourceId === 'claude-code' ? copy.queueHandoffClaudeCheckHint
+      : onCheck ? copy.queueHandoffNativeCheckHint : copy.queueHandoffCheckHint}</p>
+    {!reviewing && onCheck && target.sourceId === 'antigravity' && <p className="observe-team-muted">{copy.queueHandoffModelHint}</p>}
     <div className="observe-team-actions">
+      {!reviewing && onCheck && <button type="button" className="observe-team-btn primary" disabled={disabled}
+        onClick={onCheck}>{copy.queueHandoffCheckNow}</button>}
       {reviewing ? <>
         <button type="button" className="observe-team-btn" onClick={onCancel}>{copy.cancelGoalEdit}</button>
         <button type="button" className="observe-team-btn primary" disabled={disabled} onClick={onConfirm}>{copy.queueHandoffKeepConfirm}</button>

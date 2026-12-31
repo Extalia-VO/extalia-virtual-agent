@@ -1,7 +1,7 @@
 import type { ObservedCodexNativeQueueStatus, TeamPolicy, TeamQueuedGoal, TeamSourceLink } from '@extalia/platform';
 import { expect, it } from 'vitest';
 import { pairedQueueReview } from '../src/observe/TeamQueueOrderReview';
-import { teamQueueFollowPlan } from '../src/observe/teamQueueFollow';
+import { mirroredQueueLinks, teamQueueFollowPlan } from '../src/observe/teamQueueFollow';
 
 const supervisor = { id: 'lead', model: 'lead-model' };
 const worker = { id: 'worker', model: 'worker-model' };
@@ -24,6 +24,21 @@ function fixture(sourceId: TeamSourceLink['sourceId'] = 'codex') {
   const status: ObservedCodexNativeQueueStatus = { state: 'ready', sessionId, threadId, items: prompts };
   return { items, status, sourceId, sessionId, threadId };
 }
+
+it('protects the relative order of each mirrored group without locking independent work', () => {
+  const { items, sourceId, sessionId, threadId } = fixture();
+  const source = { sourceId, sessionId, threadId };
+  const local = { id: 'local', goal: 'Local', ...policy, supervisor };
+  const queue = [items[0]!, local, items[1]!];
+  const plan = mirroredQueueLinks(queue, [{ source, mirror: true }]);
+  expect(plan.active).toBe(true);
+  expect(plan.has(source)).toBe(true);
+  expect(plan.has({ ...source, sourceId: 'antigravity' })).toBe(false);
+  expect(plan.permits(['local', 'team-b', 'team-a'])).toBe(true);
+  expect(plan.permits(['team-a', 'local', 'team-b'])).toBe(false);
+  expect(mirroredQueueLinks(queue, [{ source }]).permits(['team-a', 'local', 'team-b'])).toBe(true);
+  expect(mirroredQueueLinks(queue, [{ source: { ...source, threadId: 'other' }, mirror: true }]).active).toBe(false);
+});
 
 const plan = (f: ReturnType<typeof fixture>, patch: {
   items?: readonly TeamQueuedGoal[]; policy?: TeamPolicy; sourceId?: TeamSourceLink['sourceId'];
