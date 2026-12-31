@@ -114,34 +114,88 @@ export function toolRunSummary(t: Messages, items: readonly ToolItem[]): string 
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/**
- * Consecutive tool calls as one compact block: a summary line that folds the list, and one card with a
- * row per call. Multi-tool runs stay collapsed by default until the user expands them, and preserve their
- * expand/collapse state across updates; a single call shows as its row alone.
- */
-function ToolRun({ t, items, previewAttachment, openStates, onSetOpenKeys }: {
+type ToolRunProps = {
   t: Messages;
   items: ToolItem[];
   previewAttachment?: AttachmentPreviewLoader;
-  openStates?: ReadonlyMap<string, boolean>;
-  onSetOpenKeys?: SetToolOpenKeys;
-}) {
+  openStates: ReadonlyMap<string, boolean>;
+  onSetOpenKeys: SetToolOpenKeys;
+};
+
+function isView(item: ToolItem) {
+  return /^(?:functions\.)?view_image$/.test(item.tool);
+}
+
+function previewable(item: ToolItem) {
+  return item.status === 'ok' && item.attachments?.some(file => file.kind === 'image' && file.ref);
+}
+
+/** Keep each tool's output, file changes and unavailable attachments with its
+ * own call. Only a host-backed image can move into the shared preview strip. */
+function ToolGallery({ t, items, previewAttachment, openStates, onSetOpenKeys }: ToolRunProps) {
+  const listId = useId();
+  const detailsId = useId();
+  const viewed = isView(items[0]!);
+  const files = items.flatMap(item => item.attachments?.filter(file => file.kind === 'image' && file.ref) ?? []);
+  const keys = items.map(item => `gallery:${itemOpenKey(item)}`);
+  // A newly hydrated earlier call can join a gallery the user already folded.
+  const savedKey = keys.find(key => openStates.has(key));
+  const open = savedKey ? openStates.get(savedKey)! : resolveToolGroupOpen(items, openStates, true);
+  const detailsKey = `gallery-details:${itemOpenKey(items[0]!)}`;
+  const details = openStates.get(detailsKey) ?? false;
+  const rows = <ul className="tool-run-list" id={detailsId}>
+    {items.map(item => <ToolRow key={item.id} t={t}
+      item={{ ...item, attachments: item.attachments?.filter(file => file.kind !== 'image' || !file.ref) ?? [] }}
+      previewAttachment={previewAttachment} openStates={openStates} onSetOpenKeys={onSetOpenKeys} />)}
+  </ul>;
+  return <div className="tool-run tool-gallery">
+    {!viewed && rows}
+    <div className="tool-gallery-head">
+      <button type="button" className="tool-run-head" aria-expanded={open} aria-controls={listId}
+        onClick={() => onSetOpenKeys(keys, !open)}>
+        <Icon name="images" />
+        <span>{viewed ? t.tool.viewedImages(files.length) : t.tool.images(files.length)}</span>
+        <Icon name="chevron" className="tool-run-chevron" />
+      </button>
+      {viewed && <button type="button" className="tool-gallery-details" aria-label={t.tool.imageActivity}
+        title={t.tool.imageActivity} aria-expanded={details} aria-controls={detailsId}
+        onClick={() => onSetOpenKeys([detailsKey], !details)}><Icon name="info" /></button>}
+    </div>
+    <div id={listId} hidden={!open}>
+      {open && <MessageAttachments t={t} files={files} load={previewAttachment}
+        label={t.tool.resultAttachments} className="tool-attachments tool-gallery-strip" />}
+    </div>
+    {viewed && details && rows}
+  </div>;
+}
+
+/** Preserve transcript order. Consecutive image views share a gallery.
+ * A browser or other tool returning images keeps its own action label. */
+function ToolRun(props: ToolRunProps) {
+  const groups: { type: 'views' | 'result' | 'normal'; items: ToolItem[] }[] = [];
+  for (const item of props.items) {
+    const type = props.previewAttachment && previewable(item) ? (isView(item) ? 'views' : 'result') : 'normal';
+    const previous = groups.at(-1);
+    if (previous?.type === type && type !== 'result') previous.items.push(item);
+    else groups.push({ type, items: [item] });
+  }
+  return <>{groups.map(({ type, items }) => type === 'normal'
+    ? <ToolActivity key={items[0]!.id} {...props} items={items} />
+    : <ToolGallery key={items[0]!.id} {...props} items={items} />)}</>;
+}
+
+function ToolActivity({ t, items, previewAttachment, openStates, onSetOpenKeys }: ToolRunProps) {
   const running = items.some(item => item.status === 'running');
   const failed = items.filter(item => item.status === 'failed').length;
   const images = items.reduce((sum, item) => sum + (item.attachments?.filter(file => file.kind === 'image').length ?? 0), 0);
-  const hasPreview = Boolean(previewAttachment && items.some(item => item.attachments?.some(file => file.kind === 'image' && file.ref)));
-  const [expanded, setExpanded] = useState<boolean>(() =>
-    openStates ? resolveToolGroupOpen(items, openStates, hasPreview) : hasPreview);
-  const resolvedExpanded = openStates ? resolveToolGroupOpen(items, openStates, expanded) : expanded;
-  const open = items.length === 1 || resolvedExpanded;
+  const open = items.length === 1 || resolveToolGroupOpen(items, openStates, false);
   const listId = `run-${items[0]!.id}`;
   return (
     <div className={`tool-run ${failed ? 'has-failed' : ''}`}>
       {items.length > 1 && (
         <button type="button" className="tool-run-head" aria-expanded={open} aria-controls={listId} onClick={() => {
           const next = !open;
-          onSetOpenKeys?.(items.map(itemOpenKey), next);
-          setExpanded(next);
+          onSetOpenKeys(items.map(itemOpenKey), next);
         }}>
           <span>{toolRunSummary(t, items)}</span>
           {images > 0 && <span className="tool-media-badge"><Icon name="files" />{t.tool.images(images)}</span>}

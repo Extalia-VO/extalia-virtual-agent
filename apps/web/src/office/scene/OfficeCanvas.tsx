@@ -1,5 +1,5 @@
 import { NaturalWalkingClearance } from './movement/NaturalWalkingClearance';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { officePointerEvents } from './officePointerEvents';
 import { useProgress } from '@react-three/drei';
@@ -43,6 +43,8 @@ import { publishLoad } from '../loadFeed';
 import type { CameraDirectorCommand } from '../cameraDirector';
 
 export interface OfficeCanvasProps {
+  /** DOM camera status, alongside the renderer controls and outside the WebGL scene. */
+  children?: ReactNode;
   automaticShot?: CameraDirectorCommand | null;
   agents: readonly OfficeAgent[];
   selectedId: string | null;
@@ -109,7 +111,7 @@ function SceneReadiness({ onScene, onReady }: Pick<OfficeCanvasProps, 'onScene' 
 }
 const initialCamera = { position: [-32, 22, -82] as [number, number, number], zoom: 9, near: 0.1, far: 600 };
 /** Shared Web/Desktop renderer: furnished geometry and characters consume the same host state. */
-export default function OfficeCanvas({ automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, onSwitchTo2D, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
+export default function OfficeCanvas({ children, automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, onSwitchTo2D, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
   const ownAllocations = useOfficeAllocations(agents);
   const allocations = givenAllocations ?? ownAllocations;
   const director = useMovementDirector();
@@ -172,7 +174,11 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
       <CharacterBubbles activities={activities} agents={agents} allocations={allocations} view={view} selectedId={selectedId} reducedMotion={reducedMotion} positions={director} language={language} />
       <PopoverAnchor characterId={popoverId} live={live} view={view} />
     </SceneEnvironment>
-  </Canvas><OfficeRenderStats language={language} />
+  </Canvas>
+    <div className="office-status-strip">
+      <OfficeRenderStats language={language} />
+      {children}
+    </div>
     {context !== 'ready' && <div className="office-render-recovery" role="status" aria-live="polite">
       <div className="office-render-recovery-card">
         <h3>{context === 'restoring' ? text.restoringRenderer : text.rendererLost}</h3>

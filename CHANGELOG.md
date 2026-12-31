@@ -16,6 +16,42 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.403] - 2026-12-30
+
+- Observe queue previews now end in an ellipsis when text exceeds the available width. Expand a row to read the full available prompt. Drag the six-dot handle to reorder waiting messages, or focus it and use the arrow keys, Home or End. Source queues remain read-only.
+
+## [0.4.402] - 2026-12-30
+
+- Observe shows the next queued message in a compact row. Pause or resume there, move a waiting message to the front, edit it or confirm removal. Pin the destination beside the attachment button. Codex and Antigravity snapshots stay separate and read-only.
+- Adding to a paused Observe queue keeps pending messages paused. A failed refresh preserves the list and edit while blocking changes. Uncertain submissions require a fresh check and explicit confirmation before another attempt.
+
+## [0.4.401] - 2026-12-30
+
+- Observe messages now group consecutive image views in a collapsible gallery. Open a thumbnail for the full image or inspect the original activity. Other tools keep their labels and show returned images below the action.
+
+## [0.4.400] - 2026-12-30
+
+- Observe and Native Chat show activity on each visible running session. Hidden work moves its spinner to the folder or source. Folding Projects puts the spinner on the agent.
+- Concurrent sessions and folders keep their relative positions as messages arrive. New activity joins after work already in progress. Idle items remain newest first. Observe also keeps active sources in order across page boundaries.
+
+## [0.4.399] - 2026-12-30
+
+- Observe and Native chat now show a collapsible delegation tree with connected branches, runtime logos, status icons and a completed worker count. Deep branches show the caller name to keep model labels readable on narrow screens.
+
+## [0.4.398] - 2026-12-30
+
+- Observe Team now shows active time for consultations and project edits. Pause a goal, change its instructions and resume with the same file permissions. The timer stops automatically when the run ends.
+- Pausing holds new delegations and file writes. A submitted model call may finish. Resuming a revised goal discards earlier proposals and asks the supervisor to review the new instructions.
+
+## [0.4.397] - 2026-12-30
+
+- Observe Team shows delegation controls above quotas. Swap roles with a selected model, review the draft and save to reverse the delegation direction.
+- Text consultations with four or more active workers allow four worker turns and a final supervisor review. The panel shows the applicable call limit. File editing keeps its existing limit.
+
+## [0.4.396] - 2026-12-30
+
+- Office 3D keeps the FPS and graphics controls separate from Follow and the automatic camera countdown. Camera labels wrap below the graphics controls on narrow screens.
+
 ## [0.4.395] - 2026-12-30
 
 - Observe Team keeps drafts across inspector tabs, shows loading placeholders and labels previous quota readings. Failed checks no longer cache an empty list for five minutes.

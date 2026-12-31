@@ -263,10 +263,20 @@
 
 .observe-team-runtime-row:hover { background: var(--accent-soft); }
 .observe-team-runtime-name {
+  text-align: start;
   margin-inline-end: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.observe-team-runtime-name small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .observe-team-runtime-count {
@@ -300,7 +310,33 @@
   list-style: none;
 }
 
+.observe-team-model-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.observe-team-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface-solid);
+  font: inherit;
+  font-size: .66rem;
+  cursor: pointer;
+}
+
+.observe-team-swap:hover:not(:disabled) { border-color: var(--accent); }
+.observe-team-swap .icon { width: 13px; height: 13px; }
+
 .observe-team-model-item label {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -544,6 +580,36 @@
   font-weight: 600;
   background: var(--sunken);
   color: var(--muted);
+}
+
+.observe-team-timer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.observe-team-timer [role="timer"] {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.observe-team-pill.live .icon,
+.observe-team-timer .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.observe-team-pill.live {
+  cursor: pointer;
+}
+
+.observe-team-status.paused {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .observe-team-status.running {

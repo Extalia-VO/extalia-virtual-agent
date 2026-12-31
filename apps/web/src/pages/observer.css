@@ -80,7 +80,8 @@
 .observe-composer-region { flex: none; display: grid; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface-solid); max-height: 46%; overflow-y: auto; scrollbar-width: thin; }
 .observe-composer-region > * { width: 100%; max-width: 880px; margin-inline: auto; min-width: 0; }
 .observe-composer-region .observed-codex-prompt { margin: 0; }
-.observe-composer-region .observed-codex-prompt textarea { min-height: 48px; }
+.observe-composer-region .observed-codex-prompt textarea { min-height: 34px; max-height: min(22vh, 168px); }
+.observe-composer-region .observed-codex-prompt.has-toolbar { gap: 3px; }
 .observe-composer-region .prompt-suggestions { margin-top: 0; }
 .observe-empty { display: grid; gap: 12px; place-content: center; justify-items: center; flex: 1; padding: 32px; text-align: center; }
 .observe-empty > .icon { width: 32px; height: 32px; color: var(--muted); }

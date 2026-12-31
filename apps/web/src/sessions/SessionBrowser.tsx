@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { sourceLabel } from '@extalia/core';
-import { buildSessionBrowserHarnessGroups, buildSessionBrowserSnapshot, type AgentHostApi, type HostState, type SessionBrowserGroup, type SessionBrowserQuery, type SessionBrowserRow } from '@extalia/platform';
+import { buildSessionBrowserHarnessGroups, buildSessionBrowserSnapshot, sessionBrowserRunning, type AgentHostApi, type HostState, type SessionBrowserGroup, type SessionBrowserQuery, type SessionBrowserRow } from '@extalia/platform';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
 import { OriginMark } from '../ui/OriginMark';
@@ -65,19 +65,23 @@ function HarnessList({ t, agents, filters, snapshotInput, unsupported, refreshKe
   const invalidate = useCallback(() => { version.current++; }, []);
   const localGroups = useMemo(() => snapshotInput ? buildSessionBrowserHarnessGroups(snapshotInput, filters) : undefined, [snapshotInput, filters]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const orderKey = sessionBrowserNodeKey(sessionBrowserFilterKey(filters), 'harnesses');
   const load = useCallback(async (cursor?: string) => {
     if (busyRef.current && cursor) return;
     const request = ++version.current;
     busyRef.current = true;
     setPage(current => ({ ...current, busy: true, error: undefined }));
     try {
+      const ordered = localGroups && expansion.activity.arrange(orderKey, localGroups);
       const result = await readSessionBrowserWindow<SessionBrowserGroup>({ cursor, count: loadedCount.current, pageSize: GROUP_PAGE, current: () => alive.current && request === version.current, fetchPage: async (limit, cursor) => {
         const offset = Number(cursor ?? 0);
-        if (localGroups) return { items: localGroups.slice(offset, offset + limit), nextCursor: offset + limit < localGroups.length ? String(offset + limit) : undefined };
+        if (ordered) return { items: ordered.slice(offset, offset + limit), nextCursor: offset + limit < ordered.length ? String(offset + limit) : undefined };
         const page = await agents.sessionBrowserGroups!({ ...filters, section: 'harnesses', limit, ...(cursor ? { cursor } : {}) });
         return { items: page.groups, nextCursor: page.nextCursor };
       } });
       if (!result) return;
+      // Older remote hosts may still return a strictly chronological window.
+      if (!ordered && !cursor) result.items = expansion.activity.arrange(orderKey, result.items);
       setPage(current => {
         const items = cursor ? distinct(current.items, result.items) : result.items;
         loadedCount.current = Math.max(loadedCount.current, items.length);
@@ -86,7 +90,7 @@ function HarnessList({ t, agents, filters, snapshotInput, unsupported, refreshKe
     } catch (failure) {
       if (alive.current && request === version.current) { if (!snapshotInput && missingSessionBrowserCapability(failure)) unsupported(); else setPage(current => ({ ...current, busy: false, error: errorMessage(failure) })); }
     } finally { if (request === version.current) busyRef.current = false; }
-  }, [agents, filters, localGroups, snapshotInput, unsupported]);
+  }, [agents, expansion, orderKey, filters, localGroups, snapshotInput, unsupported]);
   useEffect(() => { void load(); return invalidate; }, [load, refreshKey, invalidate]);
   return <div className="session-browser-harness-list">
     {page.error && <p className="form-error" role="alert">{page.error} <button type="button" onClick={() => { void load(); }}>{t.sessionBrowser.retry}</button></p>}
@@ -104,17 +108,20 @@ function BrowserHarness({ t, agents, filters, harness, initiallyOpen, snapshotIn
 }) {
   const source = harness.sourceId ?? harness.sourceIds[0] ?? harness.name;
   const [open, setOpen] = useBrowserExpansion(expansion, sessionBrowserNodeKey('harness', source), initiallyOpen, 'initial-harness');
+  const [projectsShown, setProjectsShown] = useState(0);
+  const [unassignedShown, setUnassignedShown] = useState(0);
+  const hiddenWork = (harness.runningCount ?? 0) > (open ? projectsShown + unassignedShown : 0);
   const scopedFilters = useMemo(() => ({ ...filters, harness: source }), [filters, source]);
   const snapshot = useMemo(() => snapshotInput ? buildSessionBrowserSnapshot(snapshotInput, scopedFilters) : undefined, [snapshotInput, scopedFilters]);
   return <article className={`session-browser-harness${harness.runningCount ? ' is-running' : ''}`}>
-    <button type="button" className="session-browser-harness-toggle" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chevron" /><OriginMark mark={observedSource(source).mark} /><span>{sourceLabel(source)}</span><SessionBrowserIndicators t={t} running={Boolean(harness.runningCount)} unread={Boolean(harness.unreadCount)} /><span className="badge">{harness.count}</span></button>
-    {open && <div className="session-browser-harness-children">{(['projects', 'unassigned'] as const).map(section => <BrowserSection key={section} expansion={expansion} t={t} agents={agents} filters={scopedFilters} section={section} snapshot={snapshot} unsupported={unsupported} refreshKey={refreshKey} renderRows={renderRows} emptyLabel={emptyLabel} />)}</div>}
+    <button type="button" className="session-browser-harness-toggle" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chevron" /><OriginMark mark={observedSource(source).mark} /><span>{sourceLabel(source)}</span><SessionBrowserIndicators t={t} running={hiddenWork} unread={Boolean(harness.unreadCount)} /><span className="badge">{harness.count}</span></button>
+    {open && <div className="session-browser-harness-children">{(['projects', 'unassigned'] as const).map(section => <BrowserSection key={section} reportShown={section === 'projects' ? setProjectsShown : setUnassignedShown} expansion={expansion} t={t} agents={agents} filters={scopedFilters} section={section} snapshot={snapshot} unsupported={unsupported} refreshKey={refreshKey} renderRows={renderRows} emptyLabel={emptyLabel} />)}</div>}
   </article>;
 }
 
 type Snapshot = ReturnType<typeof buildSessionBrowserSnapshot>;
-function BrowserSection({ t, agents, filters, section, snapshot, unsupported, refreshKey, renderRows, emptyLabel, expansion }: {
-  t: Messages; agents: AgentHostApi; filters: SessionBrowserQuery; section: 'projects' | 'unassigned'; snapshot?: Snapshot; unsupported: () => void;
+function BrowserSection({ t, agents, filters, section, reportShown, snapshot, unsupported, refreshKey, renderRows, emptyLabel, expansion }: {
+  t: Messages; agents: AgentHostApi; filters: SessionBrowserQuery; section: 'projects' | 'unassigned'; reportShown: (count: number) => void; snapshot?: Snapshot; unsupported: () => void;
   refreshKey?: unknown; renderRows: (rows: SessionBrowserRow[]) => ReactNode; emptyLabel: string;
   expansion: SessionBrowserExpansion;
 }) {
@@ -130,19 +137,23 @@ function BrowserSection({ t, agents, filters, section, snapshot, unsupported, re
   const invalidate = useCallback(() => { version.current++; }, []);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const localGroups = useMemo(() => snapshot?.groups.filter(group => section === 'projects' ? Boolean(group.projectPath) : !group.projectPath), [snapshot, section]);
+  const orderKey = sessionBrowserNodeKey(sessionBrowserFilterKey(filters), filters.harness ?? '', section);
   const load = useCallback(async (cursor?: string) => {
     if (busyRef.current && cursor) return;
     const request = ++version.current;
     busyRef.current = true;
     setPage(current => ({ ...current, busy: true, error: undefined }));
     try {
+      const ordered = localGroups && expansion.activity.arrange(orderKey, localGroups);
       const result = await readSessionBrowserWindow<SessionBrowserGroup>({ cursor, count: loadedCount.current, pageSize: GROUP_PAGE, current: () => alive.current && request === version.current, fetchPage: async (limit, cursor) => {
         const offset = Number(cursor ?? 0);
-        if (snapshot) return { items: localGroups!.slice(offset, offset + limit), total: localGroups!.reduce((sum, group) => sum + group.count, 0), nextCursor: offset + limit < localGroups!.length ? String(offset + limit) : undefined };
+        if (ordered) return { items: ordered.slice(offset, offset + limit), total: ordered.reduce((sum, group) => sum + group.count, 0), nextCursor: offset + limit < ordered.length ? String(offset + limit) : undefined };
         const page = await agents.sessionBrowserGroups!({ ...filters, section, limit, ...(cursor ? { cursor } : {}) });
         return { items: page.groups, total: page.totalSessions, nextCursor: page.nextCursor };
       } });
       if (!result) return;
+      // Older remote hosts may still return a strictly chronological window.
+      if (!ordered && !cursor) result.items = expansion.activity.arrange(orderKey, result.items);
       setTotal(result.total ?? 0);
       setPage(current => {
         const items = cursor ? distinct(current.items, result.items) : result.items;
@@ -152,10 +163,19 @@ function BrowserSection({ t, agents, filters, section, snapshot, unsupported, re
     } catch (failure) {
       if (alive.current && request === version.current) { if (!snapshot && missingSessionBrowserCapability(failure)) unsupported(); else setPage(current => ({ ...current, busy: false, error: errorMessage(failure) })); }
     } finally { if (request === version.current) busyRef.current = false; }
-  }, [agents, filters, section, snapshot, localGroups, unsupported]);
+  }, [agents, expansion, orderKey, filters, section, snapshot, localGroups, unsupported]);
   // Counts stay current when this section is folded; its session rows stay unmounted.
   useEffect(() => { void load(); return invalidate; }, [load, refreshKey, invalidate]);
-  const running = section === 'unassigned' && page.items.some(group => group.runningCount);
+  // Projects is only a grouping label. When it folds, its hidden work
+  // belongs to the source. Unassigned is itself the folder for loose rows.
+  const [looseRowsShown, setLooseRowsShown] = useState(0);
+  const count = page.items.reduce((sum, group) => sum + (group.runningCount ?? 0), 0);
+  const shown = open || section === 'unassigned' ? count : 0;
+  useLayoutEffect(() => {
+    reportShown(shown);
+    return () => reportShown(0);
+  }, [reportShown, shown]);
+  const running = section === 'unassigned' && count > (open ? looseRowsShown : 0);
   const unread = section === 'unassigned' && page.items.some(group => group.unreadCount);
   if (page.ready && !page.items.length && !page.error) return null;
   return <section className={`session-browser-section${running ? ' is-running' : ''}`}>
@@ -164,14 +184,14 @@ function BrowserSection({ t, agents, filters, section, snapshot, unsupported, re
       {page.error && <p className="form-error" role="alert">{page.error} <button type="button" onClick={() => { void load(); }}>{t.sessionBrowser.retry}</button></p>}
       {!page.ready && page.busy && <p className="muted small" role="status">{t.common.loading}</p>}
       {page.ready && !page.items.length && <p className="muted small session-browser-empty">{emptyLabel}</p>}
-      {page.items.map((group, index) => <BrowserFolder key={group.id} expansion={expansion} t={t} agents={agents} filters={filters} group={group} snapshot={snapshot} unsupported={unsupported} refreshKey={refreshKey} initiallyOpen={index === 0} duplicateName={page.items.some(other => other.id !== group.id && other.name === group.name)} renderRows={renderRows} />)}
+      {page.items.map((group, index) => <BrowserFolder key={group.id} reportLooseRows={section === 'unassigned' ? setLooseRowsShown : undefined} expansion={expansion} t={t} agents={agents} filters={filters} group={group} snapshot={snapshot} unsupported={unsupported} refreshKey={refreshKey} initiallyOpen={index === 0} duplicateName={page.items.some(other => other.id !== group.id && other.name === group.name)} renderRows={renderRows} />)}
       {page.cursor && <button type="button" className="session-browser-more" disabled={page.busy} onClick={() => { void load(page.cursor); }}>{page.busy ? t.common.loading : t.sessionBrowser.showMore}</button>}
     </div>}
   </section>;
 }
 
-function BrowserFolder({ t, agents, filters, group, snapshot, unsupported, refreshKey, initiallyOpen, duplicateName, renderRows, expansion }: {
-  t: Messages; agents: AgentHostApi; filters: SessionBrowserQuery; group: SessionBrowserGroup; snapshot?: Snapshot; unsupported: () => void; refreshKey?: unknown;
+function BrowserFolder({ t, agents, filters, group, reportLooseRows, snapshot, unsupported, refreshKey, initiallyOpen, duplicateName, renderRows, expansion }: {
+  t: Messages; agents: AgentHostApi; filters: SessionBrowserQuery; group: SessionBrowserGroup; reportLooseRows?: (count: number) => void; snapshot?: Snapshot; unsupported: () => void; refreshKey?: unknown;
   initiallyOpen: boolean; duplicateName: boolean; renderRows: (rows: SessionBrowserRow[]) => ReactNode;
   expansion: SessionBrowserExpansion;
 }) {
@@ -183,20 +203,24 @@ function BrowserFolder({ t, agents, filters, group, snapshot, unsupported, refre
   const loadedCount = useRef(SESSION_PAGE);
   const invalidate = useCallback(() => { version.current++; }, []);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const orderKey = sessionBrowserNodeKey(sessionBrowserFilterKey(filters), filters.harness ?? '', 'sessions', group.id);
   const load = useCallback(async (cursor?: string) => {
     if (busyRef.current && cursor) return;
     const request = ++version.current;
     busyRef.current = true;
     setPage(current => ({ ...current, busy: true, error: undefined }));
     try {
-      const rows = snapshot?.sessionsByGroup.get(group.id) ?? [];
+      const sourceRows = snapshot?.sessionsByGroup.get(group.id);
+      const ordered = sourceRows && expansion.activity.arrange(orderKey, sourceRows);
       const result = await readSessionBrowserWindow<SessionBrowserRow>({ cursor, count: loadedCount.current, pageSize: SESSION_PAGE, current: () => alive.current && request === version.current, fetchPage: async (limit, cursor) => {
         const offset = Number(cursor ?? 0);
-        if (snapshot) return { items: rows.slice(offset, offset + limit), nextCursor: offset + limit < rows.length ? String(offset + limit) : undefined };
+        if (ordered) return { items: ordered.slice(offset, offset + limit), nextCursor: offset + limit < ordered.length ? String(offset + limit) : undefined };
         const page = await agents.sessionBrowserSessions!({ ...filters, groupId: group.id, limit, ...(cursor ? { cursor } : {}) });
         return { items: page.sessions, nextCursor: page.nextCursor };
       } });
       if (!result) return;
+      // Older remote hosts may still return a strictly chronological window.
+      if (!ordered && !cursor) result.items = expansion.activity.arrange(orderKey, result.items);
       setPage(current => {
         const items = cursor ? distinct(current.items, result.items) : result.items;
         loadedCount.current = Math.max(loadedCount.current, items.length);
@@ -204,12 +228,18 @@ function BrowserFolder({ t, agents, filters, group, snapshot, unsupported, refre
       });
     } catch (failure) { if (alive.current && request === version.current) { if (!snapshot && missingSessionBrowserCapability(failure)) unsupported(); else setPage(current => ({ ...current, busy: false, error: errorMessage(failure) })); } }
     finally { if (request === version.current) busyRef.current = false; }
-  }, [agents, filters, group.id, snapshot, unsupported]);
+  }, [agents, expansion, orderKey, filters, group.id, snapshot, unsupported]);
   useEffect(() => { if (open) void load(); else { version.current++; busyRef.current = false; } return invalidate; }, [open, load, refreshKey, invalidate]);
   // Sessions without a source folder form a single section, rather than another invented folder.
   const folder = Boolean(group.projectPath);
+  const visibleRunning = open || !folder ? page.items.filter(sessionBrowserRunning).length : 0;
+  useLayoutEffect(() => {
+    if (!reportLooseRows) return;
+    reportLooseRows(visibleRunning);
+    return () => reportLooseRows(0);
+  }, [reportLooseRows, visibleRunning]);
   return <div className={`session-browser-folder${group.runningCount ? ' is-running' : ''}`}>
-    {folder && <button type="button" className="session-browser-folder-toggle" aria-expanded={open} title={group.projectPath} onClick={() => setOpen(!open)}><Icon name="chevron" /><Icon name="folder" /><span>{group.name}{duplicateName && <small className="session-browser-folder-path">{group.projectPath}</small>}</span><SessionBrowserIndicators t={t} running={Boolean(group.runningCount)} unread={Boolean(group.unreadCount)} /><small>{group.count}</small></button>}
+    {folder && <button type="button" className="session-browser-folder-toggle" aria-expanded={open} title={group.projectPath} onClick={() => setOpen(!open)}><Icon name="chevron" /><Icon name="folder" /><span>{group.name}{duplicateName && <small className="session-browser-folder-path">{group.projectPath}</small>}</span><SessionBrowserIndicators t={t} running={(group.runningCount ?? 0) > visibleRunning} unread={Boolean(group.unreadCount)} /><small>{group.count}</small></button>}
     {(open || !folder) && <div className="session-browser-rows" ref={rowList}>
       {page.error && <p className="form-error" role="alert">{page.error} <button type="button" onClick={() => { void load(); }}>{t.sessionBrowser.retry}</button></p>}
       {page.busy && !page.ready && <p className="muted small" role="status">{t.common.loading}</p>}

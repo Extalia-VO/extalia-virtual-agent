@@ -1,7 +1,7 @@
 .office-follow-status {
-  position: absolute; z-index: 21; top: 8px; left: 80px;
+  pointer-events: auto;
   display: flex; align-items: center; gap: 7px;
-  max-width: min(300px, calc(100% - 96px)); min-width: 0;
+  max-width: min(300px, 100%); min-width: 0;
   padding: 3px 5px 3px 9px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--office-overlay, var(--opaque)); color: var(--text); box-shadow: var(--shadow);
   font-size: 12px;

@@ -393,6 +393,22 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-31) · Observe queue previews fit one line with ellipses and expand to the available prompt. Use the grip to reorder pending messages by mouse, touch or keyboard. Verified in Chromium at 320, 480 and 720 px with an isolated queue, including long unbroken text, multiline editing and read-only source entries.
+
+- Implemented locally (Codex, 2026-12-31) · Observe uses a compact queue, a separate read-only source snapshot and an inline pin action. Pending messages stay paused when a new one joins them. Verified reorder, editing, deletion, pause, resume and narrow layouts with a local mock queue in Chromium. Live dispatch was not exercised.
+
+- Implemented locally (Codex, 2026-12-31) · Consecutive image views in the transcript share a collapsible preview strip. Verified desktop and mobile layouts in English and Indonesian with recorded screenshots and simulated events, including keyboard access, tool details and streamed updates.
+
+- Implemented locally (Codex, 2026-12-31) · Observe and Native sidebar spinners move from visible sessions to folded folders. Folding Projects moves activity to the source. Siblings already running retain their order ahead of new starters, then idle entries follow by recency. Verified both languages, simultaneous updates, folding and 14 active sessions across pages with synthetic data in Chromium.
+
+- Implemented locally (Codex, 2026-12-31) · [Delegation tree](prd-observe-supervisor.md#delegation-tree) connects branches, marks reported runtimes and summarizes completed workers. Verified selection, folding, keyboard navigation and text wrapping in Chromium with synthetic data at 260–316 px content widths.
+
+- Implemented locally (Codex, 2026-12-30) · [Observe Team](prd-observe-supervisor.md#observe-project-team) supports pausing, editing and resuming goals. Active time stops on completion. Verified both languages in Chromium with the local host, simulated model replies and a temporary project.
+
+- Implemented locally (Codex, 2026-12-30) · [Observe Team](prd-observe-supervisor.md#observe-project-team) places delegation before quota. A selected worker can swap roles with the supervisor. Four active workers allow four text assignments followed by a final review. Local subprocess tests cover both Codex and Antigravity directions.
+
+- Implemented locally (Codex, 2026-12-30) · Office graphics and camera status share a wrapping row. Verified Follow and graphics controls in Chromium at 320, 390, 768 and 1440 px.
+
 - Implemented locally (Codex, 2026-12-30) · [Observe Team](prd-observe-supervisor.md#observe-project-team) retains drafts across inspector tabs, labels previous readings, shows discovery and remaining quotas, and supports individual worker models including the supervisor runtime. Verified using simulated providers.
 
 - Implemented locally (Codex, 2026-12-30) · CampusTraffic loads authored vehicles in Light and Normal. Greenery preserves species-specific materials and branches in Normal, using fewer complete leaf cards in the overview and full geometry on approach. Regression coverage in campusTrafficModels and treeLod.

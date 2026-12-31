@@ -1,8 +1,28 @@
-.office-render-stats {
+/* The camera label wraps as a unit, independent of FPS digits and language.
+   Leave the agents panel clear and let drags through unused space reach the scene. */
+.office-status-strip {
   position: absolute;
-  z-index: 1;
+  z-index: 21;
   top: 8px;
   left: 8px;
+  right: calc(min(280px, 38%) + 24px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  pointer-events: none;
+}
+
+.office-stage.has-board:has(.office-status-strip) .office-board { top: 50px; }
+.office-stage.has-board:has(.office-status-strip > :is(.office-follow-status, .office-camera-countdown)) .office-board { top: 88px; }
+
+@media (max-width: 700px) {
+  .office-status-strip { right: 8px; }
+  .office-stage:has(.office-status-strip > :is(.office-follow-status, .office-camera-countdown)) .office-panel { top: 88px; }
+}
+
+.office-render-stats {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -20,7 +40,11 @@
   user-select: none;
 }
 
+/* Reserve three digits so a new sample cannot push Follow onto the next line. */
+.office-render-stats > span { flex: none; min-width: 7.5ch; }
+
 .office-render-stats select {
+  min-width: 0;
   pointer-events: auto;
   color-scheme: dark;
   color: inherit;

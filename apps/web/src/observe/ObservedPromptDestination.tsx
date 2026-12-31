@@ -60,7 +60,9 @@ export function ObservedPromptDestination({
   const pinnedWorkspaceName = state.workspaces.find(workspace => workspace.id === pinnedWorkspaceId)?.name || pinnedWorkspaceId || t.observer.unlinkedWorkspace;
   const pinnedSourceLabel = sourceLabel(activePin?.sourceId ?? promptTarget?.observation?.sourceId ?? '');
   const promptQueueTarget = promptTarget && supportsObservedPromptQueue(promptTarget.observation?.sourceId) ? promptTarget : undefined;
-  const showPinBar = promptPin.status === 'pinned' || promptPin.status === 'unavailable' || (allowPin && promptPin.canPin);
+  const inlinePin = allowPin && promptPin.status === 'free' && promptPin.canPin && promptQueueTarget
+    && agents.promptQueueStatus && agents.changePromptQueue ? () => { promptPins.pin(state, session); } : undefined;
+  const showPinBar = promptPin.status === 'pinned' || promptPin.status === 'unavailable' || (!inlinePin && allowPin && promptPin.canPin);
 
 
   return <>
@@ -102,7 +104,7 @@ export function ObservedPromptDestination({
     )}
     {showNativeQueue && <ObservedCodexNativeQueue t={t} agents={agents} session={session} disabled={disabled} />}
     {promptQueueTarget ? (
-      <ObservedCodexPromptComposer key={`codex-prompt:${promptQueueTarget.id}`} t={t} agents={agents} session={promptQueueTarget} profileId={state.profile.id} disabled={disabled} showNativeQueue={false} />
+      <ObservedCodexPromptComposer key={`codex-prompt:${promptQueueTarget.id}`} t={t} agents={agents} session={promptQueueTarget} profileId={state.profile.id} disabled={disabled} onPin={inlinePin} showNativeQueue={false} />
     ) : promptPin.status === 'free' && (
       <>
         {renderFreeFallback?.()}

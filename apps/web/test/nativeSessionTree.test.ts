@@ -49,20 +49,80 @@ describe('Native same-workspace drag decisions', () => {
 });
 
 describe('Native workspace folder navigation presentation', () => {
-  const html = (s: HostState, language: 'en' | 'id' = 'en') => renderToStaticMarkup(createElement(NativeSessionTree, {
-    t: MESSAGES[language], language, agents: { setSessionProjectRoot: vi.fn() } as unknown as AgentHostApi, state: s, workspaceId: 'workspace-a', activeId: 'native',
+  const html = (s: HostState, language: 'en' | 'id' = 'en', workspaceId: string | null = 'workspace-a') => renderToStaticMarkup(createElement(NativeSessionTree, {
+    t: MESSAGES[language], language, agents: { setSessionProjectRoot: vi.fn() } as unknown as AgentHostApi, state: s, workspaceId, activeId: 'native',
     onSelect: vi.fn(), onState: vi.fn(), onSettings: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(),
   }));
+  const spinnerButtons = (markup: string) => [...markup.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)]
+    .map(([button]) => button).filter(button => button.includes('session-browser-spinner spin'));
+
   it.each(['en', 'id'] as const)('shows registered folders, compact actual-work spinners and Native settings (%s)', language => {
     const s = state(); s.sessions[0]!.running = true;
     const rendered = html(s, language);
     expect(rendered).toContain('workspace-a'); expect(rendered).toContain('workspace-b');
     expect(rendered).toContain('title="/projects/workspace-a/extra"');
     expect(rendered).toContain(MESSAGES[language].chat.sessionSettings.title);
-    expect(rendered).toContain('session-browser-spinner spin');
+    expect(spinnerButtons(rendered)).toEqual([expect.stringContaining('class="session-select"')]);
     expect(rendered).toContain('draggable="false"');
     expect(rendered).toContain(MESSAGES[language].chat.rename);
     expect(rendered).toContain(MESSAGES[language].common.delete);
+  });
+  it('marks running rows, closed folders and closed workspaces at their visible level', () => {
+    const s = state();
+    s.sessions = [
+      { ...session(), running: true },
+      { ...session('nested'), projectLocation: '/projects/workspace-a/extra', running: true },
+      { ...session('second'), workspaceId: 'workspace-b', running: true },
+    ];
+    const rendered = html(s);
+    expect(spinnerButtons(rendered)).toEqual([
+      expect.stringContaining('Title native'),
+      expect.stringContaining('aria-expanded="false" title="/projects/workspace-a/extra"'),
+      expect.stringContaining('<span>workspace-b</span>'),
+    ]);
+    expect(rendered).not.toContain('Title nested');
+    expect(rendered).not.toContain('Title second');
+  });
+  it.each(['workspace folder', 'unassigned group'] as const)('marks running sessions past the current page in a %s', group => {
+    const s = state();
+    const unassigned = group === 'unassigned group';
+    s.sessions = Array.from({ length: 13 }, (_, index) => ({
+      ...session(`task-${String(index).padStart(2, '0')}`), workspaceId: unassigned ? null : 'workspace-a', running: true,
+    }));
+    const rendered = html(s, 'en', unassigned ? null : 'workspace-a');
+    const [heading, ...rows] = spinnerButtons(rendered);
+    expect(heading).toContain(unassigned ? 'session-browser-harness-toggle' : 'session-browser-folder-toggle');
+    expect(heading).toContain('aria-expanded="true"');
+    expect(rows).toHaveLength(12);
+    expect(rows.every(row => row.includes('class="session-select"'))).toBe(true);
+    expect(rendered).not.toContain('Title task-12');
+    expect(rendered).toContain(MESSAGES.en.sessionBrowser.older);
+  });
+  it('marks the unassigned heading only when its running row is collapsed', () => {
+    const s = state();
+    s.sessions.push({ ...session('unassigned'), workspaceId: null, running: true });
+    const collapsed = spinnerButtons(html(s));
+    expect(collapsed).toEqual([expect.stringContaining('session-browser-harness-toggle" aria-expanded="false"')]);
+    expect(spinnerButtons(html(s, 'en', null))).toEqual([expect.stringContaining('Title unassigned')]);
+  });
+  it('promotes running folders and rows while using the newest activity for folder dates', () => {
+    const s = state();
+    const root = '/projects/workspace-a';
+    const extra = `${root}/extra`;
+    const idle = `${root}/idle`;
+    s.workspaces[0]!.additionalProjectLocations = [extra, idle];
+    s.sessions = [
+      { ...session('inactive-folder'), projectLocation: idle, lastActiveAt: '2026-11-17T00:00:00Z' },
+      { ...session('new-idle'), lastActiveAt: '2026-11-16T00:00:00Z' },
+      { ...session('extra-running'), projectLocation: extra, lastActiveAt: '2026-11-15T00:00:00Z', running: true },
+      { ...session('old-idle'), lastActiveAt: '2026-11-14T00:00:00Z' },
+      { ...session(), running: true },
+    ];
+    const rendered = html(s);
+    const folderTitles = [...rendered.matchAll(/class="session-browser-folder-toggle"[^>]*title="([^"]+)"/g)].map(match => match[1]);
+    expect(folderTitles).toEqual([root, extra, idle]);
+    const sessionTitles = [...rendered.matchAll(/<span class="session-title">([^<]+)<\/span>/g)].map(match => match[1]);
+    expect(sessionTitles).toEqual(['Title native', 'Title new-idle', 'Title old-idle']);
   });
   it('opens the selected additional folder and leaves the old folder mounted as an empty target', () => {
     const s = state(); s.sessions[0]!.projectLocation = '/projects/workspace-a/extra';

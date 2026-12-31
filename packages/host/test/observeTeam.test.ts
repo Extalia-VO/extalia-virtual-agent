@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { TeamRuntime, TeamTarget } from '@extalia/platform';
 import { ConsultationError, ObserveTeams } from '../src/observeTeam.js';
+import * as observeEdits from '../src/observeEdits.js';
 
 const codex = { id: 'c', model: 'one' };
 const codexWorker = { id: 'c', model: 'another' };
@@ -206,6 +207,119 @@ it('stops without waiting for an in-flight discovery that later fails', async ()
   expect((await read()).runs[0]?.status).toBe('stopped');
   expect(ask).toHaveBeenCalledTimes(1);
 });
+
+it('drains one call while paused, rechecks grants on resume and excludes paused time without replay', async () => {
+  const { ask, discover, host, read, save, start } = await setup();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const first = deferredReply();
+    const worker = deferredReply();
+    ask.mockReturnValueOnce(first.promise).mockReturnValueOnce(worker.promise).mockResolvedValueOnce(final);
+    const running = await start();
+    const runId = running.runs[0]!.id;
+    expect(running.runs[0]).toMatchObject({ elapsedMs: 0, activeSince: 1000 });
+    now.mockReturnValue(1300);
+    await expect(host.request({ action: 'pause', workspaceId, runId, revision: 1 })).rejects.toThrow('Run changed');
+    const checksBeforePause = discover.mock.calls.length;
+    const paused = await host.request({ action: 'pause', workspaceId, runId, revision: running.revision });
+    expect(discover).toHaveBeenCalledTimes(checksBeforePause);
+    expect(paused.runs[0]).toMatchObject({ elapsedMs: 300, status: 'paused' });
+    expect(paused.runs[0]?.activeSince).toBeUndefined();
+    await expect(save(paused.revision)).rejects.toThrow('Team busy');
+    await expect(host.request({ action: 'start', workspaceId, revision: paused.revision, goal: 'overlap' }))
+      .rejects.toThrow('Cannot start');
+    first.resolve(delegate);
+    await vi.waitFor(async () => expect((await read()).runs[0]?.steps[0]?.text).toBe('check'));
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(9000);
+    discover.mockResolvedValueOnce([{ ...inventory[0]!, quota: [{ scope: 'account', window: '5h', remainingPercent: 0 }] }, inventory[1]!]);
+    await expect(host.request({ action: 'resume', workspaceId, runId, revision: paused.revision })).rejects.toThrow('Team is unavailable');
+    expect((await read()).runs[0]).toMatchObject({ elapsedMs: 300, status: 'paused' });
+    const resumed = await host.request({ action: 'resume', workspaceId, runId, revision: paused.revision });
+    expect(resumed.runs[0]).toMatchObject({ elapsedMs: 300, activeSince: 9000, status: 'running' });
+    now.mockReturnValue(9200);
+    worker.resolve('{"action":"result","text":"worker evidence"}');
+    await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+    expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy, codex]);
+    expect(ask.mock.calls[2]?.[1]).toContain('worker evidence');
+    const completed = (await read()).runs[0]!;
+    expect(completed.elapsedMs).toBe(500);
+    expect(completed.activeSince).toBeUndefined();
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('re-briefs a revised paused goal after its old call drains, preserving only its step evidence', async () => {
+  const { ask, discover, host, read, start } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValueOnce(final);
+  const running = await start();
+  const runId = running.runs[0]!.id;
+  await expect(host.request({ action: 'editGoal', workspaceId, runId, revision: running.revision, goal: 'new goal' }))
+    .rejects.toThrow('Run changed');
+  const paused = await host.request({ action: 'pause', workspaceId, runId, revision: running.revision });
+  const checks = discover.mock.calls.length;
+  await expect(host.request({ action: 'editGoal', workspaceId, runId, revision: paused.revision, goal: '  ' }))
+    .rejects.toThrow('Invalid team goal');
+  const revised = await host.request({ action: 'editGoal', workspaceId, runId, revision: paused.revision, goal: '  revised request  ' });
+  expect(revised.runs[0]).toMatchObject({ id: runId, goal: 'revised request', status: 'paused' });
+  expect(discover).toHaveBeenCalledTimes(checks);
+  await expect(host.request({ action: 'resume', workspaceId, runId, revision: paused.revision })).rejects.toThrow('Run changed');
+  await host.request({ action: 'resume', workspaceId, runId, revision: revised.revision });
+  expect(ask).toHaveBeenCalledTimes(1);
+  first.resolve(delegate);
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, codex]);
+  expect(ask.mock.calls[1]?.[1]).toContain('"goal":"revised request"');
+  expect(ask.mock.calls[1]?.[1]).not.toContain('private goal');
+  expect((await read()).runs[0]?.steps.map(({ task, text }) => ({ task, text }))).toEqual([
+    { task: 'private goal', text: 'check' }, { task: 'revised request', text: 'done' },
+  ]);
+});
+
+it('holds quota failover while paused and hands off exactly once after resume', async () => {
+  const { ask, discover, host, read, save } = await setup();
+  await save(1, { supervisor: codex, workers: [agy, codexWorker] });
+  const worker = deferredReply();
+  ask.mockResolvedValueOnce(delegate).mockReturnValueOnce(worker.promise)
+    .mockResolvedValueOnce('{"action":"result","text":"backup evidence"}').mockResolvedValueOnce(final);
+  const running = await host.request({ action: 'start', workspaceId, revision: 2, goal: 'check fallback' });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+  const runId = running.runs[0]!.id;
+  const paused = await host.request({ action: 'pause', workspaceId, runId, revision: running.revision });
+  const checks = discover.mock.calls.length;
+  worker.reject(new ConsultationError('limit', true));
+  await vi.waitFor(async () => expect((await read()).runs[0]?.steps[1]?.quotaExhausted).toBe(true));
+  expect(discover).toHaveBeenCalledTimes(checks);
+  expect(ask).toHaveBeenCalledTimes(2);
+  await host.request({ action: 'resume', workspaceId, runId, revision: paused.revision });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, agy, codexWorker, codex]);
+});
+
+it('interrupts an orphaned pause on restart and stops the live paused run without discovery', async () => {
+  const { ask, create, discover, host, read, start } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise);
+  const running = await start();
+  const runId = running.runs[0]!.id;
+  const paused = await host.request({ action: 'pause', workspaceId, runId, revision: running.revision });
+  const restarted = create();
+  expect((await restarted.request({ action: 'read', workspaceId })).runs[0]).toMatchObject({
+    status: 'interrupted', elapsedMs: paused.runs[0]?.elapsedMs, steps: [expect.objectContaining({ status: 'stopped' })],
+  });
+  await expect(restarted.request({ action: 'resume', workspaceId, runId, revision: paused.revision })).rejects.toThrow('Run changed');
+  const checks = discover.mock.calls.length;
+  const stopped = await host.request({ action: 'stop', workspaceId, runId });
+  expect(stopped.runs[0]).toMatchObject({ status: 'stopped', elapsedMs: paused.runs[0]?.elapsedMs });
+  expect(stopped.runs[0]?.activeSince).toBeUndefined();
+  expect(discover).toHaveBeenCalledTimes(checks);
+  first.resolve(delegate);
+  expect((await read()).runs[0]?.status).toBe('stopped');
+  expect(ask).toHaveBeenCalledTimes(1);
+});
 it.each(['bad response', '{"action":"delegate","index":1,"text":"unlisted"}'])('fails closed for %s', async raw => {
   const { ask, start, read } = await setup();
   ask.mockResolvedValue(raw);
@@ -223,6 +337,70 @@ it('limits recursive delegation to seven calls', async () => {
 
 const result = (file = 'sum.js') => JSON.stringify({ action: 'result', text: 'Fixed sum', edits: [{ path: file, content: 'export const sum = (x, y) => x + y;\n' }] });
 const approved = '{"action":"approve","text":"Matches the task"}';
+
+it.each([false, true])('holds edit approval without writes until resume, revised=%s', async revised => {
+  const { edit, ask, host, read, project } = await setup();
+  const file = path.join(project, 'sum.js');
+  writeFileSync(file, 'before');
+  const review = deferredReply();
+  ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce(result()).mockReturnValueOnce(review.promise);
+  if (revised) ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce(JSON.stringify({
+    action: 'result', text: 'New result', edits: [{ path: 'sum.js', content: 'revised content' }],
+  })).mockResolvedValueOnce(approved);
+  const running = await edit();
+  const runId = running.runs[0]!.id;
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+  const paused = await host.request({ action: 'pause', workspaceId, runId, revision: running.revision });
+  review.resolve(approved);
+  await vi.waitFor(async () => expect((await read()).runs[0]?.steps[2]?.text).toBe('Matches the task'));
+  expect(readFileSync(file, 'utf8')).toBe('before');
+  expect(ask).toHaveBeenCalledTimes(3);
+  const ready = revised
+    ? await host.request({ action: 'editGoal', workspaceId, runId, revision: paused.revision, goal: 'Revise the contents' })
+    : paused;
+  await host.request({ action: 'resume', workspaceId, runId, revision: ready.revision });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask).toHaveBeenCalledTimes(revised ? 6 : 3);
+  if (revised) {
+    expect(ask.mock.calls[3]?.[1]).toContain('"goal":"Revise the contents"');
+    expect(ask.mock.calls[3]?.[1]).toContain('"edits":[]');
+    expect(ask.mock.calls[3]?.[1]).not.toContain('x + y');
+    expect(readFileSync(file, 'utf8')).toBe('revised content');
+  } else expect(readFileSync(file, 'utf8')).toContain('x + y');
+  const done = (await read()).runs[0]!;
+  expect(done.editPaths).toEqual(['sum.js']);
+  expect(done.changes).toHaveLength(1);
+  expect(done.activeSince).toBeUndefined();
+});
+
+it('locks pause and stop while the approved edit transaction applies', async () => {
+  const { edit, ask, host, read, project } = await setup();
+  const file = path.join(project, 'sum.js');
+  writeFileSync(file, 'before');
+  const unlock = deferredReply<void>();
+  const apply = observeEdits.applyTeamFiles;
+  const applySpy = vi.spyOn(observeEdits, 'applyTeamFiles').mockImplementation(async (...args) => {
+    await unlock.promise;
+    return apply(...args);
+  });
+  try {
+    ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce(result()).mockResolvedValueOnce(approved);
+    const running = await edit();
+    const runId = running.runs[0]!.id;
+    await vi.waitFor(async () => expect((await read()).runs[0]?.applying).toBe(true));
+    await expect(host.request({ action: 'pause', workspaceId, runId, revision: running.revision })).rejects.toThrow('Run changed');
+    await expect(host.request({ action: 'stop', workspaceId, runId })).rejects.toThrow('Run cannot be stopped');
+    expect(readFileSync(file, 'utf8')).toBe('before');
+    unlock.resolve();
+    await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+    expect((await read()).runs[0]?.applying).toBeUndefined();
+    expect(readFileSync(file, 'utf8')).toContain('x + y');
+  } finally {
+    unlock.resolve();
+    applySpy.mockRestore();
+  }
+});
+
 it.each([false, true])('applies only reviewed files and undoes after restart, reverse=%s', async reverse => {
   const { edit, ask, read, create, project } = await setup(reverse);
   const file = path.join(project, 'sum.js');
@@ -539,4 +717,22 @@ it('never fails over on stop or supervisor quota exhaustion', async () => {
   expect(supRun.steps).toHaveLength(1);
   expect(supRun.steps[0]).toMatchObject({ id: 'c', role: 'supervisor', status: 'failed', quotaExhausted: true });
   expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('allows four active worker models then requires a final review, final=%s', async finish => {
+  const { host, save, ask, read } = await setup();
+  const workers = [codex, codexWorker, agy, { id: 'a', model: 'three' }];
+  await save(1, { supervisor: codex, workers });
+  for (const [index, worker] of workers.entries()) {
+    ask.mockResolvedValueOnce(JSON.stringify({ action: 'delegate', index, text: 'review' }))
+      .mockResolvedValueOnce(JSON.stringify({ action: 'result', text: worker.model }));
+  }
+  ask.mockResolvedValueOnce(finish ? final : delegate);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'Consult all four selected models' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe(finish ? 'completed' : 'failed'));
+  const run = (await read()).runs[0]!;
+  expect(run.steps.filter(s => s.role === 'worker').map(({ id, model }) => ({ id, model }))).toEqual(workers);
+  expect(ask).toHaveBeenCalledTimes(9);
+  expect(ask.mock.calls[8]?.[1]).toContain('"remainingWorkerTurns":0');
+  if (!finish) expect(run.error).toBe('limit');
 });

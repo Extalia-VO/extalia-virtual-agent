@@ -2157,9 +2157,9 @@
     {
       "path": "packages/host/src/observeTeam.ts",
       "category": "legacy-backend",
-      "sha256": "e8dd23235f4a3e1dab6bcd6d6921b3e4744cfe21baf8e7a1acc225df8ec50fbd",
-      "loc": 416,
-      "bytes": 22802,
+      "sha256": "35232945c11c0319a10af6fa25b4dfde543439dd5bdbf6e24e954b658c0ccbcc",
+      "loc": 544,
+      "bytes": 27774,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2417,9 +2417,9 @@
     {
       "path": "packages/host/src/sessionBrowser.ts",
       "category": "legacy-backend",
-      "sha256": "454b543302d64ddf33916e34785867e1db8e088c7c88cee3de05cff1b669b98c",
-      "loc": 138,
-      "bytes": 10379,
+      "sha256": "f289076850c583348c8d09e6bd706df55ada78ea49865f9f083ed0a5d4200a7f",
+      "loc": 150,
+      "bytes": 11095,
       "effectKinds": [
         "node-builtin"
       ],
@@ -3038,9 +3038,9 @@
     {
       "path": "packages/platform/src/observeTeam.ts",
       "category": "shared-backend-review",
-      "sha256": "59174c9c5df280532575a726ca254d837c36f2b1667877b041ff4ca0900ad21f",
-      "loc": 59,
-      "bytes": 1883,
+      "sha256": "74469f453113a6d1ee6b4ec8371d65852b39aebd301b4695c0c026fc31a186f7",
+      "loc": 72,
+      "bytes": 2542,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3101,9 +3101,9 @@
     {
       "path": "packages/platform/src/sessionBrowser.ts",
       "category": "shared-backend-review",
-      "sha256": "026e106a0dab04a6edd12415a94cfefda132e90c4076421a1958c1be1ad8f007",
-      "loc": 185,
-      "bytes": 10099,
+      "sha256": "40880bf23ed0d358683066d0c15413384d1117e5515c9586a0e83b44ad49045f",
+      "loc": 226,
+      "bytes": 11723,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3950,7 +3950,7 @@
     {
       "path": "apps/web/src/chat/NativeSessionTree.tsx",
       "category": "ui",
-      "runtimeSignature": "23b03cadbbd431cfee6ee96ef1b7970f72f3906ec7e10a729f23393d34f4e950"
+      "runtimeSignature": "f35c87d13a2e678b2cf133fa37788ce60d37d4127196e62ee1da2c3c01e9c990"
     },
     {
       "path": "apps/web/src/chat/nativeSessionTreeModel.ts",
@@ -4575,12 +4575,12 @@
     {
       "path": "apps/web/src/observe/DelegationTree.tsx",
       "category": "ui",
-      "runtimeSignature": "25fadb0c247d221ff9a3b4ef6b2601980a59a36fd62f76136a8341a5f3b14cf3"
+      "runtimeSignature": "38732b704fcc8126a23d1773a37685d807d2013ccfb281b98b6e321e1cdc240d"
     },
     {
       "path": "apps/web/src/observe/DelegationViews.tsx",
       "category": "ui",
-      "runtimeSignature": "f12d1d39f04a7d917e047dae59ecbd241ca221ec57305380d7abf4d11c6cb6c6"
+      "runtimeSignature": "11028ac4a9c31f633e77d07fef92c67795bff99c3899ec6c9fbefa432ad7503d"
     },
     {
       "path": "apps/web/src/observe/ObservedAntigravityRecovery.tsx",
@@ -4610,7 +4610,7 @@
     {
       "path": "apps/web/src/observe/ObservedCodexNativeQueue.tsx",
       "category": "ui",
-      "runtimeSignature": "55a54b58c0bc7cb42f6cebb7b8975a5642e7eb6d4bb6a77ae03e7b19f2751607"
+      "runtimeSignature": "d150510694f0c46c4ebabea229ab887528ea57f6f7291075a4d529ffd95cb5b1"
     },
     {
       "path": "apps/web/src/observe/observedCodexNativeQueueModel.ts",
@@ -4740,7 +4740,7 @@
     {
       "path": "apps/web/src/observe/ObserveTeam.tsx",
       "category": "ui",
-      "runtimeSignature": "f12a01e33812e6aebe18a80fbdc691918d132a8ce15092cc54987bb35af56784"
+      "runtimeSignature": "f5cd8b4d799f0bf9e7a6c1ca798a2a20794ab919f683d5f8c9c1ecdcc04d50ab"
     },
     {
       "path": "apps/web/src/observe/useObservedRead.ts",
@@ -6905,12 +6905,17 @@
     {
       "path": "apps/web/src/sessions/sessionBrowserState.ts",
       "category": "ui",
-      "runtimeSignature": "0a144d1b52939ff20b1ace05314d2cfb962ed218c4eafd4072bd333f3a812da7"
+      "runtimeSignature": "f19300491d48bf66f34b28b69dfbbe998774a9e70151f16b61dd52854bfce893"
     },
     {
       "path": "apps/web/src/sessions/treeReorderMotion.ts",
       "category": "ui",
       "runtimeSignature": "0e46f63c0cf15d4cddf31deb8cac7832c0f46ad07a529657aa9bd66c5c5c5687"
+    },
+    {
+      "path": "apps/web/src/sessions/useStableRunningFirst.ts",
+      "category": "ui",
+      "runtimeSignature": "b170d9d9d2e337bae92e6922576e3ce712016117ea5533c0399fc7d71635458c"
     },
     {
       "path": "apps/web/src/setup/connectionErrors.ts",

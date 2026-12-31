@@ -37,3 +37,52 @@
   .prompt-queue-list li[data-queue-state="pending"] { grid-template-columns: 24px minmax(0, 1fr); align-items: start; }
   .prompt-queue-list li[data-queue-state="pending"] > .prompt-queue-actions { grid-column: 2; flex-wrap: wrap; }
 }
+
+/* Observe keeps the queue in the message footer, including in a narrow inspector. */
+.observe-queue.prompt-queue-list { container-type: inline-size; background: var(--sunken); }
+.observe-queue .queue-overview { display: flex; gap: 2px; align-items: center; padding: 2px 5px; }
+.observe-queue .queue-overview button:not(.send-button),
+.observe-queue .prompt-queue-actions button:not(.send-button),
+.observe-queue .prompt-queue-drag:not(.send-button),
+.observe-queue .queue-prompt-line:not(.send-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 4px 6px; min-width: 28px; min-height: 28px; background: transparent;
+  color: var(--muted); border: 1px solid transparent; font-size: 12px;
+}
+.observe-queue button:not(.send-button):is(:hover,:focus-visible):not(:disabled) { color: var(--text); background: var(--surface-solid); }
+.observe-queue button .icon { width: 14px; height: 14px; flex: none; }
+.observe-queue .queue-overview .queue-disclosure:not(.send-button),
+.observe-queue .queue-prompt-line:not(.send-button) { flex: 1; min-width: 0; justify-content: flex-start; color: var(--text); text-align: start; }
+.observe-queue [aria-expanded='true'] > .icon { transform: rotate(90deg); }
+.observe-queue .queue-count { padding: 1px 6px; border-radius: 20px; background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.observe-queue .queue-next, .observe-queue .queue-state, .observe-queue .queue-prompt-line span { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.observe-queue .queue-state { color: var(--muted); flex: 0 0 auto; max-width: 50%; }
+.observe-queue .queue-state[data-attention] { color: var(--warn); }
+.observe-queue .queue-next { padding-inline-start: 7px; border-inline-start: 1px solid var(--line); }
+.observe-queue .prompt-queue-body[hidden] { display: none; }
+.observe-queue .prompt-queue-body:not([hidden]) { padding: 0 5px 5px; max-height: clamp(135px, 22vh, 206px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.observe-queue .prompt-queue-body > ol { gap: 0; }
+.observe-queue .prompt-queue-body li.prompt-queue-item { padding: 4px 2px; gap: 3px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; font-size: 12px; }
+.observe-queue .prompt-queue-actions { gap: 1px; }
+.observe-queue .queue-prompt-line:not(.send-button) { width: 100%; justify-content: space-between; }
+.observe-queue .prompt-queue-drag:not(:disabled) { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.observe-queue .prompt-queue-drag .icon { stroke-width: 3.6; }
+.observe-queue li.prompt-queue-item[data-queue-state="pending"] { grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; }
+.observe-queue li.prompt-queue-item[data-queue-state="pending"] > .prompt-queue-actions:not(.queue-remove) { grid-column: auto; }
+.observe-queue li.prompt-queue-item[data-queue-state="pending"]:only-child { grid-template-columns: 0 minmax(0, 1fr) auto; }
+.observe-queue li.prompt-queue-drop-target { background: var(--accent-soft); }
+.observe-queue .prompt-queue-item[data-queue-state="pending"] .queued-prompt-preview { grid-column: 1 / -1; padding: 5px 8px; background: var(--surface-solid); border-radius: 6px; }
+.observe-queue .prompt-queue-actions.queue-remove { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
+.observe-queue .queue-remove button:first-of-type:not(.send-button) { color: var(--warn); }
+.observe-queue form.prompt-queue-item { gap: 4px; padding: 5px; }
+.observe-queue form.prompt-queue-item label { font-size: 12px; }
+.observe-queue form.prompt-queue-item textarea { padding: 5px; font-size: 13px; min-height: 44px; }
+.observe-queue form .prompt-queue-actions { margin: 0; justify-content: flex-end; }
+.observe-queue form button[type=submit]:not(.send-button) { color: var(--accent); font-weight: 600; }
+@container (max-width: 460px) {
+  .observe-queue .prompt-queue-actions button:not(.send-button) { min-width: 32px; min-height: 32px; }
+}
+@container (max-width: 310px) {
+  .observe-queue .queue-state[data-next] { display: none; }
+  .observe-queue .queue-state { flex-shrink: 1; }
+}

@@ -10,6 +10,7 @@ import {
   canSaveTeamPolicy,
   canStartTeamRun,
   canUndoTeamRun,
+  goalDuration,
   groupStepsChronologically,
   hasRunningRun,
   issueRuntimes,
@@ -23,6 +24,7 @@ import {
   quotaRows,
   removeInvalidTarget,
   staleTargets,
+  swapTeamRoles,
   toggleWorkerModel,
 } from '../src/observe/ObserveTeam';
 
@@ -88,6 +90,7 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
     saving: false,
     starting: false,
     stopping: false,
+    changingGoal: false,
     error: null,
     notice: null,
     supported: true,
@@ -95,11 +98,13 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
     onRefresh: vi.fn(),
     onSupervisorChange: vi.fn(),
     onToggleWorkerModel: vi.fn(),
+    onSwapRoles: vi.fn(),
     onToggleExpand: vi.fn(),
     onRemoveStale: vi.fn(),
     onSavePolicy: vi.fn(),
     onGoalChange: vi.fn(),
     onStart: vi.fn(),
+    onChangeGoal: vi.fn(),
     onStop: vi.fn(),
     ...overrides,
   };
@@ -217,7 +222,7 @@ describe('ObserveTeamView rendering', () => {
     expect(html).toContain(t.observeTeam.setupIssues);
     expect(html).toContain(t.observeTeam.issues.login);
     expect(html).toContain(t.observeTeam.issues.quota);
-    expect(html).toContain(t.observeTeam.noticeNoTools);
+    expect(html).toContain(t.observeTeam.noticeNoTools(7));
     expect(html).toContain(t.observeTeam.noticePaidSharing);
     expect(html).toContain('Review caching strategy');
     expect(html).toContain('Summary from supervisor.');
@@ -493,5 +498,77 @@ describe('Observe Team discovery and quota feedback', () => {
     expect(html).not.toContain('checked=""');
     expect(html).toContain('0/2');
     expect(html).toContain('model-2');
+  });
+});
+
+describe('Observe Team delegation direction', () => {
+  const codex = { id: 'c', model: 'model-c' };
+  const gemini = { id: 'a', model: 'model-a' };
+  const other = { id: 'x', model: 'model-x' };
+  const policy = { supervisor: codex, workers: [other, gemini] };
+
+  it('swaps the explicit pair both ways without granting extra workers or losing other selections', () => {
+    const reversed = swapTeamRoles(policy, gemini);
+    expect(reversed).toEqual({ supervisor: gemini, workers: [other, codex] });
+    expect(swapTeamRoles(reversed, codex)).toEqual(policy);
+    expect(swapTeamRoles(policy, { ...gemini, model: 'unselected' })).toBe(policy);
+    expect(swapTeamRoles({ supervisor: codex, workers: [codex, gemini] }, gemini).workers).toEqual([codex]);
+    expect(swapTeamRoles({ supervisor: null, workers: [] }, codex).supervisor).toBeNull();
+  });
+
+  it.each(['en', 'id'] as const)('puts configuration before quota and locks swaps during a run (%s)', language => {
+    const t = MESSAGES[language];
+    const expandedIds = new Set(['rt-beta']);
+    const html = renderView({ t, expandedIds });
+    expect(html.indexOf(t.observeTeam.workers + '</h4>')).toBeGreaterThan(html.indexOf(t.observeTeam.supervisor + '</h4>'));
+    expect(html.indexOf(t.observeTeam.quotaLeft + '</h4>')).toBeGreaterThan(html.indexOf(t.observeTeam.savePolicy + '</button>'));
+    expect(html.match(/class="observe-team-swap"/g)).toHaveLength(1);
+    expect(html).toContain(t.observeTeam.swapHint('Beta', 'beta-1', 'alpha-1'));
+    const running = { ...BASE_SNAPSHOT, runs: [{ id: 'test', goal: 'test', status: 'running' as const, steps: [] }] };
+    for (const state of [{ snapshot: running }, { refreshing: true }, { discoveryFailed: true }]) {
+      expect(renderView({ t, expandedIds, ...state })).toContain('class="observe-team-swap" disabled=""');
+    }
+  });
+});
+
+it('shows the expanded text budget only for four active worker selections', () => {
+  const workers = RUNTIMES.slice(0, 2).flatMap(r => r.models.map(model => ({ id: r.id, model })));
+  const draft = { supervisor: BASE_SNAPSHOT.supervisor, workers };
+  expect(renderView({ draft })).toContain(t.observeTeam.noticeNoTools(9));
+  expect(renderView({ draft: { ...draft, workers: workers.slice(0, 3) } })).toContain(t.observeTeam.noticeNoTools(7));
+});
+
+describe('project goal controls', () => {
+  const run = { id: 'current', goal: 'Check layout', status: 'running' as const, steps: [], elapsedMs: 61_000, activeSince: 2000 };
+  it('accumulates active time across intervals and leaves old history untimed', () => {
+    expect(goalDuration(run, 5000)).toBe('00:01:04');
+    expect(goalDuration(run, 0)).toBe('00:01:01');
+    expect(goalDuration({ ...run, elapsedMs: 91_200_000 }, 2000)).toBe('25:20:00');
+    expect(goalDuration(BASE_SNAPSHOT.runs[0]!, 99999)).toBeNull();
+    for (const status of ['paused', 'completed', 'failed', 'interrupted', 'stopped'] as const) {
+      expect(goalDuration({ ...run, status }, 99_999)).toBe('00:01:01');
+    }
+  });
+  it('locks new work and permits editing and resuming a paused goal in both languages', () => {
+    const snapshot = { ...BASE_SNAPSHOT, runs: [{ ...run, status: 'paused' as const }] };
+    expect(hasRunningRun(snapshot)).toBe(true);
+    expect(canSaveTeamPolicy({ snapshot, draft: { ...snapshot, workers: [] }, running: true, busy: false })).toBe(false);
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const html = renderView({ snapshot, t });
+      expect(html).toContain(t.observeTeam.resume);
+      expect(html).toContain(t.observeTeam.editGoal);
+      expect(html).toContain(t.observeTeam.stop);
+      expect(html).toContain('00:01:01');
+      expect(html).not.toContain('id="observe-team-goal"');
+    }
+  });
+  it('removes controls during atomic writes and after completion', () => {
+    for (const current of [{ ...run, applying: true }, { ...run, status: 'completed' as const }]) {
+      const html = renderView({ snapshot: { ...BASE_SNAPSHOT, runs: [current] } });
+      expect(html).toContain('role="timer"');
+      expect(html).not.toContain(t.observeTeam.editGoal);
+      expect(html).not.toContain(t.observeTeam.pause);
+      expect(html).not.toContain(t.observeTeam.stop);
+    }
   });
 });

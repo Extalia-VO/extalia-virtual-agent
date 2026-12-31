@@ -205,6 +205,23 @@ it('polls observedNativeQueueStatus and renders Antigravity native queue labels'
   }));
   expect(html).toContain('Next cascade prompt');
   expect(html).toContain('Antigravity');
-  expect(html).not.toContain('Queued in Codex');
+  expect(html).toContain('Saved in queue · 1');
+  expect(html).toContain('<details class="observed-queue-item">');
+  expect(html).not.toContain('draggable="true"');
+  expect(html).not.toContain('Codex');
   stop();
+});
+
+it('uses Antigravity wording for unavailable states and never previews hidden text', () => {
+  const { control } = setup();
+  const t = MESSAGES.en;
+  const unavailable = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, control, sourceLabel: 'Antigravity', view: { phase: 'unavailable', refreshing: false },
+  }));
+  expect(unavailable).toContain('Antigravity');
+  expect(unavailable).not.toContain('Codex');
+  const hidden = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, control, sourceLabel: 'Antigravity', view: { phase: 'private', refreshing: false },
+  }));
+  expect(hidden).not.toContain('Original prompt');
 });

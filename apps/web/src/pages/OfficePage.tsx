@@ -611,16 +611,17 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       {effectiveDisplayMode === '3d' ? <>
         <SceneBoundary key={`scene-${attempt}`} fallback={failed} onFailure={markFailed}>
           <Suspense fallback={null}>
-            <OfficeCanvas automaticShot={autoCamera ? automaticShot : null} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={floor => followFloor(floor, { viewRequest, following })} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
+            <OfficeCanvas automaticShot={autoCamera ? automaticShot : null} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={floor => followFloor(floor, { viewRequest, following })} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun}>
+              {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
+                && automaticShot?.mode === 'tour' && automaticShot.phase === 'focus' && cameraCountdown?.scope === standbyScope
+                && <AutoCameraCountdown t={t} countdown={cameraCountdown.value} name={presences.find(agent => agent.id === cameraCountdown.value?.targetId)?.displayName
+                  ?? (countdownStaff ? facilityCard(t, countdownStaff).displayName : undefined)} />}
+              {following && followingName && loadStage === 'ready' && contextState === 'ready' && !renderFailed &&
+                <OfficeFollowStatus t={t} name={followingName} onStop={stopFollowing} />}
+            </OfficeCanvas>
           </Suspense>
         </SceneBoundary>
-        {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
-          && automaticShot?.mode === 'tour' && automaticShot.phase === 'focus' && cameraCountdown?.scope === standbyScope
-          && <AutoCameraCountdown t={t} countdown={cameraCountdown.value} name={presences.find(agent => agent.id === cameraCountdown.value?.targetId)?.displayName
-            ?? (countdownStaff ? facilityCard(t, countdownStaff).displayName : undefined)} />}
         {!renderFailed && <OfficeLoading key={`loading-${attempt}`} t={t} stage={loadStage} reducedMotion={reducedMotion} />}
-        {following && followingName && loadStage === 'ready' && contextState === 'ready' && !renderFailed &&
-          <OfficeFollowStatus t={t} name={followingName} onStop={stopFollowing} />}
       </> : (
         <OfficeFallback2D
           t={t}

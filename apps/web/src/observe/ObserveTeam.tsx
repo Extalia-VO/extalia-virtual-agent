@@ -1,4 +1,4 @@
-import { teamTargetPaused } from '@extalia/platform';
+import { teamConsultationTurns, teamTargetPaused } from '@extalia/platform';
 import type {
   AgentHostApi,
   ObserveTeamRequest,
@@ -160,7 +160,7 @@ export function removeInvalidTarget(policy: TeamPolicy, entry: StaleTeamTarget):
 }
 
 export function hasRunningRun(snapshot: Pick<ObserveTeamSnapshot, 'runs'> | null): boolean {
-  return Boolean(snapshot?.runs.some(run => run.status === 'running'));
+  return Boolean(snapshot?.runs.some(run => run.status === 'running' || run.status === 'paused'));
 }
 
 export function normalizeTargetList(targets: readonly TeamTarget[]): string[] {
@@ -185,13 +185,26 @@ export function applySupervisorChange(policy: TeamPolicy, supervisor: TeamTarget
   return { supervisor, workers: supervisor ? policy.workers : [] };
 }
 
+/** Swap only the two selected roles. Preserve other grants and worker priority. */
+export function swapTeamRoles(policy: TeamPolicy, worker: TeamTarget): TeamPolicy {
+  const { supervisor, workers } = policy;
+  if (!supervisor || targetsEqual(supervisor, worker) || !workers.some(item => targetsEqual(item, worker))) return policy;
+  const alreadySelected = workers.some(item => targetsEqual(item, supervisor));
+  return {
+    supervisor: worker,
+    workers: alreadySelected
+      ? workers.filter(item => !targetsEqual(item, worker))
+      : workers.map(item => targetsEqual(item, worker) ? supervisor : item),
+  };
+}
+
 export function canSaveTeamPolicy(input: {
   snapshot: ObserveTeamSnapshot | null;
   draft: TeamPolicy;
   running: boolean;
   busy: boolean;
 }): boolean {
-  if (!input.snapshot || input.busy) return false;
+  if (!input.snapshot || input.busy || input.snapshot.runs.some(run => run.status === 'paused')) return false;
   if (policiesEqual(input.snapshot, input.draft) || (!input.draft.supervisor && input.draft.workers.length)) return false;
   const { runtimes, workers } = input.snapshot;
   if (staleTargets(input.draft, runtimes).some(item => item.role === 'supervisor' ||
@@ -231,7 +244,7 @@ function formatRunError(t: Messages, error: TeamRun['error']): string | null {
 
 function TeamDiscoverySkeleton() {
   return <div className="observe-team-skeleton" aria-hidden="true">
-    {[3, 1, 3].map((rows, index) => (
+    {[1, 3, 3].map((rows, index) => (
       <div key={index} className="observe-team-section">
         <span />
         {Array.from({ length: rows }, (_, row) => <span key={row} />)}
@@ -359,6 +372,87 @@ function finalAnswerStepIndex(steps: readonly TeamStep[]): number {
   return -1;
 }
 
+export function goalDuration(run: TeamRun, now: number): string | null {
+  if (run.elapsedMs == null && run.activeSince == null) return null;
+  const active = run.status === 'running' && run.activeSince != null ? Math.max(0, now - run.activeSince) : 0;
+  const seconds = Math.floor((Math.max(0, run.elapsedMs ?? 0) + active) / 1000);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(unit => String(unit).padStart(2, '0')).join(':');
+}
+
+function GoalTimer({ run, label }: { run: TeamRun; label: string }) {
+  const [now, setNow] = useState(Date.now);
+  const since = run.status === 'running' ? run.activeSince : undefined;
+  useEffect(() => {
+    if (since == null) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const duration = goalDuration(run, now);
+  if (duration === null) return null;
+  return (
+    <div className="observe-team-timer">
+      <Icon name="clock" />{label}
+      <span role="timer" aria-live="off" aria-label={label}>{duration}</span>
+    </div>
+  );
+}
+
+type ChangeGoal = (runId: string, action: 'pause' | 'resume' | 'editGoal', goal?: string) => Promise<boolean>;
+
+function GoalControls({ t, run, busy, onChangeGoal, onStop }: {
+  t: Messages;
+  run: TeamRun;
+  busy: boolean;
+  onChangeGoal: ChangeGoal;
+  onStop: (id: string) => void;
+}) {
+  const copy = t.observeTeam;
+  const [draft, setDraft] = useState<string | null>(null);
+  const paused = run.status === 'paused';
+  const edit = async () => {
+    if (paused || await onChangeGoal(run.id, 'pause')) setDraft(run.goal);
+  };
+  if (run.applying) return <p role="status" className="observe-team-muted">{copy.applying}</p>;
+  if (paused && draft !== null) {
+    return (
+      <div className="observe-team-field">
+        <label htmlFor="observe-team-revise">{copy.editGoal}</label>
+        <textarea id="observe-team-revise" value={draft} maxLength={8000} disabled={busy}
+          onChange={event => setDraft(event.target.value)} />
+        {run.editPaths?.map(path => <code className="observe-team-change-path" key={path}>{path}</code>)}
+        <p className="observe-team-muted">{copy.editHint}</p>
+        <div className="observe-team-actions">
+          <button type="button" className="observe-team-btn" disabled={busy}
+            onClick={() => setDraft(null)}>{copy.cancelGoalEdit}</button>
+          <button type="button" className="observe-team-btn primary"
+            disabled={busy || !draft.trim() || draft.trim() === run.goal}
+            onClick={async () => {
+              if (await onChangeGoal(run.id, 'editGoal', draft.trim())) setDraft(null);
+            }}>{copy.saveGoal}</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="observe-team-actions">
+        <button type="button" className="observe-team-btn primary" disabled={busy}
+          onClick={() => void onChangeGoal(run.id, paused ? 'resume' : 'pause')}>
+          <Icon name={paused ? 'play' : 'pause'} />{paused ? copy.resume : copy.pause}
+        </button>
+        <button type="button" className="observe-team-btn" disabled={busy} onClick={edit}>
+          <Icon name="edit" />{copy.editGoal}
+        </button>
+        <button type="button" className="observe-team-btn danger" disabled={busy} onClick={() => onStop(run.id)}>
+          <Icon name="stop" />{copy.stop}
+        </button>
+      </div>
+      {paused && <p className="observe-team-muted">{copy.pauseHint}</p>}
+    </>
+  );
+}
+
 function RunCard({
   t,
   run,
@@ -366,6 +460,7 @@ function RunCard({
   running,
   undoing,
   onStop,
+  onChangeGoal,
   onUndo,
 }: {
   t: Messages;
@@ -374,6 +469,7 @@ function RunCard({
   running: boolean;
   undoing: boolean;
   onStop: (runId: string) => void;
+  onChangeGoal: ChangeGoal;
   onUndo?: (runId: string) => void;
 }) {
   const errorText = formatRunError(t, run.error);
@@ -392,7 +488,7 @@ function RunCard({
             <span className="observe-team-pill">{t.observeTeam.editModeBadge}</span>
           )}
         </div>
-        <span className={`observe-team-status ${run.status}`}>
+        <span role="status" className={`observe-team-status ${run.status}`}>
           {t.observeTeam.statuses[run.status]}
         </span>
       </div>
@@ -434,18 +530,9 @@ function RunCard({
           )}
         </div>
       )}
-      {run.status === 'running' && (
-        <div className="observe-team-actions">
-          <button
-            type="button"
-            className="observe-team-btn danger"
-            disabled={busy}
-            onClick={() => onStop(run.id)}
-          >
-            <Icon name="stop" />
-            <span>{busy ? t.observeTeam.stopping : t.observeTeam.stop}</span>
-          </button>
-        </div>
+      <GoalTimer run={run} label={t.observeTeam.elapsed} />
+      {(run.status === 'running' || run.status === 'paused') && (
+        <GoalControls key={run.goal} t={t} run={run} busy={busy} onChangeGoal={onChangeGoal} onStop={onStop} />
       )}
       {groups.length > 0 && (
         <ul className="observe-team-tree" aria-label={t.observeTeam.taskTree}>
@@ -495,6 +582,7 @@ export interface ObserveTeamViewProps {
   saving: boolean;
   starting: boolean;
   stopping: boolean;
+  changingGoal: boolean;
   error: string | null;
   notice: string | null;
   supported: boolean;
@@ -502,6 +590,7 @@ export interface ObserveTeamViewProps {
   onRefresh: () => void;
   onSupervisorChange: (target: TeamTarget | null) => void;
   onToggleWorkerModel: (target: TeamTarget) => void;
+  onSwapRoles: (worker: TeamTarget) => void;
   onToggleExpand: (runtimeId: string) => void;
   onRemoveStale: (entry: StaleTeamTarget) => void;
   onSavePolicy: () => void;
@@ -510,6 +599,7 @@ export interface ObserveTeamViewProps {
   onEditPathsChange?: (value: string) => void;
   onStart: () => void;
   onStop: (runId: string) => void;
+  onChangeGoal: ChangeGoal;
   onUndo?: (runId: string) => void;
 }
 
@@ -521,7 +611,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   useEffect(() => {
     if (submitted.current && !props.starting) {
       submitted.current = false;
-      if (!props.error) latest.current?.scrollIntoView({ block: 'nearest' });
+      if (!props.error) latest.current?.scrollIntoView({ block: 'start' });
     }
   }, [props.starting, props.error]);
 
@@ -548,7 +638,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const editMode = Boolean(props.editMode);
   const editPathsText = props.editPathsText ?? '';
   const parsedEditPaths = parseEditPaths(editPathsText);
-  const busy = props.saving || props.starting || props.stopping || Boolean(props.undoingRunId);
+  const busy = props.saving || props.starting || props.changingGoal || props.stopping || Boolean(props.undoingRunId);
   const dirty = snapshot ? !policiesEqual(snapshot, draft) : false;
   const unavailable = staleTargets(draft, runtimes);
   const paused = unavailable.filter(item => teamTargetPaused(runtimes, item.target));
@@ -571,9 +661,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
     editPathsError: parsedEditPaths.error,
   });
   const latestRun = snapshot?.runs[0];
+  const goalPaused = latestRun?.status === 'paused';
   const historyRuns = snapshot?.runs.slice(1) ?? [];
 
   const hasSupervisor = Boolean(draft.supervisor);
+  const canSwap = !unverified && !running && isTargetAvailable(draft.supervisor, runtimes);
+  const textCalls = teamConsultationTurns(draft.workers.filter(w => isTargetAvailable(w, runtimes)).length) * 2 + 1;
   const missingSavedWorker = editMode && (!snapshot || !snapshot.workers.some(w => isTargetAvailable(w, runtimes)) ||
     !draft.workers.some(w => isTargetAvailable(w, runtimes)));
   const showPathError = editMode && parsedEditPaths.error && editPathsText.trim().length > 0;
@@ -585,7 +678,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
           <span role="status" className="observe-team-muted">
             {checking ? copy.loading : props.discoveryFailed ? copy.scanFailed : copy.available(ready.length)}
           </span>
-          {running && <span className="observe-team-pill live">{copy.polling}</span>}
+          {running && latestRun && (
+            <button type="button" className="observe-team-pill live"
+              onClick={() => latest.current?.scrollIntoView({ block: 'start' })}>
+              {copy.statuses[latestRun.status]} <Icon name="chevron" />
+            </button>
+          )}
         </div>
         <div className="observe-team-header-actions">
           <button
@@ -623,51 +721,6 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         checking && <TeamDiscoverySkeleton />
       ) : (
         <>
-          {usage.length > 0 && (
-            <div className="observe-team-section" aria-busy={checking}>
-              <div className="observe-team-section-head"><h4>{copy.quotaLeft}</h4></div>
-              {usage.map(item => <TeamQuota key={item.id} t={t} runtime={item} />)}
-            </div>
-          )}
-          {paused.length > 0 && (
-            <div className="observe-team-alert warn" role="status">
-              <strong>{copy.quotaPaused}</strong>
-              {paused.map(item => (
-                <div key={item.role + targetKey(item.target)} className="observe-team-stale-item">
-                  <span>{item.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker} · {item.target.model}</span>
-                  <button type="button" className="observe-team-stale-remove" disabled={busy || (running && item.role === 'supervisor')}
-                    aria-label={copy.removeInvalid(item.target.model)} onClick={() => props.onRemoveStale(item)}>×</button>
-                </div>
-              ))}
-            </div>
-          )}
-          {stale.length > 0 && (
-            <div className="observe-team-alert warn" role="alert">
-              <span>{snapshot.discoveryPartial ? copy.checkSelections : copy.staleWarning}</span>
-              <ul className="observe-team-stale-list">
-                {stale.map(entry => {
-                  const label = entry.target.model;
-                  return (
-                    <li key={`${entry.role}-${targetKey(entry.target)}`} className="observe-team-stale-item">
-                      <span>
-                        {entry.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker}: {label} ({copy.staleBadge})
-                      </span>
-                      <button
-                        type="button"
-                        className="observe-team-stale-remove"
-                        disabled={busy || (running && entry.role === 'supervisor')}
-                        aria-label={copy.removeInvalid(label)}
-                        onClick={() => props.onRemoveStale(entry)}
-                      >
-                        ×
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-
           <div className="observe-team-section">
             <div className="observe-team-section-head">
               <h4>{copy.supervisor}</h4>
@@ -745,7 +798,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                         aria-label={copy.expandRuntime(runtime.name) + ', ' + copy.selectedCount(selectedCount, runtime.models.length)}
                         onClick={() => props.onToggleExpand(runtime.id)}>
                         <AgentAppLogo app={runtime.name} />
-                        <span className="observe-team-runtime-name">{runtime.name}</span>
+                        <span className="observe-team-runtime-name">
+                          {runtime.name}
+                          {!expanded && selectedCount > 0 && (
+                            <small>{runtime.models.filter(model => selectedModels.has(model)).join(', ')}</small>
+                          )}
+                        </span>
                         <span className="observe-team-runtime-count">
                           {copy.selectedCount(selectedCount, runtime.models.length)}
                         </span>
@@ -755,17 +813,27 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                         <ul className="observe-team-models">
                           {runtime.models.map(model => {
                             const checked = selectedModels.has(model);
+                            const target = { id: runtime.id, model };
                             return (
                               <li key={model} className="observe-team-model-item">
                                 <label>
                                   <input
                                     type="checkbox"
                                     checked={checked}
-                                    disabled={busy || !hasSupervisor}
-                                    onChange={() => props.onToggleWorkerModel({ id: runtime.id, model })}
+                                    disabled={goalPaused || busy || !hasSupervisor}
+                                    onChange={() => props.onToggleWorkerModel(target)}
                                   />
                                   <span>{model}</span>
                                 </label>
+                                {checked && draft.supervisor && !targetsEqual(target, draft.supervisor) && (
+                                  <button type="button" className="observe-team-swap"
+                                    disabled={!canSwap || teamTargetPaused(runtimes, target)}
+                                    aria-label={copy.swapHint(runtime.name, model, draft.supervisor.model)}
+                                    title={copy.swapHint(runtime.name, model, draft.supervisor.model)}
+                                    onClick={() => props.onSwapRoles(target)}>
+                                    <Icon name="swap" />{copy.swap}
+                                  </button>
+                                )}
                               </li>
                             );
                           })}
@@ -790,6 +858,52 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             {dirty && <p className="observe-team-muted">{copy.policyUnsaved}</p>}
           </div>
 
+          {paused.length > 0 && (
+            <div className="observe-team-alert warn" role="status">
+              <strong>{copy.quotaPaused}</strong>
+              {paused.map(item => (
+                <div key={item.role + targetKey(item.target)} className="observe-team-stale-item">
+                  <span>{item.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker} · {item.target.model}</span>
+                  <button type="button" className="observe-team-stale-remove" disabled={goalPaused || busy || (running && item.role === 'supervisor')}
+                    aria-label={copy.removeInvalid(item.target.model)} onClick={() => props.onRemoveStale(item)}>×</button>
+                </div>
+              ))}
+            </div>
+          )}
+          {stale.length > 0 && (
+            <div className="observe-team-alert warn" role="alert">
+              <span>{snapshot.discoveryPartial ? copy.checkSelections : copy.staleWarning}</span>
+              <ul className="observe-team-stale-list">
+                {stale.map(entry => {
+                  const label = entry.target.model;
+                  return (
+                    <li key={`${entry.role}-${targetKey(entry.target)}`} className="observe-team-stale-item">
+                      <span>
+                        {entry.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker}: {label} ({copy.staleBadge})
+                      </span>
+                      <button
+                        type="button"
+                        className="observe-team-stale-remove"
+                        disabled={goalPaused || busy || (running && entry.role === 'supervisor')}
+                        aria-label={copy.removeInvalid(label)}
+                        onClick={() => props.onRemoveStale(entry)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {usage.length > 0 && (
+            <div className="observe-team-section" aria-busy={checking}>
+              <div className="observe-team-section-head"><h4>{copy.quotaLeft}</h4></div>
+              {usage.map(item => <TeamQuota key={item.id} t={t} runtime={item} />)}
+            </div>
+          )}
+
           {issues.length > 0 && (
             <div className="observe-team-section">
               <div className="observe-team-section-head">
@@ -808,86 +922,90 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             </div>
           )}
 
-          <div className="observe-team-section">
-            <label className="observe-team-toggle">
-              <input
-                type="checkbox"
-                checked={editMode}
-                disabled={busy}
-                onChange={event => props.onEditModeChange?.(event.target.checked)}
-              />
-              <span>{copy.editModeToggle}</span>
-            </label>
-            {editMode && (
-              <div className="observe-team-field">
-                <label htmlFor="observe-team-edit-paths">{copy.editPathsLabel}</label>
-                <textarea
-                  id="observe-team-edit-paths"
-                  value={editPathsText}
-                  placeholder={copy.editPathsPlaceholder}
+          {!running && (
+            <div className="observe-team-section">
+              <label className="observe-team-toggle">
+                <input
+                  type="checkbox"
+                  checked={editMode}
                   disabled={busy}
-                  aria-describedby="observe-team-edit-paths-hint"
-                  aria-invalid={showPathError ? true : undefined}
-                  onChange={event => props.onEditPathsChange?.(event.target.value)}
+                  onChange={event => props.onEditModeChange?.(event.target.checked)}
                 />
-                <p id="observe-team-edit-paths-hint" className="observe-team-muted">
-                  {copy.editModeHint}
-                </p>
-                {showPathError && parsedEditPaths.error && (
-                  <p className="observe-team-field-error" role="alert">
-                    {copy.editPathErrors[parsedEditPaths.error]}
+                <span>{copy.editModeToggle}</span>
+              </label>
+              {editMode && (
+                <div className="observe-team-field">
+                  <label htmlFor="observe-team-edit-paths">{copy.editPathsLabel}</label>
+                  <textarea
+                    id="observe-team-edit-paths"
+                    value={editPathsText}
+                    placeholder={copy.editPathsPlaceholder}
+                    disabled={busy}
+                    aria-describedby="observe-team-edit-paths-hint"
+                    aria-invalid={showPathError ? true : undefined}
+                    onChange={event => props.onEditPathsChange?.(event.target.value)}
+                  />
+                  <p id="observe-team-edit-paths-hint" className="observe-team-muted">
+                    {copy.editModeHint}
                   </p>
-                )}
-                {missingSavedWorker && (
-                  <p className="observe-team-field-error" role="alert">
-                    {copy.editRequiresWorker}
-                  </p>
-                )}
+                  {showPathError && parsedEditPaths.error && (
+                    <p className="observe-team-field-error" role="alert">
+                      {copy.editPathErrors[parsedEditPaths.error]}
+                    </p>
+                  )}
+                  {missingSavedWorker && (
+                    <p className="observe-team-field-error" role="alert">
+                      {copy.editRequiresWorker}
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="observe-team-field">
+                <label htmlFor="observe-team-goal">{editMode ? copy.editGoalLabel : copy.goalLabel}</label>
+                <textarea
+                  id="observe-team-goal"
+                  value={goal}
+                  maxLength={8000}
+                  placeholder={editMode ? copy.editGoalPlaceholder : copy.goalPlaceholder}
+                  disabled={busy}
+                  onChange={event => props.onGoalChange(event.target.value)}
+                />
               </div>
-            )}
-            <div className="observe-team-field">
-              <label htmlFor="observe-team-goal">{editMode ? copy.editGoalLabel : copy.goalLabel}</label>
-              <textarea
-                id="observe-team-goal"
-                value={goal}
-                maxLength={8000}
-                placeholder={editMode ? copy.editGoalPlaceholder : copy.goalPlaceholder}
-                disabled={busy}
-                onChange={event => props.onGoalChange(event.target.value)}
-              />
+              <div className="observe-team-notices">
+                <p>{editMode ? copy.editNoticeSharing : copy.noticeNoTools(textCalls)}</p>
+                <p>{copy.noticePaidSharing}</p>
+              </div>
+              <div className="observe-team-actions">
+                <button
+                  type="button"
+                  className="observe-team-btn primary"
+                  disabled={!startAllowed}
+                  onClick={() => { submitted.current = true; props.onStart(); }}
+                >
+                  <Icon name={editMode ? 'edit' : 'send'} />
+                  <span>
+                    {editMode
+                      ? (props.starting ? copy.editStarting : copy.editSend)
+                      : (props.starting ? copy.starting : copy.send)}
+                  </span>
+                </button>
+              </div>
             </div>
-            <div className="observe-team-notices">
-              <p>{editMode ? copy.editNoticeSharing : copy.noticeNoTools}</p>
-              <p>{copy.noticePaidSharing}</p>
-            </div>
-            <div className="observe-team-actions">
-              <button
-                type="button"
-                className="observe-team-btn primary"
-                disabled={!startAllowed}
-                onClick={() => { submitted.current = true; props.onStart(); }}
-              >
-                <Icon name={editMode ? 'edit' : 'send'} />
-                <span>
-                  {editMode
-                    ? (props.starting ? copy.editStarting : copy.editSend)
-                    : (props.starting ? copy.starting : copy.send)}
-                </span>
-              </button>
-            </div>
-          </div>
+          )}
 
-          <div className="observe-team-section" ref={latest} aria-live="polite">
+          <div className="observe-team-section" ref={latest}>
             <div className="observe-team-section-head">
               <h4>{copy.activeRun}</h4>
             </div>
             {latestRun ? (
               <RunCard
                 t={t}
+                key={latestRun.id}
                 run={latestRun}
                 busy={busy}
                 running={running}
                 undoing={props.undoingRunId === latestRun.id}
+                onChangeGoal={props.onChangeGoal}
                 onStop={props.onStop}
                 onUndo={props.onUndo}
               />
@@ -908,6 +1026,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                       busy={busy}
                       running={running}
                       undoing={props.undoingRunId === run.id}
+                      onChangeGoal={props.onChangeGoal}
                       onStop={props.onStop}
                       onUndo={props.onUndo}
                     />
@@ -942,6 +1061,7 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
   const currentRead = useRef<symbol | null>(null);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [changingGoal, setChangingGoal] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -970,7 +1090,7 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
   }, []);
 
   const running = hasRunningRun(snapshot);
-  const mutating = saving || starting || stopping || Boolean(undoingRunId);
+  const mutating = saving || starting || changingGoal || stopping || Boolean(undoingRunId);
 
   // A delayed read must never replace a newer refresh, policy save or stop.
   const discover = useCallback(async (action: 'read' | 'refresh', background = false) => {
@@ -1104,6 +1224,27 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
     trimmedWorkspaceId,
   ]);
 
+  const handleChangeGoal: ChangeGoal = async (runId, action, value) => {
+    if (!hasWorkspace || !rpc || !snapshot || mutating) return false;
+    currentRead.current = null;
+    setChangingGoal(true);
+    setNotice(null);
+    setError(null);
+    const context = { workspaceId: trimmedWorkspaceId, runId, revision: snapshot.revision };
+    try {
+      const next = await rpc(action === 'editGoal'
+        ? { ...context, action, goal: value ?? '' } : { ...context, action });
+      if (!mountedRef.current) return false;
+      applySnapshot(next, dirtyRef.current);
+      return true;
+    } catch {
+      if (mountedRef.current) setError(t.observeTeam.goalError);
+      return false;
+    } finally {
+      if (mountedRef.current) setChangingGoal(false);
+    }
+  };
+
   const handleStop = useCallback((runId: string) => {
     if (!hasWorkspace || !rpc) return;
     setStopping(true);
@@ -1169,6 +1310,7 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
       quotaHistory={quotaHistory}
       saving={saving}
       starting={starting}
+      changingGoal={changingGoal}
       stopping={stopping}
       error={error}
       notice={notice}
@@ -1183,6 +1325,14 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
         setNotice(null);
         setDraft(prev => ({ ...prev, workers: toggleWorkerModel(prev.workers, target) }));
       }}
+      onSwapRoles={worker => {
+        if (!draft.supervisor) return;
+        const previous = draft.supervisor;
+        setDraft(swapTeamRoles(draft, worker));
+        setExpandedIds(ids => new Set([...ids, previous.id]));
+        setNotice(null);
+        document.getElementById('observe-team-supervisor')?.focus();
+      }}
       onToggleExpand={handleToggleExpand}
       onRemoveStale={entry => {
         setNotice(null);
@@ -1196,6 +1346,7 @@ export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTe
       }}
       onEditPathsChange={setEditPathsText}
       onStart={handleStart}
+      onChangeGoal={handleChangeGoal}
       onStop={handleStop}
       onUndo={handleUndo}
     />

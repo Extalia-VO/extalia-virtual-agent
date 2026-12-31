@@ -6,6 +6,7 @@ import { projectTranscript } from '../src/chat/transcript';
 import { MESSAGES } from '../src/i18n';
 import { DelegationTree, workerEvidence } from '../src/observe/DelegationTree';
 import { observedSubagentRows } from '../src/observe/ObservedSubagents';
+import { delegationCalls } from '../src/observe/delegationCalls';
 
 const event = (agentId: string, runtime: string, body: EventBody, sessionId = 'session') =>
   createEvent({ sessionId, agentId, source: { runtime, channel: 'hook' }, body });
@@ -32,5 +33,51 @@ describe('supervisor delegation tree', () => {
       next, event('worker', 'claude-code', { type: 'agent.state', state: 'working' })], 'session');
     expect(evidence.get(first.id)).toEqual({ model: 'test-model' });
     expect(evidence.get(next.id)?.runtime).toBe('Claude Code');
+  });
+});
+
+describe('delegation progress', () => {
+  it('shows completed workers over total with accessible status icons and the observed runtime logo', () => {
+    const events = [
+      event('lead', 'codex', spawn('finished')),
+      event('finished', 'claude-code', { type: 'agent.state', state: 'idle' }),
+      event('lead', 'codex', spawn('active')),
+    ];
+    const rows = observedSubagentRows(projectTranscript(events));
+    rows[0]!.worker.status = 'ok';
+    rows[1]!.worker.status = 'running';
+    const html = renderToStaticMarkup(createElement(DelegationTree, {
+      t: MESSAGES.en, rows, primaryName: 'Supervisor', events, sessionId: 'session', calls: [], onOpenWorker: vi.fn(),
+    }));
+    expect(html).toContain('>1/2<');
+    expect(html).toContain('>Done</span>');
+    expect(html).toContain('>Running</span>');
+    expect(html).toContain('/brand/providers/claude-dark.svg');
+    expect(html).not.toContain('/brand/providers/png/openai-dark.png');
+  });
+
+  it('closes a nested branch before the next sibling and retains deep caller names', () => {
+    const events = [event('lead', 'codex', spawn('one')), event('one', 'codex', spawn('two')),
+      event('two', 'codex', spawn('three')), event('three', 'codex', spawn('four')),
+      event('four', 'codex', spawn('five')), event('lead', 'codex', spawn('sibling'))];
+    const rows = observedSubagentRows(projectTranscript(events));
+    const html = renderToStaticMarkup(createElement(DelegationTree, {
+      t: MESSAGES.en, rows, primaryName: 'Codex', events, sessionId: 'session', calls: [], onOpenWorker: vi.fn(),
+    }));
+    expect(html).toContain('<small>Delegated by four</small>');
+    expect(html).toMatch(/five<[^]*<\/ul><\/li><li><button[^>]+>[^]*<strong>sibling<\/strong>/);
+    expect(html.match(/<button /g)).toHaveLength(6);
+  });
+
+  it('keeps tool-only delegation calls out of the worker count and non-clickable', () => {
+    const call = { kind: 'tool' as const, id: 'tool-only', tool: 'codex__codex', activity: 'delegate' as const,
+      label: 'Delegation request', status: 'ok' as const, files: [] };
+    const html = renderToStaticMarkup(createElement(DelegationTree, {
+      t: MESSAGES.en, rows: [], primaryName: 'Supervisor', events: [], sessionId: 'session', calls: delegationCalls([call]), onOpenWorker: vi.fn(),
+    }));
+    expect(html).not.toMatch(/<(?:span|small|strong)[^>]*>\d+\/\d+<\/(?:span|small|strong)>/);
+    expect(html).toContain('Codex');
+    expect(html).toContain('Tool call');
+    expect(html).not.toContain('<button');
   });
 });

@@ -25,7 +25,7 @@ import {
 import { CODEX_PROMPT_LIMIT, createObservedCodexPromptControl, supportsObservedPromptQueue, type ObservedCodexPromptControl, type ObservedCodexPromptView } from './observedCodexPromptModel';
 import './observedCodex.css';
 
-export interface ObservedCodexPromptComposerProps { t: Messages; agents: AgentHostApi; session: SessionSummary; profileId?: string; disabled?: boolean; showNativeQueue?: boolean }
+export interface ObservedCodexPromptComposerProps { t: Messages; agents: AgentHostApi; session: SessionSummary; profileId?: string; disabled?: boolean; showNativeQueue?: boolean; onPin?: () => void }
 export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerProps) {
   if (props.session.control !== 'observed' || !supportsObservedPromptQueue(props.session.observation?.sourceId)) return null;
   const key = `${props.session.id}:${props.session.observation.sourceId}:${props.session.observation.nativeSessionId}`;
@@ -38,7 +38,7 @@ export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerPr
 }
 
 /** One host-owned input keeps waiting prompts editable until their actual handoff. */
-function QueuedPromptSession({ t, agents, session, profileId, disabled }: ObservedCodexPromptComposerProps) {
+function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }: ObservedCodexPromptComposerProps) {
   const queue = usePromptQueue(agents, session, disabled);
   const draftState = useComposerDraft(agents, session);
   const { text: draft, setText: setDraft, sending } = draftState;
@@ -84,7 +84,9 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled }: Observ
   const busySession = session.running || !!session.pendingApprovalId || pending;
   const locked = !!disabled || queue.view.disabled;
   const blocked = queue.view.status?.items.some(item => item.state === 'unknown');
-  const retryBlocked = blocked || queue.view.status?.items.some(item => item.state === 'sending');
+  const hasQueue = !!queue.view.status?.items.length || !!queue.view.edit;
+  const showDelivery = (!hasQueue && !queue.view.deliveryItemId) || blocked || queue.view.status?.items.some(item => item.state === 'sending')
+    || [draftState.delivery, queue.view.delivery].some(phase => phase === 'unknown' || phase === 'failed' || phase === 'submitting');
   const canAttach = !locked && !sending;
   const maxTextLength = queue.view.status?.maxTextLength ?? CODEX_PROMPT_LIMIT;
   const hasContent = !!draft.trim() || chips.length > 0;
@@ -205,7 +207,7 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled }: Observ
     setNotice(null);
     try {
       const composed = await buildSubmissionText(targetSessionId, text, attachmentLease);
-      const accepted = await queue.control.submit(composed);
+      const accepted = await queue.control.submit(composed, { preservePause: true });
       const outcome = accepted ? 'accepted' : queue.control.getSnapshot().delivery === 'unknown' ? 'unknown' : 'failed';
       lease.finish(outcome);
       attachmentLease.finish(outcome);
@@ -249,12 +251,12 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled }: Observ
   const inputPlaceholder = busySession ? t.promptQueue.placeholder : (isCodex ? t.observedCodexPrompt.placeholder : t.observedControl.placeholder);
   const sendLabel = sending ? t.observedCodexPrompt.sending : busySession ? t.promptQueue.queueLabel : (isCodex ? t.observedCodexPrompt.send : t.observedControl.send);
   return <>
-    {!!queue.view.status?.items.length && <PromptQueueContent t={t} control={queue.control} view={queue.view} disabled={locked} />}
-    <PromptDeliveryStatus t={t} queueView={queue.view} phase={draftState.delivery} observed sourceLabel={originLabel}
+    {hasQueue && <PromptQueueContent compact t={t} control={queue.control} view={queue.view} disabled={locked} />}
+    {showDelivery && <PromptDeliveryStatus t={t} queueView={queue.view} phase={draftState.delivery} observed sourceLabel={originLabel}
       onRecheck={() => { void queue.control.refresh(); }} rechecking={queue.view.busy}
-      onRetryConfirmed={draftState.delivery === 'unknown' && queue.view.phase === 'ready' && !retryBlocked ? () => {
+      onRetryConfirmed={draftState.delivery === 'unknown' && queue.control.canAllowRetry() ? () => {
         if (queue.control.allowRetry()) draftState.allowRetry();
-      } : undefined} />
+      } : undefined} />}
     <form className={`composer observed-codex-prompt has-toolbar ${dragging ? 'dragging' : ''}`} data-dragging={dragging || undefined}
       onSubmit={event => { event.preventDefault(); void send(); }}
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -285,7 +287,7 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled }: Observ
       </ul>}
       {settingsNotice && <p className="observed-source-settings-notice" role="status">{settingsNotice === 'unknown' ? t.observedCodexPrompt.settingsUnknown : settingsNotice === 'updated' ? t.observedCodexPrompt.settingsUpdated : t.observedCodexPrompt.settingsFailed}</p>}
       {notice && <p className="composer-notice" role="alert"><Icon name="alert" />{notice}</p>}
-      <textarea ref={area} id={`${id}-input`} rows={2} value={draft} disabled={locked}
+      <textarea ref={area} id={`${id}-input`} rows={1} value={draft} disabled={locked}
         placeholder={inputPlaceholder} autoComplete="off"
         onChange={event => setDraft(event.target.value)} onPaste={onPaste} onKeyDown={event => {
           if (!codexPromptEnterSends({ key: event.key, shiftKey: event.shiftKey, isComposing: composing.current || event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) return;
@@ -298,6 +300,8 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled }: Observ
             onClick={() => files.current?.click()}>
             <Icon name="paperclip" />
           </button>
+          {onPin && <button type="button" className="composer-attach" aria-label={t.observer.pinPrompt}
+            title={t.observer.pinPrompt} disabled={disabled} onClick={onPin}><Icon name="pin" /></button>}
           <input ref={files} type="file" multiple hidden tabIndex={-1} aria-hidden="true"
             onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         </div>

@@ -22,6 +22,7 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
   const supported = !!(api.promptQueueStatus && api.changePromptQueue);
   let view: PromptQueueView = { phase: supported ? 'loading' : 'unsupported', busy: false, disabled: false, draft: '' };
   let active = false, epoch = 0, draftRevision = 0, editRevision = 0, mutating = false;
+  let refreshedEpoch: number | undefined;
   let read: Promise<void> | undefined, timer: ReturnType<typeof setInterval> | undefined;
   const listeners = new Set<() => void>();
   const update = (next: PromptQueueView) => { view = next; listeners.forEach(listener => listener()); };
@@ -35,18 +36,27 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
       || new Set(status.items.map(item => item.id)).size !== status.items.length) throw new Error('Invalid queue status');
     return status;
   }
-  const receive = (status: PromptQueueStatus) => update({ ...view, phase: 'ready', status: validate(status) });
+  const receive = (status: PromptQueueStatus) => update({ ...view, phase: 'ready', status });
   const writable = (requireSupported = true) => active && supported && view.phase === 'ready' && !!view.status?.revision
     && (!requireSupported || !!view.status.supported) && !view.disabled && !mutating;
   const validText = (text: string) => !!text.trim() && !text.includes('\0') && text.length <= (view.status?.maxTextLength ?? 0);
   const pendingItem = (item: PromptQueueItem) => item.state === 'pending' && sameItem(view.status?.items.find(current => current.id === item.id), item);
+  const canAllowRetry = () => writable() && refreshedEpoch === epoch
+    && !view.status!.items.some(item => item.state === 'unknown' || item.state === 'sending');
   function refresh(): Promise<void> {
     if (!active || !supported || mutating) return Promise.resolve();
     if (read) return read;
     const ticket = epoch;
     const pending = (async () => {
-      try { const status = await api.promptQueueStatus!(sessionId); if (active && ticket === epoch) receive(status); }
-      catch { if (active && ticket === epoch) update({ ...view, phase: 'error', status: undefined, notice: 'failed' }); }
+      try {
+        const status = validate(await api.promptQueueStatus!(sessionId));
+        if (active && ticket === epoch) {
+          refreshedEpoch = ticket;
+          update({ ...view, status, phase: 'ready', notice: view.notice === 'failed' ? undefined : view.notice });
+        }
+      } catch {
+        if (active && ticket === epoch) update({ ...view, phase: 'error', notice: view.delivery === 'unknown' ? 'unknown' : 'failed' });
+      }
     })();
     read = pending;
     void pending.finally(() => { if (read === pending) read = undefined; });
@@ -65,6 +75,7 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
       const status = validate(await api.promptQueueStatus!(sessionId));
       if (!current()) return false;
       receive(status);
+      if (!current()) return false;
       if (requireSupported && !status.supported || status.revision !== revision || !guard(status)) { update({ ...view, notice: 'stale' }); return false; }
       // Effects are admitted only while current. Once admitted, a validated receipt
       // still belongs to this submission even if its composer has since unmounted.
@@ -75,11 +86,15 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
       accepted?.(result); return true;
     } catch {
       const unknown = settleSubmission && dispatched;
-      if (current()) update({ ...view, phase: 'error', status: undefined, notice: unknown ? 'unknown' : 'failed' });
+      if (current()) update({ ...view, phase: 'error', notice: unknown ? 'unknown' : 'failed' });
       if (unknown) update({ ...view, delivery: 'unknown' });
       return false;
     }
-    finally { mutating = false; if (active) update({ ...view, busy: false }); }
+    finally {
+      mutating = false;
+      const delivery = settleSubmission && view.delivery === 'submitting' ? 'failed' : view.delivery;
+      update({ ...view, busy: false, delivery });
+    }
   }
   return {
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -99,12 +114,13 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
         if (draftTicket === draftRevision) update({ ...view, draft: '' });
       });
     },
-    async submit(text: string): Promise<boolean> {
+    async submit(text: string, { preservePause = false } = {}): Promise<boolean> {
       if (!writable() || !validText(text) || view.delivery === 'unknown' || view.status?.items.some(item => item.state === 'unknown')) return false;
-      const knownIds = new Set(view.status!.items.map(item => item.id)), revision = view.status!.revision;
+      const { items, paused, revision } = view.status!;
+      const knownIds = new Set(items.map(item => item.id));
       // An in-flight handoff already owns queue progress. Add behind it without
-      // asking the host to restart a queue while that receipt is still sending.
-      const start = !view.status!.items.some(item => item.state === 'sending');
+      // restarting it. A paused Observe queue keeps its pending prompts paused.
+      const start = !items.some(item => item.state === 'sending' || preservePause && paused && item.state === 'pending');
       let accepted = false;
       const changed = await change({ action: 'add', text, start }, status => text.length <= status.maxTextLength
         && !status.items.some(item => item.state === 'unknown'), result => {
@@ -112,7 +128,6 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
         accepted = !!item && item.state !== 'unknown';
         update({ ...view, delivery: accepted ? 'accepted' : 'unknown', deliveryItemId: item?.id });
       }, true, true);
-      if (view.delivery === 'submitting') update({ ...view, delivery: 'failed' });
       return changed && accepted;
     },
     beginDrag(item: PromptQueueItem): PromptQueueDrag | undefined {
@@ -177,8 +192,9 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
       return change({ action: 'acknowledge', itemId: item.id }, status => sameItem(status.items.find(current => current.id === item.id), item), undefined, false);
     },
     /** Explicit user inspection may unlock a lost local response, never a host receipt. */
+    canAllowRetry,
     allowRetry() {
-      if (!active || view.phase !== 'ready' || mutating || view.status?.items.some(item => item.state === 'unknown' || item.state === 'sending')) return false;
+      if (!canAllowRetry()) return false;
       update({ ...view, delivery: undefined, deliveryItemId: undefined,
         ...(view.notice === 'unknown' ? { notice: undefined } : {}) });
       return true;

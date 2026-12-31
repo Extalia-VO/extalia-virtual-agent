@@ -55,6 +55,12 @@ session’s supervisor and nested workers in spawn order. Choose a worker to rea
 its activity or **By status** to group work by progress. A pinned prompt in a
 different conversation does not change the root of this tree.
 
+Select the supervisor row to fold or expand the tree. The ring counts successful
+worker invocations out of all reported worker invocations in this session.
+Tool calls never count as workers. The tree preserves spawn order and shows
+the caller by name beyond three levels of indentation. Choosing a worker and
+switching views keeps the same worker selected.
+
 A worker's model comes from its spawn event. Its runtime comes from activity
 attributed to that invocation in this session. Missing runtime labels stay
 blank. A named external connector call can appear as a dashed **Tool call**
@@ -184,6 +190,10 @@ a supervisor and its model. Expand a ready application and choose each
 worker model explicitly. Expanding a row never changes permissions. A worker
 can use the supervisor's application or model in a separate call. Workers
 cannot delegate. Changing supervisors retains explicitly chosen workers.
+Use **Swap roles** on a checked worker to make that model the supervisor
+and move the previous supervisor into its place without duplicate grants.
+Other workers stay selected. The draft takes effect only after saving.
+The quota panel follows the model list and Save button.
 
 The first scan shows loading placeholders. Refreshes keep the current cards
 and draft in view. Quota meters show the remaining percentage per reported
@@ -195,12 +205,31 @@ Save the selection separately from sending a goal. Changing the supervisor
 requires the current run to finish or stop. Earlier results keep their original
 identities. The ordinary Observe composer keeps its existing destination.
 
+Each consultation or project edit has its own Extalia goal. It does not
+change a provider's native goal. Start begins the active-time counter.
+Pause freezes it and blocks new model calls, retries and writes. A submitted
+call may finish and incur usage. Resume checks the saved permissions and
+runtime availability before continuing. With the same goal it reuses the
+pending result and remaining turns. Stop ends the run. Once an approved
+file transaction starts, pause and stop are unavailable.
+
+Edit goal pauses the run first. Saving leaves it paused. Paths and grants
+stay fixed. Resuming a changed goal starts a fresh bounded review. Previous
+steps remain visible, but old decisions and file proposals cannot be used.
+The timer accumulates across revisions and excludes pauses. A supervisor's
+final answer or a successful approved write completes the run automatically.
+This does not certify the result against external tests. Failures, explicit
+stops and interruptions also stop the timer. After an unexpected exit the
+last saved update bounds the recorded time. Older untimed runs remain untimed.
+
 The default mode supports bounded **text consultation**. Only the
 explicitly submitted goal goes to the supervisor. It receives a numbered
 allowlist and may return a final answer or request one worker at a time.
 A worker receives its assignment and can return a result or ask the supervisor
-for clarification. A maximum of three worker turns and four supervisor turns
-includes review and final synthesis. Calls may consume provider quota.
+for clarification. Text consultations allow three worker turns by default,
+or four when at least four workers are active at the start. The supervisor
+gets one more turn for review and synthesis. The panel shows the call limit
+before sending. Quota retries may add attempts. Edit limits are unchanged.
 The host checks the workspace boundary, revision, exact model and current
 selection. A selected model added during a run cannot join the old allowlist.
 Removing a worker blocks future dispatch. Stop aborts the active request.

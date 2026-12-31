@@ -64,17 +64,17 @@ describe('metadata browser pagination', () => {
     const next = service.sessions({ collection: 'observed', groupId, limit: 3, cursor: sessions.nextCursor });
     expect(next.sessions.map(row => row.id)).toEqual(['row-122', 'row-121', 'row-120']); expect(reads()).toBe(2);
   });
-  it('pages top-level harnesses newest first and separates the same folder and unassigned sessions under each source', () => {
+  it('pages working harnesses before idle harnesses and separates the same folder and unassigned sessions under each source', () => {
     const codex = observed('codex-row', '/work/shared', 4, 'codex'); codex.running = true;
     const claude = observed('claude-row', '/work/shared', 5, 'claude-code'); claude.pendingApprovalId = 'approval-example';
     const rows = [codex, claude, observed('codex-no-project', undefined, 2, 'codex'), observed('agy-no-project', undefined, 3, 'antigravity')];
     const { service, reads } = browser(rows);
     const first = service.groups({ collection: 'observed', section: 'harnesses', limit: 1 });
     expect(first.totalGroups).toBe(3); expect(first.totalSessions).toBe(4);
-    expect(first.groups[0]).toMatchObject({ sourceId: 'claude-code', sourceIds: ['claude-code'], section: 'harnesses', count: 1, runningCount: 0, attentionCount: 1 });
+    expect(first.groups[0]).toMatchObject({ sourceId: 'codex', sourceIds: ['codex'], section: 'harnesses', count: 2, runningCount: 1, attentionCount: 0 });
     const second = service.groups({ collection: 'observed', section: 'harnesses', limit: 2, cursor: first.nextCursor });
-    expect(second.groups.map(group => group.sourceId)).toEqual(['codex', 'antigravity']);
-    expect(second.groups[0]).toMatchObject({ count: 2, runningCount: 1, attentionCount: 0 }); expect(reads()).toBe(1);
+    expect(second.groups.map(group => group.sourceId)).toEqual(['claude-code', 'antigravity']);
+    expect(second.groups[0]).toMatchObject({ sourceIds: ['claude-code'], count: 1, runningCount: 0, attentionCount: 1 }); expect(reads()).toBe(1);
     const codexProjects = service.groups({ collection: 'observed', section: 'projects', harness: 'codex' });
     const claudeProjects = service.groups({ collection: 'observed', section: 'projects', harness: 'claude-code' });
     expect(codexProjects.groups[0]).toMatchObject({ sourceIds: ['codex'], count: 1, runningCount: 1 });
@@ -154,5 +154,53 @@ describe('metadata browser pagination', () => {
     expect(service.sessions({ collection: 'observed', groupId: 'unassigned', status: 'attention', attentionIds: ['question'] }).sessions.map(row => row.id)).toEqual(['question']);
     expect(service.sessions({ collection: 'observed', groupId: 'unassigned', status: 'paused' }).sessions.map(row => row.id)).toEqual(['paused']);
     expect(service.groups({ collection: 'library', section: 'unassigned' }).totalSessions).toBe(1);
+  });
+});
+
+describe('running session navigation order', () => {
+  it('keeps active peers in place across alternating updates and returns idle peers to recency order', () => {
+    const alpha = observed('alpha', '/work/alpha', 2);
+    const beta = observed('beta', '/work/beta', 1);
+    const other = observed('other', '/work/other', 3, 'antigravity');
+    const { service, profile } = browser([alpha, beta, other]);
+    const projects = () => service.groups({ collection: 'observed', section: 'projects', harness: 'codex' }).groups.map(g => g.name);
+    const sources = () => service.groups({ collection: 'observed', section: 'harnesses' }).groups.map(g => g.sourceId);
+    expect(sources()).toEqual(['antigravity', 'codex']);
+    alpha.running = true;
+    expect(sources()).toEqual(['codex', 'antigravity']);
+    expect(projects()).toEqual(['alpha', 'beta']);
+    beta.running = other.running = true;
+    for (let i = 4; i <= 10; i++) {
+      (i % 2 ? alpha : beta).lastActiveAt = day(i);
+      other.lastActiveAt = day(i + 1);
+      expect(projects()).toEqual(['alpha', 'beta']);
+      expect(sources()).toEqual(['codex', 'antigravity']);
+    }
+    profile('another-profile');
+    expect(sources()).toEqual(['antigravity', 'codex']);
+    expect(projects()).toEqual(['beta', 'alpha']);
+    beta.running = false;
+    expect(projects()).toEqual(['alpha', 'beta']);
+    alpha.running = false;
+    expect(projects()).toEqual(['beta', 'alpha']);
+  });
+
+  it('does not trade places at a page boundary or reuse a finished session’s running position', () => {
+    const rows = Array.from({ length: 14 }, (_, i) => ({ ...observed('s' + i, undefined, i), running: true }));
+    const { service } = browser(rows);
+    const first = () => service.sessions({ collection: 'observed', groupId: 'unassigned', limit: 12 });
+    const page = first();
+    const initial = page.sessions.map(row => row.id);
+    rows[0]!.lastActiveAt = day(90);
+    expect(first().sessions.map(row => row.id)).toEqual(initial);
+    const tail = service.sessions({ collection: 'observed', groupId: 'unassigned', cursor: page.nextCursor });
+    expect(tail.sessions.map(row => row.id)).toEqual(['s1', 's0']);
+    rows[13]!.running = false;
+    expect(first().sessions[0]?.id).toBe('s12');
+    rows[13]!.running = true;
+    rows[13]!.lastActiveAt = day(100);
+    expect(first().sessions[0]?.id).toBe('s12');
+    rows.forEach(row => { row.running = false; });
+    expect(first().sessions.map(row => row.id).slice(0, 2)).toEqual(['s13', 's0']);
   });
 });

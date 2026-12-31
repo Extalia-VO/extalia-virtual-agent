@@ -1,4 +1,4 @@
-import type { SessionBrowserQuery } from '@extalia/platform';
+import { SessionActivityOrder, type SessionBrowserQuery } from '@extalia/platform';
 
 /** Explicit user filters reset the data page; changing live attention does not. */
 export const sessionBrowserFilterKey = (filters: SessionBrowserQuery): string =>
@@ -6,6 +6,7 @@ export const sessionBrowserFilterKey = (filters: SessionBrowserQuery): string =>
 
 /** In-memory presentation state only; owned by one host/profile/collection view. */
 export class SessionBrowserExpansion {
+  readonly activity = new SessionActivityOrder();
   private readonly values = new Map<string, boolean>();
   constructor(private readonly capacity = 1024) {}
 
