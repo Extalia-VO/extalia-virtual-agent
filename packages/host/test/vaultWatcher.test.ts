@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { FSWatcher, WatchEventType, WatchListener } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -172,19 +172,33 @@ describe('vault watcher on a real folder', () => {
 
   it.runIf(process.platform === 'darwin' || process.platform === 'win32')('watches recursively on macOS and Windows', async () => {
     const root = await vault();
-    // FSEvents can replay the setup rename well after watching starts. A dotted
-    // directory name makes that rename inert while its nested Markdown still counts.
-    const notes = path.join(root, 'Notes.archive');
+    const notes = path.join(root, 'Notes');
     await mkdir(notes);
-    const { watcher, calls } = harness(root, { mode: 'auto', pollMs: 1_000, quietMs: 50, maxWaitMs: 200 });
+    const { watcher, calls, setResult } = harness(root, { mode: 'auto', pollMs: 1_000, quietMs: 50, maxWaitMs: 200 });
+    const seen: string[] = [];
+    const record = (file: string) => async () => {
+      const content = await readFile(path.join(notes, file), 'utf8').catch(() => '');
+      if (content) seen.push(content);
+      return report();
+    };
+    setResult(record('Primer.md'));
     watcher.start();
     await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
+    // Let the initial metadata baseline scan finish before priming.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await writeFile(path.join(notes, 'Primer.md'), '# Primer');
+    await vi.waitFor(() => expect(seen).toContain('# Primer'), { timeout: 3_000, interval: 50 });
+    // Let duplicate setup or primer notifications settle before recording the baseline.
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const baseline = calls.length;
     await mkdir(path.join(root, '.obsidian'));
     await writeFile(path.join(root, '.obsidian', 'workspace.json'), '{}');
     await new Promise(resolve => setTimeout(resolve, 1_200));
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(baseline);
+    setResult(record('Deep.md'));
     await writeFile(path.join(notes, 'Deep.md'), '# Deep');
-    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0), { timeout: 3_000, interval: 50 });
+    await vi.waitFor(() => expect(seen).toContain('# Deep'), { timeout: 3_000, interval: 50 });
+    expect(calls.length).toBeGreaterThan(baseline);
   }, 10_000);
 
   it('follows nothing while the daemon is down or the folder is missing', async () => {
@@ -290,6 +304,21 @@ describe('vault watcher native reconciliation', () => {
     watcher.start();
     await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
     injected.watchers[0]!.emitChange('change', 'Notes/Fast.md');
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 500, interval: 25 });
+  });
+
+  it('ignores native hidden folder events and syncs nested Markdown in watch mode', async () => {
+    const root = await vault();
+    const injected = fakeWatch();
+    const { watcher, calls } = harness(root, { mode: 'watch', platform: 'darwin', pollMs: 60_000, quietMs: 50, maxWaitMs: 200, watch: injected.watch });
+    watcher.start();
+    await vi.waitFor(() => expect(watcher.state()).toBe('watching'));
+    for (const [event, file] of [['rename', '.obsidian'], ['change', '.obsidian/workspace.json'], ['rename', '.obsidian\\app.json']] as const) {
+      injected.watchers[0]!.emitChange(event, file);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(calls).toHaveLength(0);
+    injected.watchers[0]!.emitChange('change', 'Notes/Deep.md');
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 500, interval: 25 });
   });
 
