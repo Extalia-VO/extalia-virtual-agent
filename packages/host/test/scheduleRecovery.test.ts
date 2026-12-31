@@ -21,15 +21,38 @@ async function fixture() {
   const timers: Timer[] = [], dispatch = vi.fn(async (_sessionId: string, _prompt: string, _assignment: ScheduleAgentAssignment, _retryContext?: ScheduleRetryContext): Promise<void | ScheduleDeferredDispatch> => undefined);
   const prepare = vi.fn(async (_schedule: GeneralSchedule, _manual: boolean, _retryContext?: ScheduleRetryContext): Promise<'ready' | 'connection-unavailable'> => 'ready');
   const resolve = vi.fn(async (_schedule: GeneralSchedule, _manual: boolean, _retryContext?: ScheduleRetryContext): Promise<ScheduleExecutionTarget> => ({ sessionId: 'session-fixture' }));
+  // The manager signals changes during execution and again after the owned
+  // timer task has persisted its final state. Only the latter can wake readers.
+  const waiters = new Set<() => void>();
+  const onChange = () => {
+    if (!manager.isBusy) for (const wake of waiters) wake();
+  };
   const open = async () => {
     manager = new GeneralScheduleManager({ directory, now: () => now,
       setTimer: (callback, delay) => { const timer = { callback, delay, cancelled: false }; timers.push(timer); return timer as unknown as ReturnType<typeof setTimeout>; },
       clearTimer: timer => { (timer as unknown as Timer).cancelled = true; },
-      callbacks: { validateWorkspace: () => undefined, prepareExecution: prepare, resolveSession: resolve, dispatchPrompt: dispatch } });
+      callbacks: { onChange, validateWorkspace: () => undefined, prepareExecution: prepare, resolveSession: resolve, dispatchPrompt: dispatch } });
     managers.push(manager); await manager.initialize(); return manager;
   };
   await open();
-  const settle = async () => { await vi.waitFor(() => expect(manager.isBusy).toBe(false)); return (await manager.list()).schedules; };
+  const settle = async () => {
+    if (manager.isBusy) {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          waiters.delete(wake);
+          reject(new Error('Schedule recovery did not settle after 4s. Check dispatch, storage and timer ownership.'));
+        }, 4_000);
+        function wake() {
+          clearTimeout(timeout);
+          waiters.delete(wake);
+          resolve();
+        }
+        waiters.add(wake);
+      });
+    }
+    expect(manager.isBusy).toBe(false);
+    return (await manager.list()).schedules;
+  };
   const save = async (policy: 'skip' | 'run-once' = 'run-once', trigger: ScheduleTrigger = { kind: 'cron', cron: '0 9 * * *' }) => {
     const input: SaveGeneralScheduleInput = { workspaceId: 'workspace-fixture', name: 'Daily review', prompt: 'Review project progress.', enabled: true,
       trigger, sessionTarget: { mode: 'existing', sessionId: 'session-fixture' }, missedPolicy: policy };
@@ -44,6 +67,29 @@ async function fixture() {
 }
 
 describe('schedule downtime, wake and bounded recovery', () => {
+  it('keeps settlement pending until dispatch finishes and the retry queue is persisted', async () => {
+    const f = await fixture();
+    await f.save();
+    f.setNow(local(2, 9));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    f.dispatch.mockImplementationOnce(async () => { started(); await gate; });
+    let settled = false;
+    const result = f.fire().then(jobs => { settled = true; return jobs; });
+    try {
+      await Promise.race([entered, result]);
+      expect(f.manager.isBusy).toBe(true);
+      expect(settled).toBe(false);
+    } finally { release(); }
+    expect((await result)[0]).toMatchObject({ lastOutcome: 'succeeded', runCount: 1 });
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.active()).toHaveLength(1);
+    expect((await f.restart())[0]).toMatchObject({ lastOutcome: 'succeeded', runCount: 1 });
+    expect(f.dispatch).toHaveBeenCalledOnce();
+  });
+
   it('coalesces several offline daily occurrences into one catch-up and resumes the normal wall-clock time', async () => {
     const f = await fixture(); await f.save();
     await f.manager.close(); f.setNow(local(5, 10));

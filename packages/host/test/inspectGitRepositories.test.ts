@@ -9,13 +9,19 @@ import { gitDiff, gitRepositories, gitStatus, type GitOptions } from '../src/ins
 import { createAgentHost } from '../src/service.js';
 import { useTempDirs } from './helpers.js';
 
+const probes = vi.hoisted(() => new Set<childProcess.ChildProcess>());
 const nodeFixtures = vi.hoisted(() => new Set<string>());
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof childProcess>();
   const { promisify: toPromise } = await import('node:util');
   const route = (file: string, args: unknown[]) => nodeFixtures.has(file)
     ? [process.execPath, [file, ...(args[0] as string[])], ...args.slice(1)] : [file, ...args];
-  const routedExecFile = (file: string, ...args: unknown[]) => Reflect.apply(actual.execFile, undefined, route(file, args));
+  const routedExecFile = (file: string, ...args: unknown[]) => {
+    const child: childProcess.ChildProcess = Reflect.apply(actual.execFile, undefined, route(file, args));
+    probes.add(child);
+    child.once('close', () => { probes.delete(child); });
+    return child;
+  };
   const originalAsync = toPromise(actual.execFile);
   // Preserve execFile's stdout/stderr promise contract for the real Git setup.
   Object.defineProperty(routedExecFile, toPromise.custom, {
@@ -26,7 +32,8 @@ vi.mock('node:child_process', async importOriginal => {
 afterEach(() => { nodeFixtures.clear(); });
 
 const run = promisify(execFile);
-const temp = useTempDirs();
+// Windows can keep short-lived directory locks even after Git closes its handles.
+const temp = useTempDirs({ retryWindowsLocks: true });
 const hasGit = await run('git', ['--version']).then(() => true, () => false);
 const windows = process.platform === 'win32';
 let workspace: string, home: string, options: GitOptions;
@@ -49,6 +56,15 @@ beforeEach(async () => {
 });
 
 describe.skipIf(!hasGit)('nested Git repository discovery and scoped reading', { timeout: 30_000 }, () => {
+  it('closes a timed out discovery probe before handing the directory back to cleanup', async () => {
+    const binary = path.join(home, 'slow-probe.cjs');
+    await writeFile(binary, 'setInterval(() => {}, 1000);');
+    nodeFixtures.add(binary);
+    // Use a per-probe timeout well inside the overall discovery deadline.
+    await expect(gitRepositories(workspace, { ...options, binary, timeoutMs: 100 })).rejects.toThrow(/did not answer/);
+    expect(probes.size).toBe(0);
+  });
+
   it('discovers nested repositories in a non-Git workspace and selects their own status/diff', async () => {
     const frontend = await makeRepo('apps/frontend'); await makeRepo('services/backend');
     await writeFile(path.join(frontend, 'README.md'), 'frontend changed\n');
@@ -136,6 +152,7 @@ describe.skipIf(!hasGit)('nested Git repository discovery and scoped reading', {
     expect(await gitRepositories(workspace, options, { directories: 2 })).toEqual({ repositories: [], truncated: true });
     expect(await gitRepositories(workspace, options, { repositories: 1 })).toEqual({ repositories: [{ path: 'a/one' }], truncated: true });
     expect((await gitRepositories(workspace, options, { timeMs: 1 })).truncated).toBe(true);
+    expect(probes.size).toBe(0);
   });
 
   it.skipIf(windows)('never follows directory symlinks or accepts a selected escape or .git symlink', async () => {
