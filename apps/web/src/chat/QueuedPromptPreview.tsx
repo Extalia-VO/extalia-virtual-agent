@@ -7,6 +7,12 @@ import { Markdown } from './Markdown';
 import { presentUserMessage } from './messagePresentation';
 import './queuedPromptPreview.css';
 
+export function previewLine(text: string) {
+  const message = presentUserMessage(text);
+  // Let the available width determine the ellipsis. Never split a grapheme at a fixed character limit.
+  return (message.text.trim() || message.attachments.map(file => file.name).join(', ')).replace(/\s+/g, ' ');
+}
+
 type QueueAttachment = NonNullable<ObservedCodexNativeQueueItem['attachments']>[number];
 
 function QueueThumbnail({ source, name }: { source: string; name: string }) {

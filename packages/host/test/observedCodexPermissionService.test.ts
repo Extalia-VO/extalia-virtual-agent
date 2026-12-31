@@ -57,11 +57,14 @@ describe('ObservedCodexPermissionService', () => {
     expect(JSON.parse(stored)).toEqual({ version: 1, bindings: [{ sessionId: 'observed-1', threadId: THREAD, codexHome: path.dirname(configPath), sourceFingerprint: 'a'.repeat(64) }] });
     expect(stored).not.toContain('synthetic-service-command');
     expect(stored).not.toContain('allow');
+    expect(service.hasPending('observed-1')).toBe(false);
     const call = send();
-    await waitFor(async () => (await service.status('observed-1')).requests.length === 1);
+    await waitFor(async () => service.hasPending('observed-1'));
+    expect(service.hasPending('unrelated')).toBe(false);
     const request = (await service.status('observed-1')).requests[0]!;
     await service.answer('observed-1', { ...request, decision: 'allow' });
     expect(await (await call).json()).toMatchObject({ decision: 'allow', confirmed: true, nativeSessionId: THREAD });
+    expect(service.hasPending('observed-1')).toBe(false);
   });
 
   it('restores only an approved exact source and config, without changing trust or resending', async () => {

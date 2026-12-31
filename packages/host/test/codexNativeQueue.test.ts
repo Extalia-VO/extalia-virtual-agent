@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CodexNativeQueueError, readCodexNativeQueue } from '../src/codexNativeQueue.js';
+import { CodexNativeQueueError, projectCodexNativeGoal, readCodexNativeQueue } from '../src/codexNativeQueue.js';
 
 const fixtureSources = vi.hoisted(() => new Map<string, string>());
 vi.mock('node:child_process', async importOriginal => {
@@ -16,7 +16,7 @@ vi.mock('node:child_process', async importOriginal => {
 const roots: string[] = [], threadId = '11111111-1111-4111-8111-111111111111';
 afterEach(async () => { fixtureSources.clear(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const row = (input: unknown[] = [{ type: 'text', text: 'waiting prompt' }], id = 'queue-one') => ({ id, clientUserMessageId: `message-${id}`, input });
-async function fixture(reply = `send({id:2,result:{data:[${JSON.stringify(row())}]}});`, setup = '') {
+async function fixture(reply = `send({id:2,result:{data:[${JSON.stringify(row())}]}});`, setup = '', goalReply = `send({id:3,error:{code:-32601,message:'unsupported'}});`) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'extalia-native-queue-'))); roots.push(root);
   await mkdir(path.join(root, 'trusted-profile'));
   const bin = path.join(root, 'fixture-codex'), source = path.join(root, 'fixture.mjs'), capture = path.join(root, 'capture.jsonl');
@@ -29,6 +29,7 @@ createInterface({input:process.stdin}).on('line',line=>{
 const message=JSON.parse(line); appendFileSync(process.env.CAPTURE,JSON.stringify(message)+'\\n');
 if(message.method==='initialize')send({id:1,result:{userAgent:'fixture'}});
 if(message.method==='thread/queue/list'){${reply}}
+if(message.method==='thread/goal/get'){${goalReply}}
 });`);
   fixtureSources.set(bin, source);
   return { bin, codexHome: path.join(root, 'trusted-profile'), env: { HOME: root, CODEX_HOME: path.join(root, 'wrong-profile'), CAPTURE: capture }, cwd: root, threadId, capture };
@@ -43,15 +44,33 @@ function pngThumbnail(bytes = 68, width = 1, height = 1) {
 }
 
 describe('read-only public native Codex queue', () => {
-  it('uses only initialize/initialized/queue-list and the exact supplied profile, then reaps the client', async () => {
+  it('reads the queue and optional goal in the exact supplied profile, then reaps the client', async () => {
     const f = await fixture();
     expect(await readCodexNativeQueue(f)).toEqual({ items: [{ id: 'queue-one', text: 'waiting prompt', nonTextItems: 0 }] });
     const [launch, ...messages] = await captured(f.capture);
     expect(launch).toMatchObject({ args: ['app-server', '--listen', 'stdio://'], home: f.env.HOME, codexHome: f.codexHome, cwd: f.cwd });
-    expect(messages.map(message => message.method)).toEqual(['initialize', 'initialized', 'thread/queue/list']);
+    expect(messages.map(message => message.method)).toEqual(['initialize', 'initialized', 'thread/queue/list', 'thread/goal/get']);
     expect(messages[0].params.capabilities).toEqual({ experimentalApi: true });
     expect(messages[2].params).toEqual({ threadId, limit: 50 });
+    expect(messages[3].params).toEqual({ threadId });
     expectReaped(launch.pid);
+  });
+  it('keeps a valid Codex creation timestamp for distinguishing replacements without relying on usage counters', () => {
+    const goal = { threadId, objective: 'Check changes', status: 'active', updatedAt: 125, tokensUsed: 7 };
+    expect(projectCodexNativeGoal({ goal: { ...goal, createdAt: 120 } }, threadId))
+      .toEqual({ objective: goal.objective, status: 'active', codexCreatedAt: 120 });
+    for (const createdAt of [undefined, null, '121', 0, -1, 1.5, Infinity]) {
+      expect(projectCodexNativeGoal({ goal: { ...goal, createdAt } }, threadId)).not.toHaveProperty('codexCreatedAt');
+    }
+  });
+
+  it('projects a native goal, an absent goal, and a malformed goal independently of the queue', async () => {
+    const ready = await fixture(undefined, '', `send({id:3,result:{goal:{threadId:${JSON.stringify(threadId)},objective:'Shared task',status:'paused',path:'/private/rollout.jsonl'}}});`);
+    expect((await readCodexNativeQueue(ready)).goal).toEqual({ objective: 'Shared task', status: 'paused' });
+    const absent = await fixture(undefined, '', `send({id:3,result:{goal:null}});`);
+    expect((await readCodexNativeQueue(absent)).goal).toBeNull();
+    const wrong = await fixture(undefined, '', `send({id:3,result:{goal:{threadId:'different',objective:'Unrelated private text',status:'active'}}});`);
+    expect(await readCodexNativeQueue(wrong)).toEqual({ items: [{ id: 'queue-one', text: 'waiting prompt', nonTextItems: 0 }] });
   });
   it('joins text safely and returns bounded display metadata without paths, URLs or sensitive identities', async () => {
     const inputs = [{ type: 'text', text: '<b>first</b>', text_elements: [{ placeholder: 'hidden' }] }, { type: 'text', text: 'second' },

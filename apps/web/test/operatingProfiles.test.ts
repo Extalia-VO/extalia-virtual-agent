@@ -83,6 +83,31 @@ describe('development operating profile flows', () => {
     expect(await agents.listOperatingProfiles!()).toEqual([]);
     expect((await agents.getSessionOperatingProfile!(old.id))?.revision).toBe(1);
   });
+  it('uses the same profile with or without a project and preserves the project default after a one-off choice', async () => {
+    const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
+    const connection = (await agents.getState()).connections[0]!;
+    const projectLocation = '/example/web', api = '/example/api';
+    const first = await agents.saveOperatingProfile!({ name: 'Product', defaults: { connectionId: connection.id, team } });
+    const second = await agents.saveOperatingProfile!({ name: 'API', defaults: { connectionId: connection.id, team: null } });
+    const saved = await agents.saveWorkspace({ name: 'Product', projectLocation, additionalProjectLocations: [api],
+      connectionId: connection.id, operatingProfileId: first.id, permissions: { fileWrite: 'ask', commands: 'ask' } });
+    const project = saved.workspaces.find(item => item.projectLocation === projectLocation)!;
+    expect(project.operatingProfileId).toBe(first.id);
+    await agents.setWorkspaceOperatingProfile!(project.id, { profileId: second.id, projectLocation: api });
+    const direct = await agents.createSession(null, { operatingProfileId: first.id });
+    expect(direct.workspaceId).toBeNull();
+    expect(await agents.getSessionTeam(direct.id)).toMatchObject(team);
+    expect((await agents.createSession(project.id)).operatingProfile?.id).toBe(first.id);
+    const once = await agents.createSession(project.id, { projectLocation: api, operatingProfileId: first.id });
+    expect(once.operatingProfile?.id).toBe(first.id);
+    const regular = await agents.createSession(project.id, { projectLocation: api });
+    expect(regular.operatingProfile?.id).toBe(second.id);
+    expect(await agents.getSessionTeam(regular.id)).toBeUndefined();
+    await expect(agents.deleteOperatingProfile!(second.id, second.revision)).rejects.toThrow(/assignments/i);
+    await agents.setWorkspaceOperatingProfile!(project.id, { profileId: null, projectLocation: api });
+    expect((await agents.createSession(project.id, { projectLocation: api })).operatingProfile?.id).toBe(first.id);
+  });
+
   it('replaces individual lead settings and rejects unsupported or active session edits', async () => {
     const agents = createMockPlatform({ seed: 'ready', host: 'bridge', hermes: true }).capabilities.agents!;
     const state = await agents.getState(), workspace = state.workspaces[0]!;

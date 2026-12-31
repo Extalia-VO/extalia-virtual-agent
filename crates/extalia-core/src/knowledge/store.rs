@@ -18,6 +18,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use super::KnowledgeError;
+use super::links::PARSER_REVISION;
 use super::vault::set_mode;
 use crate::skills::ProfileId;
 
@@ -158,14 +159,14 @@ impl KnowledgeStore {
     }
 
     /// A parser change must re-read unchanged notes too; their file hashes alone cannot
-    /// reveal newly recognized edge labels. Persisted until the next successful sync.
+    /// reveal newly recognized links. Persisted until the next successful sync.
     pub fn parser_is_current(&self) -> Result<bool, KnowledgeError> {
         let revision: u32 = self.conn.query_row(
             "SELECT parser_revision FROM knowledge_index_state WHERE profile_id = ?1",
             [self.profile.as_str()],
             |row| row.get(0),
         )?;
-        Ok(revision == 1)
+        Ok(revision == PARSER_REVISION)
     }
 
     /// The ACL identity used by the last successful sync, not a caller-selected scope.

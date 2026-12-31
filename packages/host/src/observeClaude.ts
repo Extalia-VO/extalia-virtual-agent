@@ -186,8 +186,8 @@ export class ObserveClaude {
     });
   }
   async discover(): Promise<TeamRuntime[]> {
-    try { const result = await this.probe(); return result ? [result.runtime] : []; }
-    catch { return []; }
+    const result = await this.probe();
+    return result ? [result.runtime] : [];
   }
   async ask(target: TeamTarget, prompt: string, signal: AbortSignal): Promise<string> {
     if (signal.aborted) throw new Error('Claude consultation aborted');

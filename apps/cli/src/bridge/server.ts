@@ -19,6 +19,7 @@ import {
   requiredBridgeScopeForMethod,
   type AgentHostApi,
   type BridgeClientScope,
+  type PromptQueueStatus,
   type UpdateStatus,
 } from '@extalia/platform';
 import { BridgePairingError, type BridgePairingStore } from './pairing';
@@ -429,7 +430,12 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) { sendError(response, 400, 'Expected { "method": string, "args": array }.'); return; }
     const { method, args } = payload as { method?: unknown; args?: unknown };
     if (!isAgentHostMethod(method)) { sendError(response, 400, 'Unknown method.'); return; }
-    const requiredScope = requiredBridgeScopeForMethod(method);
+    // A queue operation that can admit a Team consultation inherits Observe
+    // Team's admin grant. Only established local outbox edits use chat scope.
+    const queueAction = method === 'changePromptQueue' && Array.isArray(args) ? args[1]?.action : undefined;
+    const requiredScope = method === 'changePromptQueue'
+      && !['add', 'edit', 'delete', 'pause', 'steer', 'reorder', 'acknowledge'].includes(queueAction)
+      ? 'admin' : requiredBridgeScopeForMethod(method);
     if (!hasBridgeScope(caller.scopes, requiredScope)) {
       sendError(response, 403, `Insufficient Bridge client scope (requires ${requiredScope}).`);
       return;
@@ -460,6 +466,11 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       // Optional methods (for example the worktree methods) may be missing on a host.
       if (typeof call !== 'function') { sendError(response, 501, 'This host does not support this action.'); return; }
       const result = await call.apply(host, args);
+      if ((method === 'promptQueueStatus' || method === 'changePromptQueue') && result && !hasBridgeScope(caller.scopes, 'admin')) {
+        const { canMoveToSupervisor: _move, supervisorMove: _receipt, items, ...queue } = result as PromptQueueStatus;
+        sendJson(response, 200, { result: { ...queue, items: items.map(({ supervisorTransfer: _route, ...item }) => item) } });
+        return;
+      }
       sendJson(response, 200, { result: result === undefined ? null : result });
     } catch (error) {
       // Host messages are meant for the user; stacks and other properties never leave the process.

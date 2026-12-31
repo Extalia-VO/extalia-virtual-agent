@@ -1,0 +1,77 @@
+.team-goal-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-block-start: 6px;
+  overflow-wrap: anywhere;
+}
+
+.team-goal-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.team-goal-result-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.team-goal-result-badge.is-complete {
+  border-color: var(--accent);
+}
+
+.team-goal-result-badge.is-blocked,
+.team-goal-result-badge.is-cancelled,
+.team-goal-result-badge.is-usageLimited,
+.team-goal-result-badge.is-budgetLimited {
+  border-color: var(--warning, currentColor);
+}
+
+.team-goal-result-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--accent);
+}
+
+.team-goal-result-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.team-goal-result-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.team-goal-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 520px) {
+  .team-goal-result-head,
+  .team-goal-result-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .team-goal-result-actions .observe-team-btn,
+  .team-goal-result-head .observe-team-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}

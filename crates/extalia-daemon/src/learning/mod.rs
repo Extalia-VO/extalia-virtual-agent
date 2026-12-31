@@ -13,6 +13,7 @@ mod observed;
 #[cfg(all(test, unix))]
 mod observed_tests;
 mod project_knowledge;
+mod project_preview;
 #[cfg(all(test, unix))]
 mod queue_tests;
 #[cfg(all(test, unix))]
@@ -21,6 +22,7 @@ mod receipts;
 #[cfg(all(test, unix))]
 mod tests;
 mod text;
+mod work_experience;
 mod work_memory;
 #[cfg(all(test, unix))]
 mod work_memory_tests;

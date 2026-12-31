@@ -43,6 +43,15 @@ describe('knowledge graph dimensions and community force', () => {
     ]) expect(decodeCommand(invalid)).toBeNull();
   });
 
+  it('opens a spatial layout with finite depth even before any interaction', () => {
+    const h = harness();
+    h.core.handle(init(4, [0, 1, 1, 2, 2, 3], [1, 2, 2, 1], 3).message);
+    h.settle();
+    const depth = Array.from(h.latest()).filter((_, i) => i % 3 === 2);
+    expect(depth.every(Number.isFinite)).toBe(true);
+    expect(Math.max(...depth) - Math.min(...depth)).toBeGreaterThan(1);
+  });
+
   it('keeps every z coordinate zero in 2D through drag, release, and return settle', () => {
     const h = harness();
     h.core.handle(init(3, [0, 1, 1, 2], [1, 2, 1], 2).message);

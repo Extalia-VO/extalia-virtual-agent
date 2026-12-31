@@ -23,6 +23,21 @@ function expectMatrix(actual: Matrix4, expected: Matrix4) {
 }
 
 describe('loaded model shared-geometry instancing', () => {
+  it('drops hidden interior batches and re-batches the current pose immediately on zoom', () => {
+    const h = fixture(), detail = new Group();
+    detail.userData.officeDetailedInteriors = true;
+    h.scene.add(detail); detail.add(...h.parents);
+    h.update();
+    expect(h.batches()).toHaveLength(1);
+    detail.visible = false; h.update(16);
+    expect(h.batches()).toHaveLength(0);
+    expect(h.sources.every(source => source.visible)).toBe(true);
+    h.parents[0]!.position.x += 2;
+    detail.visible = true; h.update(32);
+    expectMatrix(matrixAt(h.batches()[0]!, 0), h.sources[0]!.matrixWorld);
+    h.controller.dispose();
+  });
+
   it('reuses direct ancestry records without weak-map lookups and detects ancestor reparenting immediately', () => {
     const h = fixture(128), shared = new Group(), hidden = new Group();
     h.scene.add(shared, hidden); hidden.visible = false;

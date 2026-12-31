@@ -1,7 +1,7 @@
 import { SessionProjectIdentities } from './sessionProjectIdentity.js';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  buildSessionBrowserSnapshot, buildSessionBrowserHarnessGroups,
+  buildSessionBrowserSnapshot, buildSessionBrowserHarnessGroups, SessionActivityOrder,
   type SessionBrowserGroupsInput, type SessionBrowserGroupsPage, type SessionBrowserSessionsInput,
   type SessionBrowserSessionsPage, type SessionBrowserQuery, type SessionBrowserSnapshotInput,
   type SessionBrowserGroup, type SessionBrowserRow,
@@ -60,6 +60,7 @@ function scopeOf(input: SessionBrowserGroupsInput | SessionBrowserSessionsInput)
 /** Bounded immutable metadata snapshots keep pagination stable while source hooks update sessions. */
 export class SessionBrowser {
   private readonly key = randomBytes(32);
+  private readonly activity = new SessionActivityOrder();
   private readonly identities = new SessionProjectIdentities();
   private readonly snapshots = new Map<string, Snapshot>();
   constructor(private readonly source: SessionBrowserSource) {}
@@ -119,20 +120,31 @@ export class SessionBrowser {
     // Pages own their DTOs; transport consumers cannot mutate a retained snapshot.
     return { rows: structuredClone(snapshot.rows.slice(offset, end)) as T, total: snapshot.rows.length, totalSessions: snapshot.rows.reduce((sum, row) => sum + ('count' in row ? row.count : 1), 0), ...(nextCursor ? { nextCursor } : {}) };
   }
+  // Rank before slicing. Otherwise updates could swap active rows across
+  // a page boundary before the renderer has ever seen the later rows.
+  private ordered<T extends SessionBrowserRow | SessionBrowserGroup>(
+    input: SessionBrowserGroupsInput | SessionBrowserSessionsInput, rows: T[],
+  ): T[] {
+    if (input.collection !== 'observed') return rows;
+    const key = JSON.stringify([this.source.profileId(), input.harness, input.status, input.query,
+      'section' in input ? ['groups', input.section] : ['sessions', input.groupId]]);
+    return this.activity.arrange(key, rows);
+  }
+
   groups(raw: SessionBrowserGroupsInput, prepared?: SessionBrowserSnapshotInput): SessionBrowserGroupsPage {
     const input = validate(raw, true) as SessionBrowserGroupsInput;
     // Counts are computed from metadata. A resumed page retains the same snapshot and totals.
     const result = this.page(() => {
       const metadata = { ...(prepared ?? this.source.metadata(input.collection)), includeSessions: false };
-      return input.section === 'harnesses' ? buildSessionBrowserHarnessGroups(metadata, input)
-        : buildSessionBrowserSnapshot(metadata, input).groups.filter(group => group.section === input.section);
+      return this.ordered(input, input.section === 'harnesses' ? buildSessionBrowserHarnessGroups(metadata, input)
+        : buildSessionBrowserSnapshot(metadata, input).groups.filter(group => group.section === input.section));
     }, input);
     return { collection: input.collection, section: input.section, groups: result.rows, totalGroups: result.total,
       totalSessions: result.totalSessions, ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}) };
   }
   sessions(raw: SessionBrowserSessionsInput, prepared?: SessionBrowserSnapshotInput): SessionBrowserSessionsPage {
     const input = validate(raw, false) as SessionBrowserSessionsInput;
-    const result = this.page(() => buildSessionBrowserSnapshot({ ...(prepared ?? this.source.metadata(input.collection)), groupId: input.groupId }, input).sessionsByGroup.get(input.groupId) ?? [], input);
+    const result = this.page(() => this.ordered(input, buildSessionBrowserSnapshot({ ...(prepared ?? this.source.metadata(input.collection)), groupId: input.groupId }, input).sessionsByGroup.get(input.groupId) ?? []), input);
     return { collection: input.collection, sessions: result.rows, total: result.total, ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}) } as SessionBrowserSessionsPage;
   }
 }

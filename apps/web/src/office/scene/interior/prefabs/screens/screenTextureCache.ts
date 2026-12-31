@@ -2,7 +2,7 @@
  * Shared, reference-counted screen surfaces with a throttled live update.
  *
  * Screens with the same content key share one surface (canvas + GPU texture). A static surface is
- * painted once. A live surface is repainted at most every `minIntervalMs` (500 ms, i.e. 2 Hz), only
+ * painted once per resolution. Live content advances at most every `minIntervalMs` (500 ms, i.e. 2 Hz), only
  * while at least one of its screens is on screen, and at most `budgetPerTick` surfaces per call so a
  * burst of due repaints is spread over several frames instead of stalling one.
  *
@@ -124,6 +124,30 @@ export class ScreenTextureCache<S, P extends TextureSpecLike, C extends TextureC
   }
 
   has(key: string): boolean { return this.entries.has(key); }
+
+  /** Resize/rebind shared surfaces without advancing animation or changing the content key. */
+  stream(
+    prepare: (surface: S, spec: P, consumers: ReadonlySet<C>, now: number) => 'repaint' | 'rebind' | undefined,
+    now = this.clock(), budget = 2,
+  ): number {
+    let changed = 0;
+    for (const entry of this.entries.values()) {
+      if (changed >= budget) break;
+      if (!entry.consumers.size) continue;
+      const action = prepare(entry.surface, entry.spec, entry.consumers, now);
+      if (!action) continue;
+      if (action === 'repaint') this.paint(entry, now, true);
+      else for (const consumer of entry.consumers) consumer.onPaint?.(entry.surface);
+      changed++;
+    }
+    return changed;
+  }
+
+  /** Include retained but unreferenced entries in memory diagnostics. */
+  forEachSurface(visit: (surface: S, spec: P) => void): void {
+    for (const entry of this.entries.values()) visit(entry.surface, entry.spec);
+  }
+
   /** Paint counts per key, for diagnostics. */
   paintCounts(): Record<string, number> {
     return Object.fromEntries([...this.entries].map(([key, entry]) => [key, entry.paints]));
@@ -143,11 +167,11 @@ export class ScreenTextureCache<S, P extends TextureSpecLike, C extends TextureC
     return entry;
   }
 
-  private paint(entry: Entry<S, P, C>, now: number): void {
-    this.host.paint(entry.surface, entry.spec, now, entry.frame++);
+  private paint(entry: Entry<S, P, C>, now: number, replay = false): void {
+    this.host.paint(entry.surface, entry.spec, now, replay ? entry.frame - 1 : entry.frame++);
     entry.paints++;
     this.totalPaints++;
-    entry.nextPaint = entry.spec.liveMs > 0 ? now + Math.max(entry.spec.liveMs, this.minIntervalMs) : Infinity;
+    if (!replay) entry.nextPaint = entry.spec.liveMs > 0 ? now + Math.max(entry.spec.liveMs, this.minIntervalMs) : Infinity;
     for (const consumer of entry.consumers) consumer.onPaint?.(entry.surface);
   }
 }

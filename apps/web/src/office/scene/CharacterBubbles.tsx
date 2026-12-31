@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Html } from '@react-three/drei';
+import { OfficeLabel } from './OfficeLabel';
 import type { OfficeActivity } from '../activityFeed';
 import type { OfficeAgent } from '../presence';
 import type { FurnishedOfficeView } from './FurnishedFloors';
@@ -67,20 +67,20 @@ export function CharacterBubbles({ activities, agents, allocations, view, select
     // A board pick's reply takes the place of the activity bubble for its few seconds.
     const callout = callouts.current(seat.agentId);
     if (callout) return <LiveAnchor key={seat.agentId} source={positions} id={seat.agentId} fallback={seat.position}>
-      <Html position={[0, height, 0]} center zIndexRange={[19, 13]} style={{ pointerEvents: 'none' }}>
+      <OfficeLabel position={[0, height, 0]} center zIndexRange={[19, 13]}>
         <CharacterCalloutBubble key={callout.key} text={callout.text} variation={callout.key}
           name={name} reducedMotion={reducedMotion} />
-      </Html>
+      </OfficeLabel>
     </LiveAnchor>;
     const bubble = bubbles.get(seat.agentId);
     const category = bubble && semanticCategory(bubble.activity);
     if (!bubble || !category) return null;
     const phrase = semanticPhrase(category, t);
     return <LiveAnchor key={seat.agentId} source={positions} id={seat.agentId} fallback={seat.position}>
-      <Html position={[0, height, 0]} center zIndexRange={[18, 12]} style={{ pointerEvents: 'none' }}>
+      <OfficeLabel position={[0, height, 0]} center zIndexRange={[18, 12]}>
         <ActivityBubble phrase={phrase} category={category} tone={bubble.tone} icon={bubble.icon}
           name={name} fading={bubble.fading} reducedMotion={reducedMotion} />
-      </Html>
+      </OfficeLabel>
     </LiveAnchor>;
   })}</group>;
 }

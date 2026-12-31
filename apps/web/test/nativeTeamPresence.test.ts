@@ -24,6 +24,15 @@ const event = (seq: number, body: EventBody) => createEvent({
 const teamsFor = (target = session, configured = team): PresenceTeams => new Map([[target.id, presenceTeamMembers(configured, target)]]);
 
 describe('Native team model display', () => {
+  it('projects a no-folder session and the actual worker spawn into the same Office', () => {
+    const unassigned = { ...session, workspaceId: null, agentName: 'Example Lead', running: true };
+    const events = [event(1, { type: 'prompt.submitted', via: 'extalia', text: 'Review' }),
+      event(2, { type: 'subagent.spawned', subagentId: 'reviewer-b', label: 'Example Worker', model: 'worker-model-b' })];
+    const rows = projectOfficePresence([unassigned], events, Date.parse(events[1]!.at), teamsFor(unassigned));
+    expect(rows.find(row => row.agentId === 'primary')).toMatchObject({ displayName: 'Example Lead', sessionId: session.id });
+    expect(rows.find(row => row.agentId === 'reviewer-b')).toMatchObject({ model: 'worker-model-b', sessionId: session.id });
+  });
+
   it('refreshes cached member models on persisted team revisions without changing the team size', () => {
     const original = { ...session, team: { enabled: true, size: 2, updatedAt: '2026-11-08T00:00:00.000Z' } };
     const edited = { ...original, team: { ...original.team, updatedAt: '2026-11-08T00:00:01.000Z' } };

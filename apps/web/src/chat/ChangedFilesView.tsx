@@ -34,8 +34,14 @@ export function ChangedFilesView({ t, language, files }: { t: Messages; language
 }
 
 /** Messages and Files over one conversation. Messages stay mounted, so switching keeps the scroll position. */
-export function ConversationTabs({ t, language, files, children, header, wrapContent }: { t: Messages; language: string; files: readonly ChangedFile[]; children: ReactNode; header?: ReactNode; wrapContent?: (content: ReactNode) => ReactNode }) {
-  const [tab, setTab] = useState<'messages' | 'files'>('messages');
+export function ConversationTabs({ t, language, files, children, header, wrapContent, supervisor, supervisorReveal = 0 }: { supervisor?: ReactNode; supervisorReveal?: number; t: Messages; language: string; files: readonly ChangedFile[]; children: ReactNode; header?: ReactNode; wrapContent?: (content: ReactNode) => ReactNode }) {
+  const [tab, setTab] = useState<'messages' | 'files' | 'supervisor'>('messages');
+  const [seen, setSeen] = useState(0);
+  if (seen !== supervisorReveal) {
+    setSeen(supervisorReveal);
+    if (supervisor && supervisorReveal) setTab('supervisor');
+  }
+  if (tab === 'supervisor' && !supervisor) setTab('messages');
   const c = t.characterConsole;
   const wrap = wrapContent ?? ((content: ReactNode) => content);
   return <>
@@ -43,10 +49,12 @@ export function ConversationTabs({ t, language, files, children, header, wrapCon
       {header}
       <div className="character-tabs conversation-tabs" role="tablist" aria-label={c.messages}>
         <button type="button" role="tab" aria-selected={tab === 'messages'} onClick={() => setTab('messages')}>{c.messages}</button>
+        {supervisor && <button type="button" role="tab" aria-selected={tab === 'supervisor'} onClick={() => setTab('supervisor')}>{t.observedCodexNativeQueue.supervisor}</button>}
         <button type="button" role="tab" aria-selected={tab === 'files'} onClick={() => setTab('files')}>{c.files}{files.length > 0 && <span className="badge">{files.length}</span>}</button>
       </div>
     </div>
     <div className="conversation-panel" role="tabpanel" hidden={tab !== 'messages'}>{wrap(children)}</div>
+    {tab === 'supervisor' && <div className="conversation-supervisor" role="tabpanel">{supervisor}</div>}
     {tab === 'files' && <div className="conversation-files" role="tabpanel">{wrap(<ChangedFilesView t={t} language={language} files={files} />)}</div>}
   </>;
 }

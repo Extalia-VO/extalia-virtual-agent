@@ -14,6 +14,7 @@ For messages and answers in an already open outside-agent conversation, see
 | Missions and recovery | [Missions](missions.md), [changes/integration](mission-changes.md), [Native core](native-core.md) |
 | Skills | [Built-ins](builtin-skills.md), [project skills](project-skills.md), [automatic loading](native-skill-loading.md), [security center](skill-security-center.md), [marketplace](skill-marketplace.md) |
 | Knowledge and memory | [Knowledge/Obsidian](knowledge.md), [workspace memory](workspace-memory.md), [automatic learning](automatic-learning.md), [meetings](team-meetings.md) |
+| Discord | [Connect the bot and assign a team to a channel](discord.md) |
 | Observed apps | [Settings/Observe/Import](settings-observe-import.md), [messaging](observed-agent-messaging.md), [Codex control](observed-codex-control.md), [replies](observed-replies.md), [handover](cross-agent-handover.md) |
 
 For Office, architecture, packaging and feature limits, use the
@@ -62,18 +63,12 @@ panel's **Try again** retries host startup once the other process has closed.
 For a separate development profile, set `EXTALIA_HOME` to a new temporary folder
 before `pnpm dev:desktop`; it will have its own setup and sessions.
 
-On first start a short setup asks for:
+### First Native chat
 
-1. **A model connection**: choose **Extalia Native** for the primary API/local
-   setup path, then select OpenAI, Anthropic, OpenRouter, 9Router, OmniRoute,
-   Ollama or any OpenAI-compatible endpoint, with its API key (kept in your OS
-   credential store) or an environment variable. Choose who provides memory and
-   skills: Extalia, the provider where it has its own (OmniRoute), or off.
-2. **A workspace** (optional during setup): select the project folder with
-   **Choose folder**, or skip and add it from the first Chat or Settings later.
-   Desktop uses a native folder dialog; Web browses folders on the Bridge
-   computer. File edits require approval by default; Native commands remain
-   unavailable until a verified isolated executor exists.
+Choose **Extalia Native**, select the provider or router and test the connection.
+Choose the main model and finish. Send a prompt in Chat to create a conversation
+and Office character without granting access to any folder. Guided setup and
+Observe are also available from the connection screen.
 
 For a local connection, select the matching preset and check its API base URL.
 Ollama defaults to `http://localhost:11434/v1` and needs no key; 9Router and
@@ -85,9 +80,8 @@ Run **Test connection**, then choose or enter the intended model. Catalog succes
 checks discovery, not whether every listed model can run tools or process images.
 Hermes Agent is an optional runtime with its own configuration.
 
-After setup, you land in the **3D Office** in the same application, and every later
-launch opens there too, after a short start screen (the last-used workspace is kept).
-**Chat** (with your sessions), Files, Git, History and Settings are one click away in
+Managed sessions open in **Chat** by default. You can set **3D Office**
+as the landing page. Observe mode opens the Office. Open other views from
 the sidebar; while the Office is open, its floor tabs (Campus, F1–F3, All floors) and
 lights (Auto, On, Off) sit in the top bar. The campus and furnished F1, F2 and F3
 views use the same sessions as Chat. Selecting a character opens its conversation
@@ -99,7 +93,7 @@ walking style, with feminine, masculine and neutral presets. Walking, doors,
 chairs and cross-floor transit are implemented; sustained crowd/performance
 acceptance remains scoped in the [Office module](../modules/office.md).
 
-Open Chat and describe the task. The agent reads and searches the project,
+Open Chat and describe the task. In a workspace, the agent reads and searches the project,
 asks before edits when required, and reports every step. Native terminal commands
 are currently unavailable until a workspace-isolated executor is verified. When the
 connection uses Extalia memory, [workspace recall](workspace-memory.md) starts
@@ -114,7 +108,12 @@ team and automatic mission plans; without one, the lead uses its own knowledge.
 
 ### Projects, sessions and Diagnostics
 
-Register a project through Setup, the first Chat, or **Settings → Workspaces**.
+Register a project through guided setup, Chat or **Settings → Projects**.
+An explicit team choice overrides a folder preset, which overrides the workspace
+default. Choose isolated access for a private Knowledge vault. Open workspaces
+can share a vault with Obsidian. Changing the access mode preserves notes in
+their original vault. Choosing a different folder inside the same workspace
+keeps its Knowledge scope.
 Desktop offers a native folder picker; Web offers authenticated host-folder
 browsing and also accepts a path checked by the Bridge. In Chat,
 select a workspace to see only that project's sessions. Saved sessions persist across

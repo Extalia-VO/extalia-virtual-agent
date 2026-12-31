@@ -2,6 +2,8 @@ import { sourceLabel } from '@extalia/core';
 import type { SessionSummary } from '@extalia/platform';
 import { useRef, useState, type HTMLAttributes } from 'react';
 import type { Messages } from '../i18n';
+import { TelegramMark } from '../ui/TelegramMark';
+import { DiscordMark } from '../ui/DiscordMark';
 import { Icon } from '../ui/Icon';
 import { DeleteConfirmation } from '../ui/DeleteConfirmation';
 
@@ -60,7 +62,7 @@ function SessionRow({ t, session, active, language, today, onSelect, onRename, o
   return (
     <li {...rowDrag} draggable={mode === 'delete' ? false : rowDrag?.draggable} className={`session-row ${active ? 'active' : ''} ${canMove || onSettings ? 'has-move' : ''}${compactIndicators ? ' compact-indicators' : ''}`}>
       <button type="button" className="session-select" aria-current={active ? 'true' : undefined} onClick={onSelect}>
-        <span className="session-title">{label}</span>
+        <span className="session-title">{session.telegramOrigin && <TelegramMark label={t.gatewaySettings.telegram.origin} />}{session.discordOrigin && <DiscordMark label={t.gatewaySettings.discord.origin} />}{label}</span>
         {compactIndicators && <span className="session-row-indicators">
           {session.running && <span className="session-browser-spinner spin" role="img" aria-label={t.chat.running} title={t.chat.running} />}
           {session.pendingApprovalId && <span className="session-browser-attention" role="img" aria-label={t.chat.waiting} title={t.chat.waiting}><Icon name="shield" /></span>}

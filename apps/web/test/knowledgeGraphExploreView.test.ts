@@ -96,12 +96,15 @@ beforeEach(() => {
 afterEach(() => { for (const value of hooks.effects.values()) value.cleanup?.(); vi.unstubAllGlobals(); });
 
 describe('graph Explore view navigation', () => {
-  it('opens a readable two-dimensional overview with the canvas unobstructed', () => {
-    const h = harness('en', null), k = h.props.t.knowledge.vaultGraph;
-    expect(h.canvas()).toMatchObject({ dimensions: 2, appearance: GRAPH_PRESETS.nebula, showLabels: true, showHalos: true });
+  it.each(['en', 'id'] as const)('opens in 3D with readable labels and supports a manual flat view in %s', language => {
+    const h = harness(language, null), k = h.props.t.knowledge.vaultGraph;
+    expect(h.button('3D')['aria-pressed']).toBe(true);
+    expect(h.button('2D')['aria-pressed']).toBe(false);
+    expect(h.canvas()).toMatchObject({ dimensions: 3, appearance: GRAPH_PRESETS.nebula, showLabels: true, showHalos: true });
     expect(h.button(k.controls)['aria-expanded']).toBe(false);
     h.click(k.controls);
     expect(h.button(k.controls)['aria-expanded']).toBe(true);
+    h.click('2D'); expect(h.canvas().dimensions).toBe(2);
     h.click('3D'); expect(h.canvas().dimensions).toBe(3);
   });
   it('keeps the neighbourhood anchor highlighted when its reader closes and releases it on clear', () => {

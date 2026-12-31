@@ -1,12 +1,23 @@
 # Schedules
 
 Open **Schedules**, choose a project, then use a Suggested card or **New schedule**.
-The first page also lists saved schedules with their timezone, next occurrence,
-last outcome, pause/resume, edit, delete, Run now, Run history, and a link to
-the conversation.
+In a saved Native Chat conversation, the clock button opens the editor with
+that session selected. Enter instructions and review the timing before saving.
+Opening the editor does not send a prompt or activate a schedule.
 
-Suggested cards are editable templates. Project review uses the selected project;
-session follow-up uses a recent conversation in that project. A Knowledge review
+**Upcoming runs** groups planned work by day in your local time. Select a name
+to find its card. **Needs attention** links failed, missed and deferred work
+to run history and shows the retry time when available. A pending retry
+appears here separately from upcoming runs.
+
+The page also lists saved schedules with their timezone, next occurrence,
+last outcome, pause/resume, edit, delete, Run now, Run history, and a link to
+the conversation. **Duplicate** starts a separate, paused draft with the same
+instructions, target and settings. Review the target and enable automatic runs
+when ready. Deleting a schedule requires confirmation on its card.
+
+Suggested cards are editable templates. Project review uses the selected project.
+Session follow-up uses a recent conversation in that project. A Knowledge review
 template appears when the host reports a matching vault-profile binding. These
 suggestions do not read vault notes, infer user intent or enable jobs by themselves.
 Review the draft and explicitly save it.
@@ -36,13 +47,19 @@ jobs are refused and the regular Schedules editor remains available. Different
 requests remain different jobs. This is not an exactly-once execution guarantee.
 
 The simple editor asks for a name, instructions, session and frequency. Daily,
-weekdays, weekly, hourly and one-off choices avoid writing cron. **New session**
+weekdays, weekly, monthly, hourly, interval and one-off choices avoid writing
+cron. Select one or more weekdays, or a day of the month from 1 to 31. Months
+without that date are skipped. For a one-off, choose a future local time or
+use the 15-minute, one-hour or tomorrow at 09:00 shortcut. Expand the preview
+for exact times. Daylight saving warnings open it automatically.
+
+**New session**
 creates a conversation at the first execution and reuses it afterwards. Choose an
 existing session to retain its exact identity and history. A missing selected
 session must be replaced explicitly; it never silently becomes another one.
 
-**Advanced** contains raw five-field cron, an explicit per-job IANA `timeZone`,
-intervals, a fresh session on every occurrence, derivation from an existing Native
+Choose a time zone for calendar rules. The custom option accepts an IANA name.
+**Advanced** contains raw five-field cron, a fresh session on every occurrence, derivation from an existing Native
 conversation, model/effort, permissions, team/workers and missed-occurrence
 policy. Derivation requires a readable Native source within the current project
 access boundary. Requested settings that cannot be applied stop dispatch instead

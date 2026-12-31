@@ -272,12 +272,12 @@ describe('vault graph page shell', () => {
     expect(local).toContain('knowledge-layout');
   });
 
-  it('switches between the local view (default) and the whole vault', () => {
-    const local = render({ onScope: vi.fn() });
+  it('opens the whole vault by default when supported and keeps Local selectable', () => {
+    const local = render({ onScope: vi.fn(), scope: 'local' });
     expect(local).toContain(t.knowledge.vaultGraph.whole);
     expect(local).toMatch(/aria-pressed="true"[^>]*>Local</);
     expect(local).toContain('knowledge-layout');
-    const whole = render({ onScope: vi.fn(), scope: 'vault', overview: { value: vault, loading: false } });
+    const whole = render({ onScope: vi.fn(), overview: { value: vault, loading: false } });
     expect(whole).toMatch(/aria-pressed="true"[^>]*>Whole vault</);
     expect(whole).not.toContain('knowledge-layout');
     expect(whole).toContain('vault-graph-stage');
@@ -297,7 +297,8 @@ describe('vault graph page shell', () => {
     expect(whole).toContain('role="combobox"');
     expect(whole).toContain(t.knowledge.vaultGraph.controls);
     expect(whole).toContain(t.knowledge.vaultGraph.expand);
-    expect(whole).toMatch(/aria-pressed="true"[^>]*>2D</);
+    expect(whole).toMatch(/aria-pressed="true"[^>]*>3D</);
+    expect(whole).toMatch(/aria-pressed="false"[^>]*>2D</);
   });
 
   it('shows loading, error and empty overview states, and the note panel for a selection', () => {

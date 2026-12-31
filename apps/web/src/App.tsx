@@ -7,6 +7,7 @@ import { Splash } from './boot/Splash';
 import { useBoot } from './boot/useBoot';
 import { isDaytime } from './environment/solarTime';
 import { ChatPage } from './chat/ChatPage';
+import { canOpenChatSchedule, chatScheduleTarget, type ChatScheduleDraft, type ChatScheduleTarget } from './chat/chatSchedule';
 import { useWorkspaceMemoryDraftWarning } from './chat/useWorkspaceMemoryDraftWarning';
 import { useComposerDraftWarning } from './chat/useComposerDraftWarning';
 import { ObservedInputProvider } from './observe/ObservedInputProvider';
@@ -130,6 +131,8 @@ export function App({ platform }: { platform: Platform }) {
   const defaultPage: PageId = resolveLandingPage({ agents: Boolean(agents), workflow, preference: preferences.landingPage });
   const [chosenPage, setChosenPage] = useState<PageId | null>(null);
   const page: PageId = chosenPage ?? defaultPage;
+  const scheduleDraftSequence = useRef(0);
+  const [scheduleRequest, setScheduleRequest] = useState<{ draft: ChatScheduleDraft; authority: string; agents: typeof agents }>();
   const [missionFocus, setMissionFocus] = useState<{ id?: string; token: number } | null>(null);
   const [selection, setSelectionState] = useState<ChatSelection>({ sessionId: null });
   const [officeLearningTarget, setOfficeLearningTarget] = useState<HTMLDivElement | null>(null);
@@ -156,6 +159,7 @@ export function App({ platform }: { platform: Platform }) {
   const setPage = (next: PageId) => {
     if (next !== 'office') setInputFocus(undefined);
     if (next !== 'missions') setMissionFocus(null);
+    if (next !== 'schedules') setScheduleRequest(undefined);
     setChosenPage(next);
   };
   // ADR 0028: a mission's Changes panel opens Settings at a workspace's integration test gate.
@@ -183,6 +187,24 @@ export function App({ platform }: { platform: Platform }) {
 
   const groups = navigationGroups({ agents: Boolean(agents), workflow, canChat: Boolean(hostState?.workspaces.some(workspace => workspace.mode !== 'observe')) });
   const activePage = groups.some(group => group.pages.includes(page)) ? page : defaultPage;
+  const scheduleAuthority = JSON.stringify([sourceContext, hostState?.host?.instanceId]);
+  const scheduledTarget = scheduleRequest && hostState ? chatScheduleTarget(selection, resolveChat(hostState, selection)) : undefined;
+  const activeChatScheduleDraft = scheduleRequest && activePage === 'schedules' && !host.error
+    && scheduleRequest.agents === agents && scheduleRequest.authority === scheduleAuthority && canOpenChatSchedule(agents)
+    && scheduledTarget?.workspaceId === scheduleRequest.draft.workspaceId && scheduledTarget.sessionId === scheduleRequest.draft.sessionId
+    ? scheduleRequest.draft : undefined;
+  if (scheduleRequest && !activeChatScheduleDraft) setScheduleRequest(undefined);
+  const consumeChatScheduleDraft = useCallback((key: string) => {
+    setScheduleRequest(current => current?.draft.key === key ? undefined : current);
+  }, []);
+  const openChatSchedule = (target: ChatScheduleTarget) => {
+    if (!hostState || host.error || !canOpenChatSchedule(agents) || activePage !== 'chat') return;
+    const current = chatScheduleTarget(chatSelection, resolveChat(hostState, chatSelection));
+    if (current?.sessionId !== target.sessionId || current.workspaceId !== target.workspaceId) return;
+    setSelection(current);
+    setScheduleRequest({ draft: { ...current, key: String(++scheduleDraftSequence.current) }, authority: scheduleAuthority, agents });
+    setPage('schedules');
+  };
   // Nav badge: skills waiting for review or approval; reloaded after Skills actions and when entering or leaving the page.
   const skillsWaiting = useSkillsWaiting(workflow === 'managed' ? agents : undefined, hostState?.workspaces, skillsRefresh, activePage === 'skills');
   const openSkills = (workspaceId?: string) => { setSkillsFocus(workspaceId); setPage('skills'); };
@@ -292,7 +314,8 @@ export function App({ platform }: { platform: Platform }) {
                 onEditGate={workspaceId => { setGateFocus(workspaceId); openSettings('workspaces'); }} />
             )}
             {activePage === 'schedules' && agents && hostState && (
-              <SchedulesPage t={t} agents={agents} state={hostState} workspaceId={chatWorkspaceId}
+              <SchedulesPage key={JSON.stringify([scheduleAuthority, chatWorkspaceId])} t={t} agents={agents} state={hostState} workspaceId={chatWorkspaceId}
+                chatDraft={activeChatScheduleDraft} onConsumeChatDraft={consumeChatScheduleDraft}
                 onSelectWorkspace={workspaceId => setSelection({ workspaceId })}
                 onOpenSession={(sessionId, workspaceId) => { setSelection({ workspaceId, sessionId }); setPage('chat'); }}
                 onOpenSettings={() => openSettings(hostState?.connections.length ? 'workspaces' : 'connections')}
@@ -301,7 +324,7 @@ export function App({ platform }: { platform: Platform }) {
             {activePage === 'chat' && agents && hostState && (
               <ChatPage t={t} language={preferences.language} agents={agents} picker={hostState.host.kind === 'desktop' ? platform.capabilities.filesystem : undefined} state={hostState} onState={host.apply}
                 onOpenSession={session => { setSelection({ workspaceId: session.workspaceId, sessionId: session.id }); setPage(session.control === 'observed' ? 'observe' : 'chat'); }}
-                onLearningTarget={setChatLearningTarget}
+                onLearningTarget={setChatLearningTarget} onOpenProfiles={() => openSettings('profiles')} onOpenSchedule={host.error ? undefined : openChatSchedule}
                 selection={chatSelection} onSelect={setSelection} onOpenSettings={() => openSettings(hostState?.connections.length ? 'workspaces' : 'connections')} onReviewSkills={() => openSkills()} onOpenKnowledge={() => setPage('knowledge')} />
             )}
             {activePage === 'history' && agents && hostState && (

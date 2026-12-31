@@ -93,6 +93,30 @@ describe('persistent Chat team controls', () => {
     expect(h.props.agents.saveWorkspaceTeam).toHaveBeenLastCalledWith(workspace.id, team);
   });
 
+  it('edits a folder or session profile as a local draft, without writing workspace defaults', async () => {
+    const h = harness();
+    h.props.profilePending = true;
+    expect(h.switchNode().props.disabled).toBe(true);
+    await h.control().toggle(false);
+    h.props.profilePending = false;
+    h.props.draftKey = 'folder-b';
+    h.props.draftProfile = { id: 'op_review', name: 'Review', defaults: { team: { ...team, goal: 'Review accessibility' } },
+      revision: 1, createdAt: at, updatedAt: at };
+    expect(h.control().team?.goal).toBe('Review accessibility');
+    expect(h.control().editedDraft).toBe(false);
+    await h.control().toggle(false);
+    expect(h.control().team?.enabled).toBe(false);
+    expect(h.control().editedDraft).toBe(true);
+    h.control().openSetup();
+    expect(elements(h.render()).find(item => item.type === TeamSetupDialog)?.props.scope).toBe('draft');
+    h.props.draftKey = 'folder-a';
+    h.props.draftProfile = undefined;
+    expect(h.control().team).toEqual(team);
+    expect(h.control().open).toBe(false);
+    expect(h.props.agents.saveWorkspaceTeam).not.toHaveBeenCalled();
+    expect(h.props.agents.saveSessionTeam).not.toHaveBeenCalled();
+  });
+
   it('blocks an empty roster, opens workspace setup and retains the saved reviewed team', () => {
     const h = harness(); h.props.workspace = { ...workspace, team: undefined };
     expect(h.switchNode().props.disabled).toBe(true);

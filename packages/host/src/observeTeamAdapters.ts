@@ -8,12 +8,21 @@ export function observeTeamAdapters(options: { env: NodeJS.ProcessEnv; homeDirec
   const local = new ObserveTeamCli(options);
   const claude = new ObserveClaude(options);
   let variants: Map<string, string> = new Map();
-  const routes = new Map<string, TeamRuntime>();
+  let routes = new Map<string, TeamRuntime>();
   return {
-    async discover(): Promise<TeamRuntime[]> {
-      const [base, extra] = await Promise.all([local.discover(), claude.discover().catch((): TeamRuntime[] => [])]);
+    async discover() {
+      const [localProbe, claudeProbe] = await Promise.allSettled([local.discover(), claude.discover()]);
+      const base = localProbe.status === 'fulfilled' ? localProbe.value : [];
+      const extra = claudeProbe.status === 'fulfilled' ? claudeProbe.value : [];
+      const partial = localProbe.status === 'rejected' || claudeProbe.status === 'rejected';
+      if (partial && ![...base, ...extra].some(entry => !entry.issue && entry.models.length)) {
+        routes.clear();
+        variants.clear();
+        throw new Error('Team runtime discovery failed');
+      }
       const entries = [...base.filter(item => !extra.length || !/^claude/i.test(item.name)), ...extra];
       const next = new Map<string, string>();
+      const nextRoutes = new Map<string, TeamRuntime>();
       for (const entry of entries) if (entry.name === 'Antigravity') {
         if (entry.pausedModels) entry.pausedModels = [...new Set(entry.pausedModels.map(id => parseAntigravityModelVariant(id).baseModel))];
         if (entry.issue) continue;
@@ -26,13 +35,17 @@ export function observeTeamAdapters(options: { env: NodeJS.ProcessEnv; homeDirec
         if (entry.pausedModels) entry.pausedModels = entry.pausedModels.filter(id => !next.has(id));
         if (!entry.models.length) entry.issue = 'unavailable';
       }
-      variants = next;
-      routes.clear();
       for (const entry of entries) if (!entry.issue && entry.models.length) {
-        if (routes.has(entry.id)) throw new Error('Ambiguous team runtime');
-        routes.set(entry.id, entry);
+        if (nextRoutes.has(entry.id)) {
+          routes.clear();
+          variants.clear();
+          throw new Error('Ambiguous team runtime');
+        }
+        nextRoutes.set(entry.id, entry);
       }
-      return entries;
+      variants = next;
+      routes = nextRoutes;
+      return { runtimes: entries, partial };
     },
     async ask(target: TeamTarget, prompt: string, signal: AbortSignal) {
       const entry = routes.get(target.id);

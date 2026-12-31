@@ -3,6 +3,7 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OfficePromptDock } from '../src/office/OfficePromptDock';
+import { TeamSetupDialog } from '../src/office/TeamSetupDialog';
 import { SessionWorkspaceReview } from '../src/chat/SessionWorkspaceReview';
 import { MESSAGES } from '../src/i18n';
 
@@ -87,6 +88,38 @@ beforeEach(() => {
   vi.stubGlobal('window', { matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
 });
 afterEach(() => { for (const effect of hooks.effects.values()) effect.cleanup?.(); vi.unstubAllGlobals(); });
+
+it('starts an Office conversation with the saved connection alone and no folder grant', async () => {
+  const h = harness();
+  h.props.state.workspaces = [];
+  h.props.state.connections = [{ id: 'saved-connection', name: 'Example' } as HostState['connections'][number]];
+  h.props.workspaceId = undefined;
+  h.type('Start without a project'); await h.send();
+  expect(h.host.createSession).toHaveBeenCalledWith(null, { connectionId: 'saved-connection' });
+  expect(h.host.sendPrompt).toHaveBeenCalledWith('created-a', 'Start without a project');
+});
+
+it('uses the primary folder profile for the Office model and team without editing the workspace', async () => {
+  const h = harness();
+  const team = { enabled: true, allowedModels: ['worker'], members: [{ id: 'review', role: 'Review', name: 'Reviewer', models: ['worker'] }] };
+  const profile = { id: 'op_review', name: 'Review', revision: 1, createdAt: at, updatedAt: at,
+    defaults: { connectionId: 'review', model: 'supervisor', team } };
+  h.props.state.workspaces[0] = { ...workspace, providerProfileId: 'default', projectLocation: '/example',
+    projectOperatingProfiles: [{ projectLocation: '/example', profileId: profile.id }] };
+  Object.assign(h.host, { planTeam: vi.fn(), saveWorkspaceTeam: vi.fn(), saveSessionTeam: vi.fn(),
+    listOperatingProfiles: vi.fn(async () => [profile]), modelChoices: vi.fn(async () => ({ models: ['supervisor'], efforts: [] })) });
+  h.render(); await settle(); h.render(); await settle();
+  expect(h.props.agents.modelChoices).toHaveBeenCalledWith(null, undefined, 'review');
+  const button = elements(h.render()).find(element => element.props.className === 'office-prompt-team')!;
+  (button.props.onClick as () => void)();
+  const dialog = elements(h.render()).find(element => element.type === TeamSetupDialog)!;
+  expect(dialog.props).toMatchObject({ pending: team, scope: 'draft', catalogConnectionId: 'review' });
+  (dialog.props.onSaved as (team: unknown) => void)({ ...team, enabled: false });
+  (dialog.props.onClose as () => void)();
+  h.type('Review this'); await h.send();
+  expect(h.host.createSession).toHaveBeenCalledWith(workspace.id, { team: { ...team, enabled: false } });
+  expect(h.props.agents.saveWorkspaceTeam).not.toHaveBeenCalled();
+});
 
 it('keeps short paste native and sends an ordinary prompt without attachment options', async () => {
   const h = harness();

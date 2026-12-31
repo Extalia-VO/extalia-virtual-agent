@@ -2,6 +2,7 @@ import type { Workspace } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { useId } from 'react';
 import type { Messages } from '../i18n';
+import { TeamRoster } from '../operatingProfiles/TeamRoster';
 import { TeamSetupDialog } from '../office/TeamSetupDialog';
 import { Icon } from '../ui/Icon';
 import type { ChatTeamController } from './chatTeam';
@@ -28,7 +29,7 @@ export function ChatTeamControls({ t, agents, state, workspace, session, connect
     <div className="chat-team-heading">
       <span id={`${id}-title`} className="chat-team-title"><Icon name="users" />{m.title}</span>
       <span className="chat-team-status" data-active={active && !loading && !error || undefined} role="status">{status}{team?.members.length && !loading && !error ? ` · ${m.members(team.members.length)}` : ''}</span>
-      <span className="chat-team-scope">{session ? m.sessionScope : workspace ? m.workspaceScope : m.draftScope}</span>
+      <span className="chat-team-scope">{session ? m.sessionScope : workspace && !control.draftOnly ? m.workspaceScope : m.draftScope}</span>
     </div>
     <div className="chat-team-actions">
       <button type="button" className="button small" disabled={busy || loading} onClick={control.openSetup}>
@@ -43,12 +44,16 @@ export function ChatTeamControls({ t, agents, state, workspace, session, connect
       {(error || blocked) && <button type="button" className="button small" disabled={busy || loading} onClick={control.retry}><Icon name="refresh" />{m.retry}</button>}
     </div>
     <p id={`${id}-help`} className="chat-team-help">{help}</p>
-    <p className="chat-team-help chat-team-ownership">{session ? running ? m.nextTurn : m.sessionHelp : workspace ? m.workspaceHelp : m.draftHelp}</p>
+    <p className="chat-team-help chat-team-ownership">{session ? running ? m.nextTurn : m.sessionHelp : workspace && !control.draftOnly ? m.workspaceHelp : m.draftHelp}</p>
     {control.hermes && <p className="chat-team-help">{m.hermesRuntime}</p>}
+    {!loading && !error && !control.hermes && team && team.members.length > 0 && <details className="profile-summary">
+      <summary>{t.operatingProfiles.roster}</summary>
+      <TeamRoster t={t} team={team} connections={state.connections} />
+    </details>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {control.open && <TeamSetupDialog t={t} agents={agents} workspaceId={workspace?.id ?? null} workspaceName={workspace?.name}
-      scope={session ? 'session' : workspace ? 'workspace' : 'draft'} sessionId={session?.id} leadName={session?.agentName} pending={team}
-      catalogConnectionId={!workspace && !session ? connectionId : undefined}
+      scope={session ? 'session' : workspace && !control.draftOnly ? 'workspace' : 'draft'} sessionId={session?.id} leadName={session?.agentName} pending={team}
+      catalogConnectionId={control.draftOnly ? connectionId : undefined}
       officeNames={names} onSaved={control.onSaved} onState={control.onDialogState} onClose={control.closeSetup} />}
   </section>;
 }

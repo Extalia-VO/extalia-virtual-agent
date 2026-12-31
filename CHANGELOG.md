@@ -16,6 +16,339 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.456] - 2026-12-31
+
+- Follow linked goals and queued prompts in the Supervisor tab of the matching Observe session. See the last known reason for a source pause or interruption alongside Team progress and final answers. Recovering a failed composer request keeps it in the original conversation.
+
+## [0.4.455] - 2026-12-31
+
+- Move a reviewed text message from the paused Extalia queue to the saved supervisor in the same Observe session. A missing confirmation can be checked after restart without resending the message or changing the native queue.
+
+## [0.4.454] - 2026-12-31
+
+- Follow text consultations from the Observe composer in the original conversation’s Supervisor tab. See queue position, worker activity and final replies after reopening Extalia. Native transcripts remain separate.
+
+## [0.4.453] - 2026-12-31
+
+- Show the source goal status alongside completed Team consultations. Review the final supervisor answer and explicitly mark the same active or paused Codex goal complete without leaving Team. Preserve pending messages and reject stale confirmations. Claude Code and Antigravity report their own outcomes.
+
+## [0.4.452] - 2026-12-31
+
+- Optionally link a new prompt or active goal from a followed conversation to one waiting Team task with identical text and recipients. Team keeps the task ID and asks for review before dispatch. Ambiguous matches stay separate. Turning off automatic linking preserves existing links.
+
+## [0.4.451] - 2026-12-31
+
+- Keep Office room signs, character names and conversation bubbles in one DOM layer so changing floors or reopening the scene no longer tears down nested React roots during rendering. The current floor title now sits beside the graphics controls and wraps on narrow screens.
+
+## [0.4.450] - 2026-12-31
+
+- Move selected Team prompts to an exclusively paired Claude Code CLI in queue order. The preview distinguishes moves from links to pending messages. Each verified move leaves the paused Team queue. If delivery is uncertain, Team holds the affected row and stops before the next one.
+
+## [0.4.449] - 2026-12-31
+
+- Select waiting text prompts in a paused Observe Team queue and review them in queue order. Link matching pending prompts in Codex, Claude Code or Antigravity, or confirm additions to a writable Codex or Antigravity conversation. Team keeps its rows paused for review and stops on uncertain delivery without sending again.
+
+## [0.4.448] - 2026-12-31
+
+- Link a waiting Team goal to the same active goal in Codex, Claude Code or Antigravity without copying it. A writable Codex conversation with no goal can also save a new paused goal and link it in one review. The Team queue keeps its order and recipients. When the first linked Codex goal is paused, Observe explains how to resume it first.
+
+## [0.4.447] - 2026-12-31
+
+- Observe teams can follow new goals without importing prompts, even when the source exposes no prompt queue. Changes to the open conversation trigger fresh checks sooner. New and revised work stays paused for review. Unpaired Claude sessions now refresh changed local journal evidence.
+
+## [0.4.446] - 2026-12-31
+
+- In the 3D Knowledge graph, selecting a note now frames nearby pulse paths using the current camera angle and available screen space. A brief glow traces the connections through the second hop. Focused titles try extra positions around tightly grouped notes, and wrapped controls reserve space on tablet screens.
+
+## [0.4.445] - 2026-12-31
+
+- Auto-follow now picks up new text prompts and active goals from selected conversations while the supervisor is busy. Approved work continues in order. Team marks incoming items for review and pauses before starting them, including after a restart.
+- When following edits and ordering during a run, Team updates waiting review slots without rewriting the approved backlog. Resume checks marked items against the source and verifies the recipients are available.
+
+## [0.4.444] - 2026-12-31
+
+- Choose **Save and use in Observe** during first setup to route new text drafts to the supervisor. Saving the team alone keeps the original destination. Changing only the default destination preserves auto-follow.
+- When replacing the supervisor or workers, choose which followed conversations and waiting goals move to the new recipients. Keep sync settings and history for selected conversations, leave other goals with their original recipients and pause for review.
+- Explain when a linked goal still needs a recipient change before synced work can resume. Recheck a lost confirmation without repeating the change.
+
+## [0.4.443] - 2026-12-31
+
+- If Team loses confirmation while moving a prompt to Codex or Antigravity, it checks the destination queue again after restart. Use **Check delivery** for an immediate read without resending. A confirmed move leaves Team paused and keeps the prompt from returning through automatic following.
+- Team keeps the original entry for review if the destination already consumed the prompt or cannot verify its identity. After restarting Antigravity, select the same model again to check delivery.
+
+## [0.4.442] - 2026-12-31
+
+- In Observe, choose whether a followed conversation also updates the text and order of linked prompts and the text of active goals. Change this setting without losing pending messages or resetting the follow history.
+- Check the source again before resuming Team and before advancing to the next task. If a linked source changed or cannot be verified, keep work paused. Reordering both Team and Codex queues still requires a preview and confirmation.
+
+## [0.4.441] - 2026-12-31
+
+- Observe can follow a conversation while the host runs. New verified text prompts and active goals appear in the paused Team queue with the saved recipients. Existing items stay in the source. Stop following at any time, including when the source is offline.
+- Recognize distinct Antigravity delivery and prompt IDs only in verified streams. Keep inconsistent or mixed streams out of automatic imports.
+
+## [0.4.440] - 2026-12-31
+
+- Keep checking linked prompts and goals in paused Team queues while the host runs, even after closing the inspector. Confirm missing prompts or completed goals independently before updating Team. The supervisor shortcut shows how many copies need review separately from waiting work.
+
+## [0.4.439] - 2026-12-31
+
+- Keep a reviewable copy when a linked prompt disappears from a verified Codex, Claude Code or Antigravity queue while Team is open. Pause the Team queue, suppress duplicate imports, and allow restoration only after the original prompt and recipients match. Removal affects the Team copy alone.
+
+## [0.4.438] - 2026-12-31
+
+- Review which waiting goals should use a new supervisor or worker list in Observe. Save the team alone or update selected goals at the same time. Leave the queue paused and keep the original source links and unselected recipients.
+
+## [0.4.437] - 2026-12-31
+
+- In the 3D Knowledge graph, hover to pulse along visible links. Select a note to carry a softer second pulse to up to 32 more notes, without retracing cycles or adding draw calls.
+- While a paused Team follows Codex, drag or use the keyboard to preview a linked move in both queues. Confirm once to apply it. Keep other slots fixed and stop following on uncertain results.
+
+## [0.4.436] - 2026-12-31
+
+- Review and mark an active or paused Codex goal complete from Observe. Keep the original goal and queued messages, verify the result against the owning session and distinguish a later observed completion from a confirmed write.
+
+## [0.4.435] - 2026-12-31
+
+- Let a paused Team queue follow the order of linked Codex, Claude Code or Antigravity prompts while the panel is open. Keep independent messages in place, verify the order again on resume and stop following if the source or recipients change.
+
+## [0.4.434] - 2026-12-31
+
+- Skip waiting Team goals already completed in Codex, paired Claude Code or Antigravity, including cancellations reported by Antigravity. Verify the original goal before archiving, keep other tasks paused and show the last five source outcomes in Team.
+
+## [0.4.433] - 2026-12-31
+
+- Show **Moved from Team** on verified pending Codex and Antigravity messages. Keep those exact messages out of the Team inbox after a restart. Edited messages and new messages with the same text stay eligible.
+- Show **Check transfer** while a move is unresolved. Wait for matching Claude Code queue entries to clear before releasing a verified transfer. Other prompts and goals remain independent.
+
+## [0.4.432] - 2026-12-31
+
+- Show Team progress beside linked Codex, Claude Code and Antigravity prompts and goals. The supervisor shortcut and inbox now count the same new work.
+- Keep the last 128 identified completions per workspace out of repeat imports across restarts. Recognize new Claude Code goals with identical wording by their native start events.
+
+## [0.4.431] - 2026-12-31
+
+- Move an independent text prompt from a paused Team queue to a paired Claude Code CLI. Review the destination before starting the CLI or sending a follow-up.
+- Verify the native message or saved CLI result before removing the Team copy. Late confirmations can settle on refresh without resending or resuming unrelated work.
+
+## [0.4.430] - 2026-12-31
+
+- Review and move one text prompt from a paused Team queue to an authorized Codex or Antigravity session. Confirmed moves preserve the other entries and leave the queue paused.
+- Hold uncertain moves across restarts so users can check the destination before keeping or removing the Team copy.
+
+## [0.4.429] - 2026-12-31
+
+- Show the selected session’s active goal and eligible pending prompts in a live Team inbox for Codex, Claude Code and Antigravity. The supervisor shortcut reports eligible source items without another provider request.
+- Review selected items and recipients together. Append the whole selection to the paused Team queue only after a fresh source check. Keep drafts and the original queue intact. Verify a lost acknowledgement without resending.
+- Hide active, waiting and recently completed matches from the inbox. A changed goal or new prompt can appear on the next source refresh.
+
+## [0.4.428] - 2026-12-31
+
+- Compare the order of linked pending prompts in a paused Team queue and the selected Codex, Claude Code or Antigravity session. Apply the source order to Team, or send Team’s order to an authorized Codex session. Independent rows keep their positions.
+- Close stale order reviews, check the exact remaining queue before confirming a native reorder and refresh both views when the acknowledgement is lost. Keep the Team queue paused throughout.
+
+## [0.4.427] - 2026-12-31
+
+- Withdraw one verified pending Codex or Antigravity text prompt from its original queue and a paused Team queue together. Review the exact text and recipients first. Removing only the Team copy remains available.
+- Refresh both views after a paired withdrawal and keep Team paused when the original session cannot confirm the change. Protect a running consultation in the same session from overlapping queue writes.
+
+## [0.4.426] - 2026-12-31
+
+- Keep the Team timer and reply on hold when a linked Codex goal reaches its usage or budget limit. After the original goal is active again, resume explicitly without repeating the request.
+- Show verified completion, blocking and cancellation from the original provider in Team. Stop the consultation even if the result arrives while paused, and keep the source outcome separate from Team history.
+- Follow new Codex goals by creation time when available. Reject duplicate submissions and prevent a replacement with a different creation time from inheriting an earlier approval.
+
+## [0.4.425] - 2026-12-31
+
+- Review and confirm pause or resume for Team and its linked Codex goal together in the original writable session. The existing Team-only controls remain available.
+- Hold the Team run before pausing Codex. Verify the same goal, permissions and recipients before releasing a held reply. Refresh both views after a lost acknowledgement without repeating the command.
+
+## [0.4.424] - 2026-12-31
+
+- Pause a running Team consultation and its timer when the linked Codex goal pauses. Retain the pending response in memory and continue the same run after explicit resume without repeating the call.
+- Recheck the original goal and recipients before continuing. A changed or missing creation timestamp after a verified reading blocks resume. Stopping or restarting discards the pending response.
+
+## [0.4.423] - 2026-12-30
+
+- Review changed prompts and goals from other watched Codex, Claude Code and Antigravity sessions in the same Team queue. Keep the current conversation and draft open while accepting a revision.
+- Check linked items together per session while the panel is visible. Close a comparison if the source changes or becomes unavailable. Acceptance still requires a fresh check of the original text and recipients.
+
+## [0.4.422] - 2026-12-30
+
+- Edit a linked Codex prompt or paused goal from the paused Team queue. Review the recipients and save both copies without moving the item or resuming work.
+- Preserve the draft when the original changes or a reply is lost. Check the updated text in Codex before updating Team and never retry an uncertain write automatically.
+
+## [0.4.421] - 2026-12-30
+
+- Keep linked supervisor goals in their queue position when the original prompt changes, pauses or becomes unavailable before dispatch. Check again at automatic handoff and on resume.
+- Open the original watched session from Team. Compare the approved and current text, review the recipients and accept a change while paused. Other open Observe windows refresh the revised queue without replacing local drafts.
+
+## [0.4.420] - 2026-12-30
+
+- Review and withdraw a verified pending Antigravity text message from Observe. Check the original queue again before reporting success. Work that already started may continue.
+- Watch a reviewed goal in its original Antigravity session. When the same goal is active, follow it in Team without duplicating the draft or sending another prompt.
+
+## [0.4.419] - 2026-12-30
+
+- Show Antigravity goals in Observe when the matching session reports active, completed or cancelled status. Keep a verified goal visible when queue data is missing.
+- Follow an active Antigravity goal in Team. Replacing the goal, even with the same wording, invalidates the original approval and stops further delegation.
+
+## [0.4.418] - 2026-12-30
+
+- Follow an active Codex or Claude Code goal or a pending text prompt in Team. Drafts track changes until submission and leave independent work intact. Antigravity prompts require stable message IDs.
+- Check the source before delegation and during long consultations. Interrupt work and hold the queue for review when the source changes, pauses or becomes inaccessible.
+
+## [0.4.417] - 2026-12-30
+
+- Observe now reads Antigravity’s pending message stream when conversation history omits the queue. It checks the conversation, order and delivery receipt, and keeps messages with attachments out of text-only delegation.
+- Review and copy a single-line Antigravity /goal command from Team even without an active queue. The review warns that starting a new goal cancels the previous one. Sending an ordinary prompt remains a separate action.
+
+## [0.4.416] - 2026-12-30
+
+- Observe and Team now check saved supervisor receipts when a reply is lost. If the host cannot confirm the original request, the draft remains available for review.
+- Review failed or interrupted text goals in Team and restore them once to the front of the paused queue with their original recipients. Host maintenance waits for the handoff between goals.
+
+## [0.4.415] - 2026-12-30
+
+- Choose the Antigravity queue in Observe for a running conversation with a verified queue and selected model. Confirm delivery by reading the message back from the same conversation. Unconfirmed messages stay in the composer for review.
+- Review a supervisor goal as one Antigravity prompt before sending. When native delivery is unavailable, copy the goal text without a command prefix.
+
+## [0.4.414] - 2026-12-30
+
+- Choose the saved workspace supervisor as the default for new Observe messages. The shortcut shows run status and waiting goals. The Team form and composer acknowledge saved text before checking providers.
+- Review individual queued or historical goals in the source session. Confirm removal of an inactive Codex goal before replacing it. The owner checks that waiting messages are unchanged.
+
+## [0.4.413] - 2026-12-30
+
+- Observe can send text and follow-ups to a Claude Code process started by Extalia after a separate queue review. Pending messages follow the original session journal even when events arrive out of order.
+- Knowledge keeps graph labels clear of the pulse origin and nearby nodes on narrow screens.
+
+## [0.4.412] - 2026-12-30
+
+- Observe follows Claude Code goal changes from the original session. Review a team goal before starting it through a paired, idle Claude CLI. Clearing an active goal requires a separate confirmation.
+- Antigravity shows pending work from the matching native queue and keeps cooperative inbox receipts separate. Reads are discarded if privacy, watching or workspace scope changes.
+- An unused Extalia queue no longer hides the available Codex queue or blocks a reviewed Claude goal. Existing waiting prompts still take precedence.
+
+## [0.4.411] - 2026-12-30
+
+- Observe can send plain text directly to the active Codex queue when the owning server permits it. Choose the saved workspace supervisor to queue a consultation from the same composer.
+- A paused team queue now lets you compare and change recipients for one goal. Workers waiting for quota no longer block eligible teammates.
+- Codex checks native receipts against the owning session. Antigravity stops after a lost acknowledgement to avoid sending a second copy.
+
+## [0.4.410] - 2026-12-30
+
+- Knowledge opens the whole vault in 3D. Hovering or selecting a note sends one pulse along visible links to its direct neighbours. Manual 2D and list views remain available, and reduced motion disables the effect.
+
+## [0.4.409] - 2026-12-30
+
+- Skills can compare completed work in up to three selected Native sessions, highlight recurring procedures and tool errors, and prepare an editable draft without copying raw event details.
+- Native `/learn` prioritizes distinct work patterns. A copied `/learn --draft-only` request skips that extra history summary. Automatic learning preserves key edits and surrounding command receipts within its existing evidence limits.
+
+## [0.4.408] - 2026-12-30
+
+- Knowledge samples passages across long Markdown sources and prioritizes decisions, corrections, constraints and verification in English and Indonesian. Topic citations point to source pages and line ranges. Navigation-only builds can skip model extraction.
+- Obsidian indexing understands local Markdown note links, embeds and comments. Project maps resolve aliases and relative paths from each original file and report ambiguous targets separately.
+- Search Knowledge by tag, folder, note kind and link status. Open a tag to find related notes or review recent edits, unconnected notes and explicit contradictions.
+
+## [0.4.407] - 2026-12-30
+
+- Open a schedule draft from a saved Native Chat. Choose several weekdays, a monthly date, an interval or a quick one-off time and check the next runs before saving.
+- Schedules groups upcoming work by local date and links failures and pending retries to run history. Duplicates start paused, deletion requires confirmation and late responses cannot replace a newly selected run.
+
+## [0.4.406] - 2026-12-30
+
+- Skills shows recent candidate saves for a workspace and its learning profile. Prepare a local /learn draft from steps, pitfalls and verification, then review it before sending it in Native Chat.
+- Native skill creation uses recent tool outcomes in the same conversation. The automatic curator distinguishes reported corrections from recorded checks and asks for a reviewed refinement when a scoped listing already includes the proposed skill.
+
+## [0.4.405] - 2026-12-30
+
+- Observe shows Codex goals and supported source queues. With a verified owning Codex server and permission, review edits to pending text, reorder messages and manage paused goals. Claude Code queue journals and Antigravity snapshots stay read-only.
+- Open the saved supervisor from Observe. Review a source prompt as a draft or queue consultations while a run is active. Waiting goals keep their approved team and pause after a failed or interrupted run.
+- Schedules shows upcoming runs in local time, name and status filters, and editable presets with previews.
+- Knowledge avoids sending identical material repeatedly for extraction, resolves Obsidian links and paths, and excludes outdated search results.
+
+## [0.4.404] - 2026-12-30
+
+- Observe keeps images with their queued prompts when edited, reordered or restored. Open a thumbnail to view the original or edit the pending prompt to add and remove files. A missing file pauses delivery.
+- Codex goal events now show the objective and localized status in a compact transcript row. Expand it for the complete objective and original event.
+
+## [0.4.403] - 2026-12-30
+
+- Observe queue previews now end in an ellipsis when text exceeds the available width. Expand a row to read the full available prompt. Drag the six-dot handle to reorder waiting messages, or focus it and use the arrow keys, Home or End. Source queues remain read-only.
+
+## [0.4.402] - 2026-12-30
+
+- Observe shows the next queued message in a compact row. Pause or resume there, move a waiting message to the front, edit it or confirm removal. Pin the destination beside the attachment button. Codex and Antigravity snapshots stay separate and read-only.
+- Adding to a paused Observe queue keeps pending messages paused. A failed refresh preserves the list and edit while blocking changes. Uncertain submissions require a fresh check and explicit confirmation before another attempt.
+
+## [0.4.401] - 2026-12-30
+
+- Observe messages now group consecutive image views in a collapsible gallery. Open a thumbnail for the full image or inspect the original activity. Other tools keep their labels and show returned images below the action.
+
+## [0.4.400] - 2026-12-30
+
+- Observe and Native Chat show activity on each visible running session. Hidden work moves its spinner to the folder or source. Folding Projects puts the spinner on the agent.
+- Concurrent sessions and folders keep their relative positions as messages arrive. New activity joins after work already in progress. Idle items remain newest first. Observe also keeps active sources in order across page boundaries.
+
+## [0.4.399] - 2026-12-30
+
+- Observe and Native chat now show a collapsible delegation tree with connected branches, runtime logos, status icons and a completed worker count. Deep branches show the caller name to keep model labels readable on narrow screens.
+
+## [0.4.398] - 2026-12-30
+
+- Observe Team now shows active time for consultations and project edits. Pause a goal, change its instructions and resume with the same file permissions. The timer stops automatically when the run ends.
+- Pausing holds new delegations and file writes. A submitted model call may finish. Resuming a revised goal discards earlier proposals and asks the supervisor to review the new instructions.
+
+## [0.4.397] - 2026-12-30
+
+- Observe Team shows delegation controls above quotas. Swap roles with a selected model, review the draft and save to reverse the delegation direction.
+- Text consultations with four or more active workers allow four worker turns and a final supervisor review. The panel shows the applicable call limit. File editing keeps its existing limit.
+
+## [0.4.396] - 2026-12-30
+
+- Office 3D keeps the FPS and graphics controls separate from Follow and the automatic camera countdown. Camera labels wrap below the graphics controls on narrow screens.
+
+## [0.4.395] - 2026-12-30
+
+- Observe Team keeps drafts across inspector tabs, shows loading placeholders and labels previous quota readings. Failed checks no longer cache an empty list for five minutes.
+- Workspace and supervisor choices use shared dropdowns. Agent icons and colored quota meters distinguish providers and remaining limits. Select each worker model individually, including models from the supervisor’s own application.
+
+## [0.4.394] - 2026-12-30
+
+- Light graphics now use the same authored models for moving and parked cars as Normal. Wheel detail still follows screen size and Light keeps its traffic cap.
+- Normal preserves each tree's trunk, branching and leaf texture at building scale. Distant crowns use fewer, wider sprays and restore all leaves on approach.
+
+## [0.4.393] - 2026-12-30
+
+- Distant Office trees now share a leafy canopy texture. Light graphics darken the glass at building scale and reveal the furnished rooms as the camera approaches. Normal keeps the original glass.
+- Discord and Telegram recheck access when a team or bot changes. Telegram verifies delivery source receipts, rejects forwarded privileged commands and removes chat assignments when the bot leaves.
+- WhatsApp Business alerts recognize recipient number changes and keep delivery receipts tied to the sending configuration, even when an earlier send timed out.
+
+- Office 3D now tests interior visibility against opaque walls and floors. The shadow pass keeps objects that can cast into the camera view, including objects beyond its edges.
+- Distant chairs, cars, trees and skyline buildings use cheaper geometry. Nearby views retain the original models. Floor batches and the city backdrop leave memory after a short grace period, while navigation and traffic continue.
+- Smart screens promote previews to full resolution at reading distance. Supported GPUs can use compressed previews for stable content.
+- Use simpler room, tree and character geometry at building scale. Zoom in for detail. The FPS readout now offers Auto, Normal and Light graphics on Web and Desktop.
+- Explore the 2D Office from a fixed angle without WebGL. Select an agent at a desk, check current work or pending approvals and open the session.
+
+## [0.4.392] - 2026-12-29
+
+- Switch between Discord, Telegram and WhatsApp in Gateway settings. Search the server, team, workspace and project lists by name, ID or path. Only selecting a listed option changes the destination.
+- Review Discord channels by category and search by assignment. Check a batch before saving and confirm removals. Filter Telegram chats and see WhatsApp verification, consent and spending limits together.
+- Keep stale destinations out of assignment totals. Reset a draft channel, thread or identity challenge when switching connectors.
+
+## [0.4.391] - 2026-12-29
+
+- Start from an editable software delivery, research or operations team, duplicate profiles and inspect each worker’s assignment and model before starting work.
+- Keep manual Office floor selections stable when a delayed automatic camera frame arrives.
+- Filter Discord channels by assignment status. Preview a category, match registered folders and assign multiple channels together. Use `!team` and `!new` to manage team selection and thread history.
+- Connect a Telegram bot to Native teams with trusted senders, explicit group commands and separate forum topic histories.
+- Opt in to WhatsApp Business alerts for a selected workspace. Verify a recipient, enforce spending limits and review delivery receipts.
+
+## [0.4.390] - 2026-12-29
+
+- Go straight from a Native connection and model to Chat. Build reusable teams without a project and choose a profile for a workspace, a registered project folder or a session.
+- Clarify private workspace Knowledge boundaries and protect vault assignments across settings changes and restores.
+- Connect Discord in Gateway settings. Map channels by server and category, inherit the team in threads, choose missing assignments privately and identify Discord sessions and worker replies.
+
 ## [0.4.389] - 2026-12-28
 
 - Align the carpet with the floor in meeting rooms A and B and roll the chairs as participants sit down and stand up. Give each meeting a consistent mix of a facilitator, note-takers, listeners and laptop users. Participants pull a closed laptop from under the table before opening it and lighting the screen.

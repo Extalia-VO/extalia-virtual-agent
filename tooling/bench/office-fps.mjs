@@ -106,6 +106,8 @@ page.on('pageerror', error => errors.add(String(error).slice(0, 200)));
 const fixtureUrl = new URL(base);
 fixtureUrl.searchParams.set('mock', 'ready'); fixtureUrl.searchParams.set('carSeed', '20261030');
 if (officeLoad) fixtureUrl.searchParams.set('officeLoad', officeLoad);
+// Numeric tiers refer to Normal. Only --tier auto uses automatic profile detection.
+if (tier !== 'auto') await page.addInitScript(() => window.localStorage.setItem('extalia.office.graphics', 'normal'));
 await page.goto(fixtureUrl.href, { waitUntil: 'domcontentloaded' });
 await openMockOffice(page);
 await page.waitForFunction(() => typeof window.__EXTALIA_BENCH__ === 'object' && typeof window.__EXTALIA_TRAFFIC_PIN__ === 'function'

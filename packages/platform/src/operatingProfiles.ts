@@ -1,7 +1,7 @@
 import { assertNoCredentialFields, assertOperatingProfileBytes, OPERATING_PROFILE_LIMITS, readAgentPersona, readOperatingProfileDefaults, type AgentPersona, type OperatingProfileDefaults, type OperatingProfileOverrides } from '@extalia/core';
 export type { AgentPersona, OperatingProfile, OperatingProfileDefaults, OperatingProfileOverrides, SessionOperatingProfile } from '@extalia/core';
 export interface OperatingProfileInput { id?: string; expectedRevision?: number; createRequestId?: string; name: string; purpose?: string; personality?: string; defaults: OperatingProfileDefaults }
-export interface WorkspaceOperatingProfileSelection { profileId: string | null; overrides?: OperatingProfileOverrides }
+export interface WorkspaceOperatingProfileSelection { profileId: string | null; projectLocation?: string; overrides?: OperatingProfileOverrides }
 export interface SessionOperatingProfileInput { lead?: AgentPersona | null }
 export const OPERATING_PROFILE_HOST_METHODS = ['listOperatingProfiles', 'saveOperatingProfile', 'deleteOperatingProfile', 'setWorkspaceOperatingProfile', 'getSessionOperatingProfile', 'saveSessionOperatingProfile'] as const;
 function record(raw: unknown): Record<string, unknown> { if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid operating profile.'); return raw as Record<string, unknown>; }
@@ -19,7 +19,12 @@ export function normalizeOperatingProfileInput(raw: unknown): OperatingProfileIn
 }
 export function normalizeWorkspaceOperatingProfile(raw: unknown): WorkspaceOperatingProfileSelection {
   assertOperatingProfileBytes(raw); assertNoCredentialFields(raw);
-  const value = record(raw); keys(value, ['profileId', 'overrides']);
+  const value = record(raw); keys(value, ['profileId', 'overrides', 'projectLocation']);
+  if (value.projectLocation !== undefined) {
+    if (typeof value.projectLocation !== 'string' || !value.projectLocation.trim() || value.projectLocation.length > 4096 || /\p{Cc}/u.test(value.projectLocation)) throw new Error('Choose a registered project folder.');
+    if (value.overrides !== undefined) throw new Error('Project folders use a saved profile without workspace overrides.');
+    return { profileId: value.profileId === null ? null : id(value.profileId), projectLocation: value.projectLocation };
+  }
   if (value.profileId === null && value.overrides !== undefined && Object.keys(record(value.overrides)).length) throw new Error('Choose a profile before overriding its defaults.');
   return { profileId: value.profileId === null ? null : id(value.profileId), ...(value.overrides !== undefined ? { overrides: readOperatingProfileDefaults(value.overrides, true) } : {}) };
 }

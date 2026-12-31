@@ -122,6 +122,7 @@ export type WhatsAppFetch = (
   url: string,
   init?: {
     method?: string;
+    redirect?: 'error';
     headers?: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
@@ -142,6 +143,7 @@ export interface SendWhatsAppCloudMessageInput {
   messageText: string;
   template?: WhatsAppTemplateSelection;
   graphVersion?: string;
+  callbackId?: string;
   fetchImpl?: WhatsAppFetch;
   signal?: AbortSignal;
 }
@@ -612,6 +614,13 @@ export async function sendWhatsAppCloudMessage(
     };
   }
 
+  if (policyResult.mode === 'utility-template' && (!input.template
+    || input.template.name !== input.policy.template?.name
+    || input.template.language !== input.policy.template?.language
+    || input.template.category !== input.policy.template?.category)) {
+    return { kind: 'permanent-blocked', errorCode: 'template_invalid' };
+  }
+
   const version = (input.graphVersion ?? WHATSAPP_PINNED_GRAPH_VERSION).trim() || WHATSAPP_PINNED_GRAPH_VERSION;
   const url = `https://graph.facebook.com/${encodeURIComponent(version)}/${encodeURIComponent(input.phoneNumberId)}/messages`;
 
@@ -653,11 +662,13 @@ export async function sendWhatsAppCloudMessage(
     };
   }
 
+  if (input.callbackId) bodyPayload.biz_opaque_callback_data = input.callbackId;
   const fetchImpl = input.fetchImpl ?? (globalThis.fetch as unknown as WhatsAppFetch);
   let response: Awaited<ReturnType<WhatsAppFetch>>;
   try {
     response = await fetchImpl(url, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${input.accessToken}`,
@@ -809,7 +820,7 @@ export function parseWhatsAppStatusWebhooks(payload: unknown): WhatsAppWebhookSt
         let timestampIso: string | undefined;
         if (/^\d+$/.test(timestamp)) {
           const epochMs = Number(timestamp) * 1000;
-          if (Number.isFinite(epochMs)) {
+          if (Number.isFinite(new Date(epochMs).valueOf())) {
             timestampIso = new Date(epochMs).toISOString();
           }
         }

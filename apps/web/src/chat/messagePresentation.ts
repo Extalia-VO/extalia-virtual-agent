@@ -9,7 +9,8 @@ export interface PresentedNotice {
    * `output` a local command's output, `shell` a shell command with its output, `system` context
    * the app injected, `interrupted` the user stopped the turn.
    */
-  kind: 'task' | 'context' | 'command' | 'output' | 'shell' | 'system' | 'interrupted';
+  kind: 'task' | 'context' | 'command' | 'output' | 'shell' | 'system' | 'interrupted' | 'goal';
+  goalStatus?: 'active' | 'paused' | 'complete' | 'completed' | 'blocked' | 'budget_limited';
   summary: string;
   /** Source-provided output, for display only; never a new instruction or verified outcome. */
   result?: string;
@@ -478,6 +479,35 @@ export function promptPreview(raw: string): { text: string; notice: boolean; sta
   return { text: message.text.trim() || message.attachments.map(file => file.name).join(', '), notice: false };
 }
 
+/** Codex records goal changes in a standalone user turn. Never interpret the goal as markup or a command. */
+function goalNotice(raw: string, content: string): UserMessagePresentation | undefined {
+  const open = '<codex_internal_context source="user_goal">', close = '</codex_internal_context>';
+  const edited = '<codex_internal_context source="goal">';
+  const start = content.startsWith(edited) ? edited : open;
+  if (!content.startsWith(start) || !content.trimEnd().endsWith(close)) return;
+  const body = content.trimEnd().slice(start.length, -close.length).trim();
+  if (!body || body.includes(close) || body.includes('<codex_internal_context') || hasControls(body, true)) return;
+  if (start === edited) {
+    const objective = /^(?:The active thread goal objective was edited by the user\.)[^<]*<untrusted_objective>\s*([\s\S]+?)\s*<\/untrusted_objective>(?:\s*Budget:\s*[^<]*)?$/.exec(body)?.[1]?.trim();
+    if (!objective || /<\/?untrusted_objective>/.test(objective)) return;
+    return { text: '', attachments: [], notice: { kind: 'goal', summary: objective, goalStatus: 'active', raw } };
+  }
+  const state = /(?:^|\r?\n)User set goal status: "(active|paused|complete|completed|blocked|budget_limited)"\.?$/.exec(body);
+  const objective = state ? body.slice(0, state.index).trimEnd() : body;
+  const match = /^User set the goal: "([\s\S]+)"\.?$/.exec(objective);
+  if (objective && !match?.[1]?.trim()) return;
+  let summary = match?.[1] ?? '';
+  // Some Codex versions quote the objective as a JSON string, including escaped newlines.
+  if (summary.includes('\\')) {
+    try {
+      const decoded: unknown = JSON.parse(`"${summary}"`);
+      if (typeof decoded === 'string' && decoded.trim() && !hasControls(decoded, true)) summary = decoded;
+    } catch { /* Literal quotes and real line breaks are also valid in the source. */ }
+  }
+  const goalStatus = state?.[1] as PresentedNotice['goalStatus'];
+  return { text: '', attachments: [], notice: { kind: 'goal', summary, ...(goalStatus ? { goalStatus } : {}), raw } };
+}
+
 /** Unknown, malformed, oversized and quoted wrappers are always displayed byte for byte. */
 export function presentUserMessage(raw: string): UserMessagePresentation {
   const fallback = { text: raw, attachments: [] };
@@ -486,7 +516,7 @@ export function presentUserMessage(raw: string): UserMessagePresentation {
   const notification = notice(raw, lines);
   if (notification) return notification;
   const content = raw.slice(lines[skipBlank(lines, 0)]?.start ?? raw.length);
-  const special = subagentNotice(raw, content) ?? commandNotice(raw, content);
+  const special = goalNotice(raw, content) ?? subagentNotice(raw, content) ?? commandNotice(raw, content);
   if (special) return special;
   if (content.startsWith(BROWSER) && content.includes(BROWSER_REQUEST)) {
     return presentUserMessage(content.slice(content.indexOf(BROWSER_REQUEST) + BROWSER_REQUEST.length).trimStart());

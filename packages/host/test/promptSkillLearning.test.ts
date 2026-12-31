@@ -1,3 +1,4 @@
+import { localSkillPatterns } from '@extalia/core';
 import { generatedSkillMetadata, completeSkillInstructions } from './generatedSkillFixtures.js';
 import { skillStoragePaths } from '../src/skillStorage.js';
 import { createAgentHost } from '../src/service.js';
@@ -302,3 +303,50 @@ async function unlockFixture(directory: string): Promise<void> {
   if (info.isDirectory()) { await chmod(directory, 0o700); for (const file of await readdir(directory)) await unlockFixture(path.join(directory, file)); }
   else await chmod(directory, 0o600);
 }
+
+it('provides scoped action patterns for local learning and uses only the supplied experience in draft-only mode', async () => {
+  const privateName = 'local-learning-sample.txt';
+  const privateText = 'fixture content for the local file';
+  const { host, runtime, bodies, session } = await fixture({ backend: 'typescript', reply: (_body, index) => {
+    if (index === 0) return { tool: 'list_files', args: { path: '.' } };
+    if (index === 1) return { tool: 'write_file', args: { path: privateName, content: privateText } };
+    if (index === 2) return { tool: 'read_file', args: { path: privateName } };
+    return { text: 'Work complete.' };
+  } });
+  const system = () => bodies.at(-1)?.messages.filter(message => message.role === 'system').map(message => message.content).join('\n') ?? '';
+  await host.sendPrompt(session.id, 'Inspect and update this local folder.'); await idle(runtime);
+  const saved = await host.sessionEvents(session.id);
+  expect(localSkillPatterns([{ sessionId: session.id, events: saved }])).toEqual([{
+    steps: ['inspect', 'change', 'inspect'], turns: 1, sessions: 1, errorTurns: 0, commandAfterChangeTurns: 0,
+  }]);
+  expect(system()).not.toContain('Recent local work patterns');
+
+  await host.sendPrompt(session.id, '/learn Review the inspection procedure from this conversation.'); await idle(runtime);
+  expect(system()).toContain('inspect (returned) → change (returned) → inspect (returned)');
+  expect(system()).not.toContain(privateName);
+  expect(system()).not.toContain(privateText);
+  expect(hasProposalTool(bodies.at(-1)!)).toBe(true);
+
+  const draft = '/learn --draft-only Learn this procedure.\n\nInspect a sample, then run a focused check.';
+  await host.sendPrompt(session.id, draft); await idle(runtime);
+  expect(hasProposalTool(bodies.at(-1)!)).toBe(true);
+  expect(system()).toContain('Use only the current user request and the sources it explicitly supplies');
+  expect(system()).not.toContain('Recent local work patterns');
+  expect(bodies.at(-1)?.messages.at(-1)).toMatchObject({ role: 'user', content: draft });
+
+  await host.sendPrompt(session.id, '/learn Review https://example.com/review as a skill.'); await idle(runtime);
+  expect(hasProposalTool(bodies.at(-1)!)).toBe(true);
+  expect(system()).not.toContain('Recent local work patterns');
+
+  await host.sendPrompt(session.id, 'Explain the next step.'); await idle(runtime);
+  expect(system()).not.toContain('Recent local work patterns');
+  expect(system()).not.toContain('Use only the current user request and the sources it explicitly supplies');
+  expect(hasProposalTool(bodies.at(-1)!)).toBe(false);
+  expect(bodies).toHaveLength(8);
+});
+
+it('refuses an empty draft-only command before sending a request', async () => {
+  const { host, bodies, session } = await fixture({ backend: 'typescript' });
+  await expect(host.sendPrompt(session.id, '/learn --draft-only')).rejects.toThrow('Add source text');
+  expect(bodies).toEqual([]);
+});

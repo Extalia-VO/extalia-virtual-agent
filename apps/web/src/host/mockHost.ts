@@ -12,7 +12,7 @@ import type {
   BridgeClientGrantView, BridgePairingCapability, BridgePairingChallengeView,
   ChatSystemReportsView, CommandSandboxStatus, ConnectionInput, ConnectionView,
   ConnectorHealth, ExactApprovalView, GatewayAuditEntryView, GatewayConfirmLinkInput, GatewayConnectorSaveInput, GatewayConnectorState, GatewayConnectorView,
-  GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView,
+  WhatsAppOverview, GatewayDiagnosticsView, GatewayIssueChallengeInput, GatewayLinkChallengeView, GatewayOverview, GatewayPrincipalLinkView, GatewayRouteSaveInput, GatewayRouteView,
   GeneralSchedule, GeneralScheduleCatalog, GrantMissionWaiverInput, HealthDimensionStatus, HookIngestStatus, HostMissionRun, HostState,
   MissionAuthorityOverview, MissionEvidenceRecord, MissionReconciliationCommitInput, MissionReconciliationCommitResult,
   MissionReconciliationPreview, MissionReconciliationReceipt, MissionWaiverRecord, ModelChoices, ModelSelectionGuide, NextRunPreview,
@@ -36,10 +36,12 @@ import {
   normalizeScheduleReviewDecision, normalizeScheduleRunFilter, normalizeWaiverId,
   normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, previewScheduleNextRuns as computeSchedulePreview,
   PROJECT_SCAFFOLD_TEMPLATES, sanitizeGatewayText, validateProjectFolderName,
-  attachmentLimit, classifyAttachment, normalizeAgentTeam, normalizeIntegrationGate, normalizePromptLearnSkill,
-  normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type PromptAttachment,
+  attachmentLimit, classifyAttachment, decodeAttachmentData, detectImageMimeType, normalizeAgentTeam, normalizeIntegrationGate, normalizePromptLearnSkill,
+  normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type AttachmentPreview, type PromptAttachment,
 } from '@extalia/platform';
 import { createEvent, type EventBody, type ExtaliaEvent, type RiskLevel, type Usage } from '@extalia/protocol';
+import { createMockTelegram } from './mockTelegram';
+import { createMockDiscord } from './mockDiscord';
 import { createMockAppearances } from './mockAppearances';
 import { createMockLibrary } from './mockLibrary';
 import { createMockMissions } from './mockMissions';
@@ -1057,14 +1059,14 @@ function createMockAgents(options: MockOptions): AgentHostApi {
 
   const latency = () => sleep(140);
   const mockKnowledgeSettings = createMockKnowledgeSettings(latency);
-  const mockVaultProfiles = createMockVaultProfiles(state, mockKnowledgeSettings, () => runs.size > 0, latency);
+  const { bindWorkspace: bindWorkspaceVault, ...mockVaultProfiles } = createMockVaultProfiles(state, mockKnowledgeSettings, () => runs.size > 0, latency);
   const mockKnowledge = options.seed === 'ready' && options.knowledge !== 'off'
     ? createMockKnowledge(options.knowledge === 'empty' || options.knowledge === 'large' ? options.knowledge : 'sample', latency, Date.now(), { conflict: options.knowledge === 'conflict' }) : undefined;
   const mockWorkspaceKnowledge = mockKnowledge ? createMockWorkspaceKnowledge({ state, initial: mockKnowledge, settings: mockKnowledgeSettings,
     profiles: mockVaultProfiles, latency, busy: () => runs.size > 0 }) : undefined;
   /** v0.0.49 mock: uploaded attachments by id until a prompt takes them. */
   let selectionGuide: ModelSelectionGuide | null = null;
-  const mockAttachments = new Map<string, { sessionId: string; info: PromptAttachment }>();
+  const mockAttachments = new Map<string, { sessionId: string; info: PromptAttachment; preview?: AttachmentPreview }>();
   let hookPort = 4317;
   let hookLabelsOnly = false;
   let hermesDashboardUrl: string | undefined;
@@ -1161,8 +1163,11 @@ function createMockAgents(options: MockOptions): AgentHostApi {
   };
 
   const operatingProfiles = createMockOperatingProfiles({ state, snapshot, latency });
-  const mockQueues = createMockPromptQueues(session, (id, text) => { startTurn(session(id), text); },
-    (id, text) => { emit(id, { type: 'user.intervention', action: 'steer', text }); });
+  const mockQueues = createMockPromptQueues(session, (id, text, attachments) => { startTurn(session(id), text, undefined, attachments?.map(({ name, kind, size }) => ({ name, kind, size }))); },
+    (id, text) => { emit(id, { type: 'user.intervention', action: 'steer', text }); }, (sessionId, id) => {
+      const attachment = mockAttachments.get(id);
+      return attachment?.sessionId === sessionId ? attachment.info : undefined;
+    });
 
   const scheduleTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   let scheduleCatalogSeq = 1;
@@ -1542,6 +1547,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     pushGatewayAudit('system', 'gateway.seeded', 'gateway', 'ok', 'Seeded Discord and Telegram connectors');
   }
 
+  let whatsapp: WhatsAppOverview = { status: 'disabled', receipts: [] };
   const gatewaySnapshot = (): GatewayOverview => structuredClone({
     connectors: gatewayConnectors,
     routes: gatewayRoutes,
@@ -1780,8 +1786,11 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     + restoredMissions.size;
 
   return {
+    ...createMockTelegram(state, listMockOperatingProfiles, options.seed === 'ready'),
+    ...createMockDiscord(state, listMockOperatingProfiles, options.seed === 'ready'),
     ...operatingProfiles.api,
-    ...mockQueues,
+    promptQueueStatus: mockQueues.promptQueueStatus,
+    changePromptQueue: mockQueues.changePromptQueue,
     async listOperatingProfiles() {
       return listMockOperatingProfiles();
     },
@@ -2004,6 +2013,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
             ...(typeof raw.runtimeModel === 'string' ? { runtimeModel: raw.runtimeModel } : {}),
             ...(Array.isArray(raw.additionalProjectLocations) ? { additionalProjectLocations: structuredClone(raw.additionalProjectLocations as string[]) } : {}),
             ...(Array.isArray(raw.missionConnectionIds) ? { missionConnectionIds: structuredClone(raw.missionConnectionIds as string[]) } : {}),
+            ...(Array.isArray(raw.projectOperatingProfiles) ? { projectOperatingProfiles: structuredClone(raw.projectOperatingProfiles as Workspace['projectOperatingProfiles']) } : {}),
             ...(typeof raw.operatingProfileId === 'string' ? { operatingProfileId: raw.operatingProfileId } : {}),
             ...(raw.operatingProfileOverrides && typeof raw.operatingProfileOverrides === 'object' && !Array.isArray(raw.operatingProfileOverrides)
               ? { operatingProfileOverrides: structuredClone(raw.operatingProfileOverrides as Workspace['operatingProfileOverrides']) }
@@ -2014,6 +2024,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
               ? { integrationGate: structuredClone(raw.integrationGate as Workspace['integrationGate']) }
               : {}),
           };
+          bindWorkspaceVault(restored);
           state.workspaces.push(restored);
           recordApplied('workspaces');
         } else if (entry.section === 'operatingProfiles') {
@@ -2304,7 +2315,8 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       // ADR 0028: omission keeps the gate, `null` removes it, anything else is validated like on the host.
       if (input.integrationGate === null) delete workspace.integrationGate;
       else if (input.integrationGate !== undefined) workspace.integrationGate = normalizeIntegrationGate(input.integrationGate);
-      operatingProfiles.afterWorkspaceSave(workspace);
+      bindWorkspaceVault(workspace);
+      operatingProfiles.afterWorkspaceSave(workspace, input.operatingProfileId);
       return snapshot();
     },
     async previewProjectProvision(input: ProjectProvisionPreviewInput): Promise<ProjectProvisionPreview> {
@@ -2428,10 +2440,13 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       if (attachSession) {
         plannedActions.push({ kind: 'attach-session', target: attachSession.sessionId, detail: attachSession.title });
       }
+      const preset = input.operatingProfileId ? operatingProfiles.preset(input.operatingProfileId) : undefined;
+      if (preset && (existingWorkspace || runtimeId === 'hermes')) throw new Error('Choose a new Native workspace to apply this agent profile.');
       const reviewId = nextId('provision');
       const expiresAt = Date.now() + 10 * 60_000;
       const preview: ProjectProvisionPreview = {
         reviewId,
+        ...(preset ? { operatingProfile: { id: preset.id, name: preset.name, revision: preset.revision } } : {}),
         expiresAt: new Date(expiresAt).toISOString(),
         mode: input.mode,
         targetPath,
@@ -2468,6 +2483,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
         };
       }
       const { preview } = review;
+      if (preview.operatingProfile && operatingProfiles.preset(preview.operatingProfile.id).revision !== preview.operatingProfile.revision) throw new Error('Agent profile changed. Review again.');
       if (preview.requiresWarningAcknowledgement && !input.acknowledgeWarnings) {
         return {
           ok: false,
@@ -2487,6 +2503,8 @@ function createMockAgents(options: MockOptions): AgentHostApi {
           if (!createdWorkspace) {
             createdWorkspace = addWorkspace(preview.workspaceName, preview.targetPath, preview.connectionId ?? '', preview.permissions);
             createdWorkspace.crossWorkspaceAccess = preview.crossWorkspaceAccess;
+            operatingProfiles.afterWorkspaceSave(createdWorkspace, preview.operatingProfile?.id);
+            bindWorkspaceVault(createdWorkspace);
             if (preview.runtimeId === 'hermes') {
               createdWorkspace.runtimeId = 'hermes';
               createdWorkspace.runtimeProfileId = 'default';
@@ -2569,9 +2587,11 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     async setAutoWatch() { throw new Error('Watching new sessions automatically needs the Desktop host or local Bridge.'); },
     async createSession(workspaceId, sessionOptions) {
       await latency();
-      const { team, connectionId, clientRequestId, operatingProfileId: _operatingProfileId, ...checked } = normalizeSessionOptions(sessionOptions);
+      const { team, connectionId, clientRequestId, operatingProfileId, projectLocation, ...checked } = normalizeSessionOptions(sessionOptions);
       if (workspaceId === null) {
-        const fingerprint = JSON.stringify({ workspaceId: null, connectionId, team: team ?? null, checked });
+        if (projectLocation) throw new Error('Choose a workspace before selecting a project folder.');
+        const preset = operatingProfileId ? operatingProfiles.preset(operatingProfileId) : undefined;
+        const fingerprint = JSON.stringify({ workspaceId: null, connectionId, team: team ?? null, checked, operatingProfileId });
         if (clientRequestId) {
           const prior = createdRequests.get(clientRequestId);
           if (prior) {
@@ -2579,12 +2599,14 @@ function createMockAgents(options: MockOptions): AgentHostApi {
             return structuredClone(prior.summary);
           }
         }
-        const resolvedConnectionId = connectionId ?? (state.connections.length === 1 ? state.connections[0]!.id : undefined);
+        const resolvedConnectionId = connectionId ?? preset?.defaults.connectionId ?? (state.connections.length === 1 ? state.connections[0]!.id : undefined);
         if (!resolvedConnectionId) throw new Error(state.connections.length ? 'Choose a model connection for this session.' : 'Add a model connection first.');
         if (!state.connections.some(connection => connection.id === resolvedConnectionId)) throw new Error('Choose a saved model connection.');
         const summary = addSession(null, '', resolvedConnectionId);
         if (Object.keys(checked).length) summary.options = checked;
-        if (team) setTeam(summary, withDistinctMemberNames(team, new Set(officeNames().map(name => name.toLowerCase())), summary.id));
+        operatingProfiles.prepareSession(summary, null, checked, preset);
+        const own = initialSessionTeam(preset?.defaults.team ?? undefined, team);
+        if (own) setTeam(summary, withDistinctMemberNames(own, new Set(officeNames().map(name => name.toLowerCase())), summary.id));
         if (clientRequestId) createdRequests.set(clientRequestId, { fingerprint, summary });
         return structuredClone(summary);
       }
@@ -2592,13 +2614,19 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       if (!workspace) throw new Error('This workspace no longer exists.');
       if (workspace.mode === 'observe') throw new Error('Enable the full Extalia workspace before starting a managed session.');
       if (workspace.runtimeId !== 'hermes' && !state.connections.some(connection => connection.id === workspace.providerProfileId)) throw new Error('Choose a model connection for this workspace.');
+      if (connectionId || ((projectLocation || operatingProfileId) && workspace.runtimeId === 'hermes')) throw new Error('Choose an Extalia Native session.');
+      if (projectLocation && ![workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])].includes(projectLocation)) throw new Error('Choose a registered project folder.');
+      const profileId = operatingProfileId ?? workspace.projectOperatingProfiles?.find(row => row.projectLocation === (projectLocation ?? workspace.projectLocation))?.profileId;
+      const preset = profileId ? operatingProfiles.preset(profileId) : undefined;
       const summary = addSession(workspace);
+      if (projectLocation) summary.projectLocation = projectLocation;
+      if (preset?.defaults.connectionId) summary.connectionId = preset.defaults.connectionId;
       if (workspace.runtimeId === 'hermes') summary.runtime = { id: 'hermes', profile: workspace.runtimeProfileId || 'default' };
       const savedOptions = { ...(workspace.runtimeId === 'hermes' && workspace.runtimeModel ? { model: workspace.runtimeModel } : {}), ...checked };
       if (Object.keys(savedOptions).length) summary.options = savedOptions;
-      operatingProfiles.prepareSession(summary, workspace, checked);
+      operatingProfiles.prepareSession(summary, workspace, checked, preset);
       // v0.0.47: as on a real host, a new session copies the workspace's default team unless given one (or `team: null`).
-      const own = initialSessionTeam(workspace.team, team);
+      const own = initialSessionTeam(preset?.defaults.team === undefined ? workspace.team : preset.defaults.team ?? undefined, team);
       if (own) setTeam(summary, withDistinctMemberNames(own, new Set(officeNames().map(name => name.toLowerCase())), summary.id));
       return structuredClone(summary);
     },
@@ -2606,7 +2634,8 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       await latency();
       const summary = session(sessionId);
       if (summary.control !== 'managed') throw new Error('Observed sessions run in their own app; choose the model there.');
-      const { team: _team, connectionId: _connectionId, operatingProfileId: _operatingProfileId, clientRequestId: _clientRequestId, ...checked } = normalizeSessionOptions(sessionOptions);
+      const { team: _team, connectionId, operatingProfileId, clientRequestId, projectLocation, ...checked } = normalizeSessionOptions(sessionOptions);
+      if (projectLocation || connectionId || operatingProfileId || clientRequestId) throw new Error('These choices apply at session creation only.');
       if (Object.keys(checked).length) summary.options = checked; else delete summary.options;
       return structuredClone(summary);
     },
@@ -2865,19 +2894,24 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       await latency();
       session(sessionId);
       const { kind, mimeType } = classifyAttachment(file.name, file.mimeType);
-      const size = Math.floor(file.data.length * 3 / 4);
       const name = sanitizeAttachmentName(file.name);
-      if (size > attachmentLimit(kind)) throw new Error(`${name} is larger than ${Math.round(attachmentLimit(kind) / (1024 * 1024))} MB.`);
-      const info: PromptAttachment = { id: nextId('attachment'), name, mimeType, size, kind };
-      mockAttachments.set(info.id, { sessionId, info });
+      const bytes = decodeAttachmentData(file.data, attachmentLimit(kind));
+      const imageType = kind === 'image' ? detectImageMimeType(bytes) : undefined;
+      if (kind === 'image' && imageType !== mimeType) throw new Error('Invalid image.');
+      const info: PromptAttachment = { id: `att_${crypto.randomUUID().replaceAll('-', '').slice(0, 24)}`, name, mimeType, size: bytes.length, kind };
+      mockAttachments.set(info.id, { sessionId, info, preview: imageType ? { mimeType: imageType, data: file.data } : undefined });
       return structuredClone(info);
     },
     async removeAttachment(sessionId, attachmentId) {
       await latency();
-      if (mockAttachments.get(attachmentId)?.sessionId === sessionId) mockAttachments.delete(attachmentId);
+      if (!mockQueues.hasAttachment(sessionId, attachmentId) && mockAttachments.get(attachmentId)?.sessionId === sessionId) mockAttachments.delete(attachmentId);
     },
-    async attachmentPreview(_sessionId, ref) {
+    async attachmentPreview(sessionId, ref) {
       await latency();
+      if (ref.startsWith('queue:')) {
+        const id = ref.slice('queue:'.length);
+        return mockQueues.hasAttachment(sessionId, id) ? structuredClone(mockAttachments.get(id)?.preview) : undefined;
+      }
       const index = MOCK_IMAGE_REFS.indexOf(ref);
       return index < 0 ? undefined : mockScreenshot(index);
     },
@@ -2890,7 +2924,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       if (ids.length > 10) throw new Error('Up to 10 files per message.');
       const attached = ids.map(id => {
         const entry = mockAttachments.get(id);
-        if (!entry || entry.sessionId !== sessionId) throw new Error('This attachment is no longer available. Attach the file again.');
+        if (!entry || entry.sessionId !== sessionId || mockQueues.hasAttachment(sessionId, id)) throw new Error('This attachment is no longer available. Attach the file again.');
         return entry.info;
       });
       for (const id of ids) mockAttachments.delete(id);
@@ -3375,6 +3409,16 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       mockScheduleRuns[index] = updated;
       scheduleCatalogSeq++;
       return scheduleDetailFor(updated);
+    },
+    async whatsAppOverview() { return structuredClone(whatsapp); },
+    async configureWhatsApp(input) {
+      whatsapp = input.enabled ? {
+        status: 'pending', workspaceId: input.workspaceId, recipientSuffix: input.recipient.slice(-4),
+        callback: 'http://127.0.0.1:' + input.port + '/hooks/whatsapp', challenge: 'START PREVIEW',
+        monthlyReserved: 0, workspaceReserved: 0, monthlyLimit: input.monthlyBudgetLimit,
+        workspaceLimit: input.workspaceBudgetLimit, receipts: [],
+      } : { status: 'disabled', receipts: [] };
+      return structuredClone(whatsapp);
     },
     async gatewayOverview(): Promise<GatewayOverview> {
       await latency();

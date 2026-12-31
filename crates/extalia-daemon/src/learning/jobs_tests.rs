@@ -333,7 +333,16 @@ fn context_slots_are_retained_with_a_full_tool_evidence_batch() {
     let mut input = begin();
     input["sourceContext"] =
         json!({"user":"Retain the decision.","assistant":"The final check completed."});
-    input["evidence"] = json!((0..10).map(|index| json!({"toolCallId":format!("result-{index}"),"name":"test_result","content":"Successful tool output","isError":false})).collect::<Vec<_>>());
+    input["evidence"] = json!(
+        (0..10)
+            .map(|index| tool_evidence(
+                &format!("result-{index}"),
+                "test_result",
+                &format!("Successful tool output {index}"),
+                false
+            ))
+            .collect::<Vec<_>>()
+    );
     let job = Job::begin(&input).unwrap();
     assert_eq!(job.evidence.len(), 10);
     assert_eq!(job.evidence[0]["name"], "conversation_user");
@@ -342,10 +351,227 @@ fn context_slots_are_retained_with_a_full_tool_evidence_batch() {
     assert_eq!(job.evidence[9]["id"], "result-9");
 }
 
+fn tool_evidence(id: &str, name: &str, content: &str, error: bool) -> Value {
+    json!({"toolCallId":id,"name":name,"content":content,"isError":error})
+}
+
+#[test]
+fn reusable_skill_guidance_uses_recorded_corrections_and_ordered_local_checks() {
+    let mut input = begin();
+    input["sourceContext"] = json!({
+        "user":"Initial request: Save input.\nLatest user correction: Validate before saving.",
+        "assistant":"Everything passed.\nexit code 0"
+    });
+    let write = json!({"toolCallId":"edit","name":"edit_file","content":"Changed the validation order.","isError":false});
+    let check = json!({"toolCallId":"check","name":"run_command","content":"Verified validation order.\nexit code 0","isError":false});
+    let uncertain = json!({"toolCallId":"partial","name":"run_command","content":"exit code 0\nIncomplete excerpt","isError":false});
+    input["evidence"] = json!([write, check, uncertain]);
+    let job = Job::begin(&input).unwrap();
+    let system = s(job.pending.as_ref().unwrap(), "system");
+    assert!(system.contains("1 attributed correction; 2 assistant claim; 3 recorded file operation; 4 recorded zero exit after last recorded file operation; 5 command outcome not established"));
+    assert!(
+        system.contains("A zero exit alone cannot establish a test passed or the task succeeded")
+    );
+    assert!(system.contains("synthetic regression case fail on the old behavior"));
+    assert!(!system.contains("Changed the validation order."));
+    assert_eq!(job.evidence[3]["id"], "check");
+
+    input["evidence"] = json!([check, write, uncertain]);
+    let job = Job::begin(&input).unwrap();
+    let system = s(job.pending.as_ref().unwrap(), "system");
+    assert!(system.contains("3 recorded zero exit before last recorded file operation"));
+    assert!(system.contains("does not establish post-change verification"));
+    assert!(!system.contains("recorded zero exit after last recorded file operation"));
+}
+
+#[test]
+fn curator_retains_the_read_change_and_command_order_over_repeated_exploration() {
+    let mut input = begin();
+    let result = "Validation case output.\nexit code 0";
+    let mut entries = vec![
+        tool_evidence("source", "read_file", "Current validation procedure", false),
+        tool_evidence("prior-check", "run_command", result, false),
+        tool_evidence(
+            "intermediate-edit",
+            "write_file",
+            "Created a test fixture",
+            false,
+        ),
+        tool_evidence("before", "run_command", result, false),
+        tool_evidence("edit", "edit_file", "Changed the validation order", false),
+        tool_evidence("after-duplicate", "run_command", result, false),
+        tool_evidence("after", "run_command", result, false),
+    ];
+    entries.extend((0..20).map(|i| {
+        tool_evidence(
+            &format!("listing-{i}"),
+            "list_files",
+            "Repeated listing",
+            false,
+        )
+    }));
+    input["evidence"] = json!(entries);
+    let job = Job::begin(&input).unwrap();
+    let ids: Vec<_> = job.evidence.iter().map(|entry| s(entry, "id")).collect();
+    assert_eq!(
+        ids,
+        [
+            "source",
+            "prior-check",
+            "intermediate-edit",
+            "before",
+            "edit",
+            "after",
+            "listing-19"
+        ]
+    );
+    let system = s(job.pending.as_ref().unwrap(), "system");
+    assert!(system.contains("4 recorded zero exit before last recorded file operation"));
+    assert!(system.contains("6 recorded zero exit after last recorded file operation"));
+}
+
+#[test]
+fn failed_and_clipped_commands_do_not_establish_post_change_verification() {
+    let mut input = begin();
+    let clipped = format!("{}\nexit code 0", "x".repeat(1999 - "\nexit code 0".len()));
+    input["evidence"] = json!([
+        tool_evidence("reused", "run_command", "Old receipt\nexit code 0", false),
+        tool_evidence("edit", "edit_file", "Changed the validation order", false),
+        tool_evidence(
+            "reused",
+            "run_command",
+            "Sensitive internal failure\nexit code 0",
+            true
+        ),
+        tool_evidence(
+            "error",
+            "run_command",
+            "Sensitive nonzero failure\nexit code 1",
+            false
+        ),
+        tool_evidence("error-footer", "run_command", "exit code 1", false),
+        tool_evidence(
+            "partial",
+            "run_command",
+            "exit code 0\n[truncated 120 characters]",
+            false
+        ),
+        tool_evidence("clipped", "run_command", &clipped, false),
+        tool_evidence("footer-only", "run_command", "exit code 0", false),
+    ]);
+    let mut job = Job::begin(&input).unwrap();
+    let pending = job.pending.as_ref().unwrap();
+    let system = s(pending, "system");
+    assert_eq!(
+        system
+            .matches("command outcome not established by excerpt")
+            .count(),
+        3
+    );
+    assert!(system.contains("does not establish post-change verification"));
+    assert!(!pending.to_string().contains("Sensitive"));
+    assert!(
+        !job.evidence
+            .iter()
+            .any(|entry| ["reused", "error", "error-footer"].contains(&s(entry, "id")))
+    );
+    model(&mut job, vec![submit(json!(["error"]))]);
+    assert!(job.submission.is_none());
+}
+
+#[test]
+fn byte_budget_preserves_workflow_anchors_and_conversation() {
+    let mut input = begin();
+    input["sourceContext"] = json!({"user":"Request", "assistant":"Reported completion"});
+    let mut entries = vec![
+        tool_evidence("source", "read_file", "Prior behavior", false),
+        tool_evidence("edit", "edit_file", "Changed the validation order", false),
+        tool_evidence(
+            "after",
+            "run_command",
+            "Focused case output.\nexit code 0",
+            false,
+        ),
+    ];
+    for (character, first_listing) in [("界", 7), ("\"", 8)] {
+        entries.truncate(3);
+        entries.extend((0..10).map(|i| {
+            tool_evidence(
+                &format!("listing-{i}"),
+                "list_files",
+                &format!("{i}{}", character.repeat(1999)),
+                false,
+            )
+        }));
+        input["evidence"] = json!(entries);
+        let job = Job::begin(&input).unwrap();
+        assert_eq!(job.status, "running");
+        let embedded = json!(json!(job.evidence).to_string());
+        assert!(embedded.to_string().len() - 2 <= 23_000);
+        let ids: Vec<_> = job.evidence.iter().map(|entry| s(entry, "id")).collect();
+        assert_eq!(job.evidence[0]["name"], "conversation_user");
+        assert_eq!(job.evidence[1]["name"], "conversation_assistant");
+        assert_eq!(&ids[2..5], ["source", "edit", "after"]);
+        let expected: Vec<_> = (first_listing..10)
+            .map(|i| format!("listing-{i}"))
+            .collect();
+        assert_eq!(&ids[5..], expected);
+    }
+}
+
+#[test]
+fn a_live_scoped_candidate_match_prevents_recreating_the_same_skill() {
+    for ok in [true, false] {
+        let mut job = Job::begin(&begin_with_reads()).unwrap();
+        model(
+            &mut job,
+            vec![json!({
+                "id":"candidate-list","name":"skill_candidate_list","input":{"query":"documented-procedure"},
+            })],
+        );
+        let output = json!({"untrusted":true,"truncated":true,"candidates":[{
+            "packageId":"documented-procedure","revisionId":format!("skr_{}", "b".repeat(64)),
+        }]});
+        read(
+            &mut job,
+            json!({"kind":"read","ok":ok,"output":output.to_string()}),
+        );
+        model(&mut job, vec![submit(json!(["source-one"]))]);
+        if ok {
+            assert!(job.submission.is_none());
+            assert!(
+                job.messages
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("existing_skill_candidate")
+            );
+            let mut note_only = submit(json!(["source-one"]));
+            note_only["id"] = "independent-note".into();
+            note_only["input"].as_object_mut().unwrap().remove("skill");
+            model(&mut job, vec![note_only]);
+            assert_eq!(job.status, "ready");
+            assert!(job.submission.as_ref().unwrap().get("skill").is_none());
+        } else {
+            assert_eq!(job.status, "ready");
+        }
+    }
+}
+
 #[test]
 fn estimated_input_has_per_request_and_aggregate_admission_caps() {
     let mut oversized = begin();
-    oversized["evidence"] = json!((0..10).map(|index| json!({"toolCallId":format!("result-{index}"),"name":"test_result","content":"界".repeat(2000),"isError":false})).collect::<Vec<_>>());
+    oversized["memoryContext"] = "界".repeat(6000).into();
+    oversized["evidence"] = json!(
+        (0..10)
+            .map(|index| tool_evidence(
+                &format!("result-{index}"),
+                "test_result",
+                &format!("{index}{}", "界".repeat(1999)),
+                false
+            ))
+            .collect::<Vec<_>>()
+    );
     let rejected = Job::begin(&oversized).unwrap();
     assert_eq!(rejected.status, "failed");
     assert!(rejected.pending.is_none());

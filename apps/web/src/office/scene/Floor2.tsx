@@ -47,13 +47,6 @@ export function Floor2() {
       <StairLandingDecor floor={2} />
       <StairwellFloorPlate />
 
-      <SceneLabel position={[-20, 0.3, -8.2]} center={false} style={{ display: floorVisible ? "block" : "none" }}>
-        <div className="floor-label">
-          <strong>F2</strong>
-          <span>Leadership, Collaboration & Knowledge</span>
-        </div>
-      </SceneLabel>
-
       {/* 1. North Wing (Facing Front Exterior): Executive / CEO & Mission Control */}
       {/* The registry defines every shell; interactive furniture keeps its room-local anchors. */}
       <RoomShell

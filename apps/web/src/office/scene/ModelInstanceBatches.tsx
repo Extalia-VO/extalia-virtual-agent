@@ -1,6 +1,8 @@
+import { prepareShadowCamera } from './environment/shadowCoverage';
 import { useLayoutEffect } from 'react';
 import { useThree } from '@react-three/fiber';
-import { DynamicDrawUsage, InstancedMesh, Object3D, type Mesh, type Material, type Scene } from 'three';
+import { DynamicDrawUsage, InstancedMesh, Object3D, type Mesh, type Material, type Scene, type Camera, type WebGLRenderer } from 'three';
+import { InteriorVisibility } from './interiorVisibility';
 import { OVERVIEW_CULLED_LAYER } from './environment/overviewLod';
 import { registerModelBatchSource, releaseModelBatchSource } from './modelBatchSources';
 
@@ -19,7 +21,7 @@ type Source = {
   slot: number;
   parent: ParentVisibility;
 };
-type Batch = { key: string; mesh: InstancedMesh; sources: Source[] };
+type Batch = { key: string; mesh: InstancedMesh; sources: Source[]; shadowOnly: Source[]; colourCount: number };
 type ParentVisibility = { node: Object3D | null; parent: ParentVisibility | null; frame: number; connected: boolean; shown: boolean };
 const detached: ParentVisibility = { node: null, parent: null, frame: -1, connected: false, shown: false };
 
@@ -63,13 +65,17 @@ export class ModelBatchController {
   private readonly batches = new Map<string, Batch>();
   private readonly owned = new Map<Mesh, Source>();
   private nextScan = 0;
+  private detail: Object3D | undefined;
+  private floorMask = 0;
   private updating = false;
   private stopped = false;
   private frame = 0;
   private readonly visibility = new WeakMap<Object3D, ParentVisibility>();
   private readonly rootVisibility: ParentVisibility;
   private readonly stats = { batches: 0, sources: 0, visibleInstances: 0 };
+  private readonly interior: InteriorVisibility;
   constructor(private readonly scene: Scene) {
+    this.interior = new InteriorVisibility(scene);
     this.rootVisibility = { node: scene, parent: null, frame: 0, connected: true, shown: true };
   }
 
@@ -92,7 +98,7 @@ export class ModelBatchController {
 
   private scan(): void {
     const groups = new Map<string, Mesh[]>();
-    this.scene.traverse(object => {
+    const collect = (object: Object3D) => {
       const mesh = object as Mesh;
       if (!mesh.isMesh) return;
       const key = eligibleKey(mesh, this.scene, this.owned);
@@ -100,7 +106,15 @@ export class ModelBatchController {
       const list = groups.get(key) ?? [];
       list.push(mesh);
       groups.set(key, list);
-    });
+    };
+    for (const root of this.scene.children) {
+      if (root !== this.detail) root.traverse(collect);
+      else if (root.visible) {
+        // Cold floors release their static batches. Leave their authored
+        // originals unclaimed so the static owner can rebuild on re-entry.
+        for (const floor of root.children) if (floor.visible) floor.traverse(collect);
+      }
+    }
     const changed = new Set<string>();
     for (const [key, batch] of this.batches) {
       const next = groups.get(key);
@@ -147,7 +161,12 @@ export class ModelBatchController {
         return source;
       });
       this.scene.add(instance);
-      this.batches.set(key, { key, mesh: instance, sources });
+      const batch: Batch = { key, mesh: instance, sources, shadowOnly: [], colourCount: 0 };
+      // WebGLShadowMap runs before the colour pass. The shadow draw sees the
+      // whole buffer. The colour draw needs only its visible prefix, even when
+      // a slow device refreshes the shadow map every frame.
+      instance.onBeforeRender = () => { instance.count = batch.colourCount; };
+      this.batches.set(key, batch);
     }
   }
 
@@ -187,11 +206,30 @@ export class ModelBatchController {
       mesh.onBeforeShadow === Object3D.prototype.onBeforeShadow && mesh.onAfterShadow === Object3D.prototype.onAfterShadow;
   }
 
-  update(now: number): void {
+  restoreDraws(): void {
+    this.interior.restore();
+  }
+
+  update(now: number, renderer?: WebGLRenderer, camera?: Camera): void {
     if (this.stopped || this.updating) return;
     this.updating = true;
     try {
-      if (now >= this.nextScan) { this.scan(); this.nextScan = now + RESCAN_MS; }
+      this.restoreDraws();
+      // Reacquire only active floors in the first close-up frame, after
+      // transforms refresh. The detail root contains three floors and two stairs.
+      const detail = this.scene.children.find(root => root.userData.officeDetailedInteriors === true);
+      let floorMask = 0;
+      if (detail?.visible) {
+        for (let i = 0; i < detail.children.length; i++) if (detail.children[i]!.visible) floorMask |= 1 << i;
+      }
+      if (now >= this.nextScan || detail !== this.detail || floorMask !== this.floorMask) {
+        this.detail = detail;
+        this.floorMask = floorMask;
+        this.scan();
+        this.nextScan = now + RESCAN_MS;
+      }
+      const visibility = camera && renderer ? this.interior : undefined;
+      if (camera && renderer) this.interior.begin(now, renderer, camera, detail, floorMask);
       this.frame++;
       this.rootVisibility.frame = this.frame;
       this.rootVisibility.shown = this.scene.visible;
@@ -211,7 +249,9 @@ export class ModelBatchController {
           // Invalidated sources render normally immediately; a later grouping
           // scan can safely acquire them again without a disappearance window.
           if (!valid) this.releaseSource(source);
-          const shown = valid && parent.shown;
+          const hidden = valid && parent.shown && visibility?.skipColour(mesh);
+          const shown = valid && parent.shown && !hidden;
+          if (hidden && visibility?.needsShadow(mesh)) batch.shadowOnly.push(source);
           // Keep only visible sources in the submitted prefix. Zero-scale hidden
           // instances still run the vertex shader and inflate triangle work.
           const slot = shown ? active : -1;
@@ -224,6 +264,12 @@ export class ModelBatchController {
           source.shown = shown;
           if (shown) active++;
         }
+        batch.colourCount = active;
+        for (const source of batch.shadowOnly) {
+          batch.mesh.setMatrixAt(active++, source.mesh.matrixWorld);
+          dirty = true;
+        }
+        batch.shadowOnly.length = 0;
         // `officeDetailCulled`: campus-overview level of detail (environment/OverviewDetail).
         batch.mesh.visible = active > 0 && batch.mesh.userData.officeDetailCulled !== true;
         const countChanged = batch.mesh.count !== active;
@@ -234,7 +280,7 @@ export class ModelBatchController {
           // world-space, so these bounds work for both camera and shadow frusta.
           batch.mesh.computeBoundingSphere();
         }
-        visible += active;
+        visible += batch.colourCount;
       }
       this.stats.batches = this.batches.size;
       this.stats.sources = this.owned.size;
@@ -246,6 +292,7 @@ export class ModelBatchController {
   dispose(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.interior.dispose();
     for (const batch of this.batches.values()) this.release(batch);
     this.batches.clear();
     delete this.scene.userData.modelInstanceBatchStats;
@@ -257,14 +304,21 @@ export class ModelBatchController {
  */
 export function installModelInstanceBatches(scene: Scene, now = () => performance.now()): () => void {
   const controller = new ModelBatchController(scene);
-  const previous = scene.onBeforeRender;
+  const previous = scene.onBeforeRender, after = scene.onAfterRender;
+  const restore: Scene['onAfterRender'] = function (...args) {
+    controller.restoreDraws();
+    after.apply(scene, args);
+  };
   const callback: Scene['onBeforeRender'] = function (...args) {
     previous.apply(scene, args);
-    controller.update(now());
+    prepareShadowCamera(scene, args[2], args[0]);
+    controller.update(now(), args[0], args[2]);
   };
   scene.onBeforeRender = callback;
+  scene.onAfterRender = restore;
   return () => {
     if (scene.onBeforeRender === callback) scene.onBeforeRender = previous;
+    if (scene.onAfterRender === restore) scene.onAfterRender = after;
     controller.dispose();
   };
 }

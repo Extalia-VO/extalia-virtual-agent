@@ -1,8 +1,10 @@
 import { chmod, mkdir, mkdtemp, realpath, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { isExecutableFile } from '../src/executableDiscovery.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as executableDiscovery from '../src/executableDiscovery.js';
+import { ObserveTeams } from '../src/observeTeam.js';
+import { observeTeamAdapters } from '../src/observeTeamAdapters.js';
 import { ObserveTeamCli, ObserveTeamCliError } from '../src/observeTeamCli.js';
 
 const tempDirs: string[] = [];
@@ -51,16 +53,28 @@ async function createIsolatedFixture() {
   ]);
 
   const checkExecutable = (file: string) =>
-    file.startsWith(root + path.sep) ? isExecutableFile(file) : Promise.resolve(false);
+    file.startsWith(root + path.sep) ? executableDiscovery.isExecutableFile(file) : Promise.resolve(false);
 
   return { root, home, bin, scratchBase, codexHome, agyHome, stateDir, checkExecutable };
 }
+
+const recordInvocation = `
+function recordInvocation(file, record) {
+  fs.writeFileSync(file, JSON.stringify(record));
+  if (!state.replies) return state.reply;
+  const log = file + '.jsonl';
+  const index = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').length : 0;
+  fs.appendFileSync(log, JSON.stringify(record) + '\\n');
+  return state.replies[index];
+}
+`;
 
 function fakeCodexScript(stateFile: string, recordFile: string): string {
   return `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+${recordInvocation}
 
 if (args[0] === 'login' && args[1] === 'status') {
   if (state.loginStderr) process.stderr.write(state.loginStderr);
@@ -112,7 +126,7 @@ if (args[0] === 'exec') {
         MCP_SERVER_URL: process.env.MCP_SERVER_URL,
       },
     };
-    fs.writeFileSync(${JSON.stringify(recordFile)}, JSON.stringify(record));
+    const reply = recordInvocation(${JSON.stringify(recordFile)}, record);
 
     if (state.hangMs) {
       setTimeout(() => { process.exit(0); }, state.hangMs);
@@ -144,7 +158,7 @@ if (args[0] === 'exec') {
     process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-1' }) + '\\n');
     process.stdout.write(JSON.stringify({
       type: 'item.completed',
-      item: { id: 'm-1', type: 'agent_message', phase: 'final_answer', text: state.reply ?? ('codex-reply:' + stdin.trim()) },
+      item: { id: 'm-1', type: 'agent_message', phase: 'final_answer', text: reply ?? ('codex-reply:' + stdin.trim()) },
     }) + '\\n');
     process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n');
     process.exit(0);
@@ -162,6 +176,7 @@ function fakeAgyScript(stateFile: string, recordFile: string): string {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+${recordInvocation}
 
 if (args[0] === 'usage' && args[1] === '--json') {
   if (state.usageExitCode && state.usageExitCode !== 0) {
@@ -204,7 +219,7 @@ if (args.includes('--input-format')) {
         MCP_SERVER_URL: process.env.MCP_SERVER_URL,
       },
     };
-    fs.writeFileSync(${JSON.stringify(recordFile)}, JSON.stringify(record));
+    const reply = recordInvocation(${JSON.stringify(recordFile)}, record);
 
     if (state.hangMs) {
       setTimeout(() => { process.exit(0); }, state.hangMs);
@@ -233,7 +248,7 @@ if (args.includes('--input-format')) {
 
     process.stdout.write(JSON.stringify({ event: 'init', init: { model: state.actualModel ?? args[args.indexOf('--model') + 1] } }) + '\\n');
     process.stdout.write(JSON.stringify({ event: 'result', result: {
-      status: state.error ? 'ERROR' : 'SUCCESS', error: state.error, response: state.reply ?? ('agy-reply:' + promptText),
+      status: state.error ? 'ERROR' : 'SUCCESS', error: state.error, response: reply ?? ('agy-reply:' + promptText),
     } }) + '\\n');
     process.exit(0);
   });
@@ -246,6 +261,90 @@ process.exit(2);
 }
 
 describe.skipIf(process.platform === 'win32')('ObserveTeamCli', () => {
+  it.each(['Codex', 'Antigravity'] as const)('runs an isolated delegation and review with %s as supervisor', async supervisorName => {
+    const f = await createIsolatedFixture();
+    const workspaceId = 'delegation-fixture';
+    const codexState = path.join(f.stateDir, 'codex.json');
+    const agyState = path.join(f.stateDir, 'agy.json');
+    const codexCalls = path.join(f.stateDir, 'codex-call.json');
+    const agyCalls = path.join(f.stateDir, 'agy-call.json');
+    const task = 'Verify the supplied example';
+    const goal = 'Review the delegation fixture';
+    const evidence = 'The example matches';
+    const review = 'Reviewed the worker evidence';
+    const supervisorReplies = [
+      JSON.stringify({ action: 'delegate', index: 0, text: task }),
+      JSON.stringify({ action: 'final', text: review }),
+    ];
+    const workerReplies = [JSON.stringify({ action: 'result', text: evidence })];
+    const codexLeads = supervisorName === 'Codex';
+    await Promise.all([
+      writeFakeCli(f.bin, 'codex', fakeCodexScript(codexState, codexCalls)),
+      writeFakeCli(f.bin, 'agy', fakeAgyScript(agyState, agyCalls)),
+      writeFile(codexState, JSON.stringify({
+        catalog: { models: ['gpt-6-sol', 'gpt-5.4'].map(slug => ({ slug, visibility: 'list' })) },
+        replies: codexLeads ? supervisorReplies : workerReplies,
+      })),
+      writeFile(agyState, JSON.stringify({
+        modelsOutput: 'MODEL                   LABEL\n* gemini-4-neon-medium  Gemini 4 Neon Medium (default)\n  gemini-4-carbon       Gemini 4 Carbon\n',
+        replies: codexLeads ? workerReplies : supervisorReplies,
+      })),
+    ]);
+
+    const findExecutable = executableDiscovery.findExecutable;
+    const isolateExecutables = vi.spyOn(executableDiscovery, 'findExecutable').mockImplementation((command, options) =>
+      findExecutable(command, { ...options, includeFallbacks: false, check: f.checkExecutable }));
+    const host = new ObserveTeams(f.stateDir, id => id === workspaceId ? f.root : undefined, observeTeamAdapters({
+      env: { PATH: f.bin, CODEX_HOME: f.codexHome, AGY_HOME: f.agyHome },
+      homeDirectory: f.home,
+    }));
+    try {
+      const read = () => host.request({ action: 'read', workspaceId });
+      const initial = await read();
+      expect(initial.runtimes.map(runtime => runtime.name).sort()).toEqual(['Antigravity', 'Codex']);
+      const codex = initial.runtimes.find(runtime => runtime.name === 'Codex')!;
+      const agy = initial.runtimes.find(runtime => runtime.name === 'Antigravity')!;
+      expect(codex.models).toEqual(expect.arrayContaining(['gpt-6-sol', 'gpt-5.4']));
+      expect(agy.models).toEqual(expect.arrayContaining(['gemini-4-neon', 'gemini-4-carbon']));
+      const codexTarget = { id: codex.id, model: 'gpt-6-sol' };
+      const agyTarget = { id: agy.id, model: 'gemini-4-neon' };
+      const supervisor = codexLeads ? codexTarget : agyTarget;
+      const worker = codexLeads ? agyTarget : codexTarget;
+      const workerName = codexLeads ? 'Antigravity' : 'Codex';
+      const saved = await host.request({ action: 'save', workspaceId, revision: initial.revision, policy: { supervisor, workers: [worker] } });
+      await host.request({ action: 'start', workspaceId, revision: saved.revision, goal });
+      await vi.waitFor(async () => expect((await read()).runs[0]?.status).not.toBe('running'), { timeout: 12_000 });
+      expect((await read()).runs[0]).toMatchObject({
+        status: 'completed',
+        steps: [
+          { ...supervisor, role: 'supervisor', text: task },
+          { ...worker, role: 'worker', text: evidence },
+          { ...supervisor, role: 'supervisor', text: review },
+        ],
+      });
+
+      const calls = async (file: string) => (await readFile(file + '.jsonl', 'utf8')).trim().split('\n')
+        .map(line => JSON.parse(line) as { args: string[]; stdin: string; cwd: string });
+      const [codexInvocations, agyInvocations] = await Promise.all([calls(codexCalls), calls(agyCalls)]);
+      expect(codexInvocations).toHaveLength(codexLeads ? 2 : 1);
+      expect(agyInvocations).toHaveLength(codexLeads ? 1 : 2);
+      expect(new Set([...codexInvocations, ...agyInvocations].map(call => call.cwd)).size).toBe(3);
+      for (const { args } of codexInvocations) expect(args[args.indexOf('--model') + 1]).toBe('gpt-6-sol');
+      for (const { args } of agyInvocations) expect(args[args.indexOf('--model') + 1]).toBe('gemini-4-neon-medium');
+      const codexPrompts = codexInvocations.map(call => call.stdin);
+      const agyPrompts = agyInvocations.map(call => JSON.parse(call.stdin).message.content as string);
+      const [assignment, assessment] = codexLeads ? codexPrompts : agyPrompts;
+      const [workerPrompt] = codexLeads ? agyPrompts : codexPrompts;
+      const context = (prompt: string) => JSON.parse(prompt.trim().split('\n').at(-1)!);
+      expect(context(assignment!)).toMatchObject({ goal, workers: [{ index: 0, name: workerName, model: worker.model }] });
+      expect(context(workerPrompt!)).toEqual({ task });
+      expect(context(assessment!)).toMatchObject({ goal, history: [{ index: 0, task, result: evidence }] });
+    } finally {
+      host.close();
+      isolateExecutables.mockRestore();
+    }
+  }, 20_000);
+
   it('rechecks Codex weekly and five-hour limits before executing and restores availability', async () => {
     const f = await createIsolatedFixture();
     const state = path.join(f.stateDir, 'account.json');

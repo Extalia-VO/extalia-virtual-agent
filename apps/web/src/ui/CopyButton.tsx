@@ -12,11 +12,11 @@ async function writeClipboard(text: string): Promise<void> {
   area.style.opacity = '0';
   document.body.append(area);
   area.select();
-  try { document.execCommand('copy'); } finally { area.remove(); }
+  try { if (!document.execCommand('copy')) throw new Error('Copy failed'); } finally { area.remove(); }
 }
 
 /** Copies text and confirms it in place; the label names what is copied for screen readers. */
-export function CopyButton({ text, label, className = '' }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label, className = '', onCopied }: { text: string; label?: string; className?: string; onCopied?(): void }) {
   const t = useMessages();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -26,7 +26,7 @@ export function CopyButton({ text, label, className = '' }: { text: string; labe
   }, [copied]);
 
   return (
-    <button type="button" className={`copy-button ${className}`} aria-label={label ? t.common.copyLabel(label) : t.common.copy} onClick={() => { writeClipboard(text).then(() => setCopied(true), () => setCopied(false)); }}>
+    <button type="button" className={`copy-button ${className}`} aria-label={label ? t.common.copyLabel(label) : t.common.copy} onClick={() => { writeClipboard(text).then(() => { setCopied(true); onCopied?.(); }, () => setCopied(false)); }}>
       <Icon name={copied ? 'check' : 'copy'} />
       <span aria-live="polite">{copied ? t.common.copied : t.common.copy}</span>
     </button>

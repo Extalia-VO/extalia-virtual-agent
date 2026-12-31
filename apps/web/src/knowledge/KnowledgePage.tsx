@@ -139,7 +139,7 @@ export function NoteBody({ t, body, links, onOpen }: { t: Messages; body: string
 }
 
 /** Kind, id, tags, aliases, and provenance shown as declared (never as trust). */
-export function NoteMeta({ t, language, node }: { t: Messages; language: string; node: KnowledgeNode }) {
+export function NoteMeta({ t, language, node, onTag }: { t: Messages; language: string; node: KnowledgeNode; onTag?: ((tag: string) => void) | undefined }) {
   const k = t.knowledge;
   return (
     <div className="knowledge-meta">
@@ -150,7 +150,9 @@ export function NoteMeta({ t, language, node }: { t: Messages; language: string;
         </span>
         <span className="badge subtle" title={k.untrustedTitle}>{k.untrusted}</span>
         {node.declaredRevision !== undefined && <span className="badge subtle">{k.revision(node.declaredRevision)}</span>}
-        {node.tags.map(tag => <span key={tag} className="badge subtle">#{tag}</span>)}
+        {[...new Set(node.tags)].map(tag => onTag && tag.length <= 196 && !/\s/u.test(tag)
+          ? <button key={tag} type="button" className="badge subtle knowledge-tag" title={k.tagSearch(tag)} aria-label={k.tagSearch(tag)} onClick={() => onTag(tag)}>#{tag}</button>
+          : <span key={tag} className="badge subtle">#{tag}</span>)}
       </div>
       <dl className="history-meta">
         <div><dt>{k.noteId}</dt><dd>{node.idFromFrontMatter ? <code>{node.nodeId}</code> : <span className="muted">{k.pathId}</span>}</dd></div>
@@ -275,7 +277,7 @@ export interface KnowledgeViewProps {
   syncing: boolean;
   syncError?: string | undefined;
   onSync: () => void;
-  /** Local (search, note, local 2D graph; the default) or the whole-vault 3D graph. The switch shows only with `onScope`. */
+  /** The whole-vault 3D graph by default, or Local for search, note and the local 2D graph. The switch shows only with `onScope`. */
   scope?: KnowledgeScope;
   onScope?: ((scope: KnowledgeScope) => void) | undefined;
   overview?: Loaded<KnowledgeOverview>;
@@ -319,7 +321,11 @@ function NotePanel(props: KnowledgeViewProps) {
         <h2 id="knowledge-note-title" className="viewer-title">{node.title}</h2>
         <code className="muted small knowledge-path">{node.path}</code>
       </header>
-      <NoteMeta t={t} language={language} node={node} />
+      <NoteMeta t={t} language={language} node={node} onTag={props.blocked ? undefined : tag => {
+        props.onQuery(`tag:${tag}`);
+        props.onScope?.('local');
+        onClose();
+      }} />
       {props.editing?.noteTools}
       {value.bodyStatus === 'changed' && <p className="note"><Icon name="refresh" />{k.bodyChanged}</p>}
       {value.bodyTruncated && <p className="note">{k.truncated}</p>}
@@ -350,7 +356,8 @@ function NotePanel(props: KnowledgeViewProps) {
 export function KnowledgeView(props: KnowledgeViewProps) {
   const { t, language, status, query, onQuery, results, selectedId, onOpen, syncing, syncError, onSync } = props;
   const k = t.knowledge;
-  const graphMode = props.onScope && props.scope === 'vault';
+  const scope = props.onScope ? props.scope ?? 'vault' : 'local';
+  const graphMode = scope === 'vault';
   const header = <><header className="page-header">
     <div className="knowledge-title-row"><h1>{k.title}</h1>{props.headerActions}{props.onRefresh && <button type="button" className="button small" onClick={props.onRefresh}>{k.refresh}</button>}</div>
     {graphMode ? <details className="knowledge-about"><summary>{k.about}</summary><p className="lead">{k.lead}</p></details> : <p className="lead">{k.lead}</p>}
@@ -387,7 +394,6 @@ export function KnowledgeView(props: KnowledgeViewProps) {
       </div>
     );
   }
-  const scope = props.onScope ? props.scope ?? 'local' : 'local';
   const scopeSwitch = props.onScope ? <ScopeSwitch t={t} scope={scope} onScope={props.onScope} disabled={props.blocked} /> : null;
   if (scope === 'vault') {
     return (
@@ -401,6 +407,14 @@ export function KnowledgeView(props: KnowledgeViewProps) {
     );
   }
   const hits = results?.value?.hits ?? [];
+  const shortcuts = [
+    ['is:recent', k.recentNotes, k.recentHint],
+    ['kind:decision', k.decisions, ''],
+    ['is:unresolved', k.unresolvedNotes, k.unresolvedHint],
+    ['is:conflict', k.conflictingNotes, k.conflictHint],
+    ['is:orphan', k.orphanNotes, k.orphanHint],
+  ] as const;
+  const activeShortcut = shortcuts.find(([term]) => term === query.trim());
   return (
     <div className="page knowledge">
       {header}
@@ -411,7 +425,14 @@ export function KnowledgeView(props: KnowledgeViewProps) {
           <form className="history-tools" role="search" onSubmit={event => event.preventDefault()}>
             <input type="search" className="search" value={query} disabled={props.blocked} placeholder={k.search} aria-label={k.search} maxLength={200} onChange={event => onQuery(event.target.value)} />
           </form>
-          {!results ? <p className="muted small">{k.searchHint}</p>
+          <div className="knowledge-shortcuts" role="group" aria-label={k.browse}>
+            {shortcuts.map(([term, label, hint]) => (
+              <button type="button" key={term} disabled={props.blocked} title={hint || term} aria-pressed={term === activeShortcut?.[0]}
+                onClick={() => onQuery(term === activeShortcut?.[0] ? '' : term)}>{label}</button>
+            ))}
+          </div>
+          {activeShortcut?.[2] && <p className="muted small knowledge-filter-help">{activeShortcut[2]}</p>}
+          {!results ? <div className="muted small knowledge-filter-help"><p>{k.searchHint}</p><p>{k.searchGuide}</p></div>
             : results.error ? <p className="form-error" role="alert"><Icon name="alert" />{results.error}</p>
               : !results.value ? <p className="muted small" role="status">{t.common.loading}</p>
                 : hits.length === 0 ? <p className="muted small">{k.noResults(query.trim())}</p>
@@ -586,7 +607,7 @@ function KnowledgeSession({ t, language, agents, picker, onVaultChanged, catalog
       {!workspaceId && <p className="note">{t.knowledgeContext.workspaceRequired}</p>}
       {scopeChanged && <section className="card knowledge-scope-changed" role="alert"><p>{t.knowledgeContext.changed}</p>
         <button type="button" className="button small" onClick={editing.onResetScope}>{editing.editor ? t.knowledgeContext.discardReload : t.knowledgeContext.reload}</button></section>}</>} onRefresh={active ? () => setRefresh(value => value + 1) : onCatalogRefresh} status={shownStatus} query={query} onQuery={setQuery}
-      results={debounced ? searched : null} selectedId={selectedId} onOpen={editing.onOpen} onClose={editing.onClose} editing={editing}
+      results={!query.trim() ? null : debounced === query.trim() ? searched : { loading: true }} selectedId={selectedId} onOpen={editing.onOpen} onClose={editing.onClose} editing={editing}
       note={note} links={links} backlinks={backlinks} graphOpen={graphOpen} onGraphOpen={setGraphOpen} depth={depth} onDepth={setDepth} graph={graph}
       syncing={syncing} syncError={syncError} onSync={() => void sync()}
       scope={vaultSupported ? scope : 'local'} onScope={vaultSupported ? setScope : undefined} overview={overview} />

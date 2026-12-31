@@ -64,6 +64,16 @@ class FakeHost {
     return { ok: true };
   }
 
+  async promptQueueStatus() {
+    return { canMoveToSupervisor: true, items: [{ id: 'item', state: 'unknown',
+      supervisorTransfer: { workspaceId: 'work', routeKey: 'private-route' } }] };
+  }
+
+  async changePromptQueue(sessionId: string, change: unknown) {
+    this.calls.push(['changePromptQueue', sessionId, change]);
+    return this.promptQueueStatus();
+  }
+
   async resolveApproval(id: string, decision: string) {
     this.calls.push(['resolveApproval', id, decision]);
     return { id, decision };
@@ -248,6 +258,30 @@ describe('Bridge pairing store and scoped enforcement', () => {
       body: JSON.stringify({ challengeId: c2.challengeId, code: c2.code }),
     });
     expect(locked.status).toBe(429);
+  });
+
+  it('requires Team authority for outbox moves and their receipts, retaining ordinary queue editing for chat', async () => {
+    const pairing = await BridgePairingStore.open({ filePath: grantsPath });
+    const server = await start({ pairing });
+    const chat = await pairClient(server, 'Chat', ['read', 'chat']);
+    const call = (token: string, action?: string) => send(server.port, {
+      method: 'POST', path: '/api/call',
+      headers: { 'content-type': 'application/json', [TOKEN_HEADER]: token },
+      body: JSON.stringify(action ? { method: 'changePromptQueue', args: ['session', { action }] }
+        : { method: 'promptQueueStatus', args: ['session'] }),
+    });
+    for (const action of [undefined, 'pause', 'edit']) {
+      const reply = await call(chat.token, action);
+      expect(reply.status).toBe(200);
+      expect(reply.body).not.toMatch(/private-route|canMoveToSupervisor/);
+      expect(reply.body).toContain('unknown');
+    }
+    for (const action of ['moveToSupervisor', 'verifySupervisor']) {
+      expect((await call(chat.token, action)).status).toBe(403);
+      const reply = await call(server.token, action);
+      expect(reply.status).toBe(200);
+      expect(reply.body).toContain('private-route');
+    }
   });
 
   it('enforces least-privilege scopes across RPC, SSE, update, and pairing routes', async () => {

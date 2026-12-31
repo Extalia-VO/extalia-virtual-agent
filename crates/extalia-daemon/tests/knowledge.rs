@@ -858,6 +858,105 @@ fn profiles_are_isolated_across_two_daemons() {
     );
 }
 
+#[test]
+fn locator_search_only_returns_current_scoped_note_revisions() {
+    let dir = TempDir::new();
+    dir.notes(
+        "default",
+        &[
+            (
+                "Plans/Shared.md",
+                "# Accepted plan\nlaunch evidence current",
+            ),
+            ("Archive/Shared.md", "# Archived plan\nlaunch evidence old"),
+            (
+                ".obsidian/Secret.md",
+                "# Configuration\nlaunch evidence hidden",
+            ),
+        ],
+    );
+    dir.notes(
+        "other",
+        &[("Plans/External.md", "# External\nlaunch evidence foreign")],
+    );
+    let mut session = start(&dir, "default");
+    sync(&mut session, "incremental");
+    let search = |session: &mut Session, query| {
+        op(session, "knowledge.search", json!({ "query": query })).unwrap()["hits"].clone()
+    };
+    assert_eq!(
+        ids(&search(&mut session, "[[Shared#Intro|Example]]"), "path"),
+        ["Archive/Shared.md", "Plans/Shared.md"]
+    );
+    assert_eq!(
+        ids(&search(&mut session, "Plans/Shared.md"), "path"),
+        ["Plans/Shared.md"]
+    );
+    assert!(
+        search(&mut session, "[[Plans/External]]")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        search(&mut session, "[[.obsidian/Secret]]")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        search(&mut session, "[[../Plans/Shared]]")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Before an incremental scan, the same path can be changed, removed or
+    // assigned to a different profile. Search may use only the indexed revision.
+    dir.notes(
+        "default",
+        &[(
+            "Plans/Shared.md",
+            "---\nprofile: other\n---\n# Hidden update\nlaunch evidence private",
+        )],
+    );
+    let remaining = search(&mut session, "launch evidence");
+    assert_eq!(ids(&remaining, "path"), ["Archive/Shared.md"]);
+    assert!(remaining[0]["snippet"].as_str().unwrap().contains("old"));
+    assert!(
+        search(&mut session, "Plans/Shared.md")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_file(dir.vault("default").join("Archive/Shared.md")).unwrap();
+    assert!(
+        search(&mut session, "[[Shared]]")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    dir.notes(
+        "default",
+        &[(
+            "Plans/Shared.md",
+            "# Published revision\nlaunch evidence updated",
+        )],
+    );
+    sync(&mut session, "incremental");
+    assert_eq!(
+        search(&mut session, "[[Plans/Shared]]")[0]["title"],
+        "Published revision"
+    );
+    assert!(
+        search(&mut session, "launch evidence")[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("updated")
+    );
+}
+
 /// Results without the fields that legitimately differ between a rebuild and incremental
 /// syncs (`generation`, `observedAt`).
 fn normalized(mut value: Value) -> Value {
@@ -1608,4 +1707,47 @@ fn related_updates_are_bounded_and_isolated_across_default_scoped_and_restarted_
     .unwrap();
     assert_eq!(rebound["relatedUpdates"], json!([]));
     assert!(!rebound.to_string().contains("isolated finding"));
+}
+
+#[test]
+fn discovery_filters_follow_only_current_visible_notes() {
+    let dir = TempDir::new();
+    dir.notes("default", &[
+        ("Plans/Start.md", "---\ntags: [ops/release]\nkind: decision\n---\n# Build\nBuild verification passed.\nContradicts: [Earlier](../Earlier.md)\n[[Missing]]"),
+        ("Earlier.md", "# Prior release"),
+        ("Other.md", "---\nprofile: other\ntags: [ops]\n---\n# Hidden"),
+    ]);
+    let mut session = start(&dir, "default");
+    sync(&mut session, "incremental");
+    let search = |session: &mut Session, query| {
+        op(session, "knowledge.search", json!({ "query": query })).unwrap()["hits"].clone()
+    };
+    let result = search(
+        &mut session,
+        "is:conflict #ops path:Plans kind:decision build verification",
+    );
+    assert_eq!(ids(&result, "path"), ["Plans/Start.md"]);
+    assert_eq!(result[0]["snippet"], "Build verification passed.");
+    assert_eq!(
+        ids(&search(&mut session, "is:unresolved"), "path"),
+        ["Plans/Start.md"]
+    );
+    assert!(
+        search(&mut session, "is:orphan")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    dir.notes("default", &[("Plans/Start.md", "# Changed after scan")]);
+    assert!(
+        search(&mut session, "tag:ops")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    sync(&mut session, "incremental");
+    assert_eq!(
+        search(&mut session, "is:orphan").as_array().unwrap().len(),
+        2
+    );
 }

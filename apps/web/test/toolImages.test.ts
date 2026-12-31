@@ -69,6 +69,45 @@ describe('passive tool image projection and rendering', () => {
     expect(noLoader).not.toContain('tool-run-list');
   });
 
+  it.each(['en', 'id'] as const)('groups four consecutive recorded views into one gallery in %s', language => {
+    const views = ['a', 'b', 'c', 'd'].map((id, index) => {
+      const result = completed(id, id.repeat(64));
+      if (result.body.type === 'tool.completed') {
+        result.body.attachments = [image(id.repeat(64), `shot-${index}.png`)];
+        result.body.output = 'Hidden tool output';
+      }
+      return result;
+    });
+    const html = render(projectTranscript(views), language);
+    expect(html).toContain(MESSAGES[language].tool.viewedImages(4));
+    expect(html.match(/tool-gallery-strip/g)).toHaveLength(1);
+    expect(html.match(/bubble-thumb-button/g)).toHaveLength(4);
+    expect(html.indexOf('shot-0.png')).toBeLessThan(html.indexOf('shot-3.png'));
+    expect(html).not.toContain('Hidden tool output');
+    expect(html).not.toContain('<pre');
+  });
+
+  it('keeps other tool results distinct and preserves their labels and unavailable files', () => {
+    const between = event('browser', { type: 'tool.completed', tool: 'browser', kind: 'tool', label: 'Capture layout',
+      ok: true, attachments: [image(OTHER), { kind: 'image', name: 'unavailable.png', size: 0 }, image()] });
+    const html = render(projectTranscript([completed('a'), between, completed('b')]));
+    expect(html.match(/tool-gallery-strip/g)).toHaveLength(3);
+    expect(html.match(/bubble-thumb-button/g)).toHaveLength(4);
+    expect(html).toContain('unavailable.png');
+    expect(html).toContain(MESSAGES.en.tool.images(2));
+    expect(html).not.toContain(MESSAGES.en.tool.viewedImages(2));
+    expect(html.indexOf('Capture layout')).toBeGreaterThan(html.indexOf('Viewed 1 image'));
+    expect(html.indexOf('Capture layout')).toBeLessThan(html.lastIndexOf('Viewed 1 image'));
+  });
+
+  it('keeps the original action labels available without duplicating thumbnails', () => {
+    disclosure.keys = ['gallery-details:a'];
+    const html = render(projectTranscript([completed('a'), completed('b', OTHER)]));
+    expect(html.match(/bubble-thumb-button/g)).toHaveLength(2);
+    expect(html).toContain('Viewed an image');
+    expect(html).toContain('aria-expanded="true"');
+  });
+
   it('keeps worker images in a bounded worker card without adding duplicate primary tool rows', () => {
     const events = [event('prompt', { type: 'prompt.submitted', text: 'Inspect', via: 'native' }),
       event('spawn', { type: 'subagent.spawned', subagentId: 'worker', label: 'Inspector' }),

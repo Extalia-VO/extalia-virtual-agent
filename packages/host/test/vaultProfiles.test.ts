@@ -237,6 +237,26 @@ describe.skipIf(process.platform === 'win32')('workspace vault profiles', () => 
     expect((await h.profiles.list()).workspaces.find(item => item.id === 'w-one')?.profileId).toBe('default');
   });
 
+  it('refuses stale shared or restored private bindings before reads, memory preparation and writes', async () => {
+    const h = await setup();
+    const [one, two] = h.read().workspaces;
+    h.setWorkspaces([{ ...one!, crossWorkspaceAccess: 'isolated' }, two!]);
+    const saved = await h.save({ workspaceIds: [one!.id] });
+    const privateVault = saved.profiles.find(item => item.kind === 'managed')!;
+    expect(privateVault.privateWorkspaceId).toBe(one!.id);
+    for (const workspaces of [
+      [{ ...one!, crossWorkspaceAccess: 'isolated' as const }, two!],
+      [one!, { ...two!, profileId: privateVault.id }],
+      [{ ...one!, profileId: privateVault.id, crossWorkspaceAccess: 'isolated' as const }, { ...two!, profileId: privateVault.id }],
+    ]) {
+      h.setWorkspaces(workspaces);
+      expect(() => h.profiles.assertWorkspaceLayout(workspaces, h.read().profiles)).toThrow(/isolated/);
+      await expect(h.profiles.knowledgeTarget(two!.id)).rejects.toThrow(/isolated/);
+      await expect(h.profiles.policyFor(one!.id)).rejects.toThrow(/isolated/);
+      await expect(h.profiles.resolve(two!.id, { purpose: 'learning' })).rejects.toThrow(/isolated/);
+    }
+  });
+
   it('reads skills-only policy without creating or accessing a notes vault', async () => {
     const h = await setup();
     const catalog = await h.save({ minutesEnabled: false, automaticLearning: { enabled: true, skills: true, notes: false } });

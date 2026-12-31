@@ -18,6 +18,7 @@ import { DirectoryPickerButton } from '../setup/DirectoryPickerButton';
 import { Icon } from '../ui/Icon';
 import { Segmented } from '../ui/Segmented';
 import { Select } from '../ui/Select';
+import { useProfileCatalog } from '../operatingProfiles/useProfileCatalog';
 import './projectProvision.css';
 
 const CROSS_ACCESS_MODES: readonly WorkspaceCrossAccess[] = ['read-only', 'isolated'];
@@ -56,6 +57,8 @@ export function ProjectProvisionDialog({
   const [folderName, setFolderName] = useState('');
   const [openTargetPath, setOpenTargetPath] = useState('');
   const [workspaceName, setWorkspaceName] = useState('');
+  const profiles = useProfileCatalog(agents, state.profile.id);
+  const [operatingProfileId, setOperatingProfileId] = useState('');
   const [selectedConnectionId, setSelectedConnectionId] = useState(
     () => (connectionId && state.connections.some(item => item.id === connectionId) ? connectionId : state.connections[0]?.id) ?? '',
   );
@@ -87,6 +90,7 @@ export function ProjectProvisionDialog({
     folderName,
     openTargetPath,
     workspaceName,
+    operatingProfileId,
     effectiveConnectionId,
     templateId,
     gitInit,
@@ -186,6 +190,7 @@ export function ProjectProvisionDialog({
           }),
         ...(workspaceName.trim() ? { workspaceName: workspaceName.trim() } : {}),
         connectionId: effectiveConnectionId,
+        ...(operatingProfileId ? { operatingProfileId } : {}),
         permissions: { fileWrite, commands },
         crossWorkspaceAccess,
         ...(canAttachSession && attachSession && session ? { attachSessionId: session.id } : {}),
@@ -453,6 +458,12 @@ export function ProjectProvisionDialog({
           </div>
         </div>
 
+        {profiles && profiles.length > 0 && <div className="field">
+          <Select label={t.operatingProfiles.assignment} disabled={busy} value={operatingProfileId}
+            options={[{ value: '', label: t.operatingProfiles.noProfile }, ...profiles.map(profile => ({ value: profile.id, label: profile.name, description: profile.purpose }))]}
+            onChange={value => { resetReviewState(); setOperatingProfileId(value); }} />
+          <small className="muted">{t.operatingProfiles.futureOnly}</small>
+        </div>}
         {mode === 'create' && (
           <div className="form-stack tight">
             <div className="field">
@@ -523,12 +534,12 @@ export function ProjectProvisionDialog({
           <div className="field">
             <Select
               id={`${titleId}-cross-access`}
-              label={text.crossAccess}
+              label={t.workspace.crossAccess.heading}
               value={crossWorkspaceAccess}
               disabled={busy}
               options={CROSS_ACCESS_MODES.map(value => ({
                 value,
-                label: moveText.policies[value],
+                label: t.workspace.crossAccess.modes[value],
                 description: t.workspace.crossAccess.descriptions[value],
               }))}
               onChange={value => {
@@ -536,6 +547,9 @@ export function ProjectProvisionDialog({
                 setCrossWorkspaceAccess(value);
               }}
             />
+            <p className="muted small" aria-live="polite">
+              {crossWorkspaceAccess === 'isolated' ? t.workspace.crossAccess.privateHint : t.workspace.crossAccess.openHint}
+            </p>
           </div>
         </div>
 
@@ -582,8 +596,9 @@ export function ProjectProvisionDialog({
               <strong>{text.effectivePermissions}:</strong>{' '}
               {text.fileWrite}: {moveText.permissions[preview.permissions.fileWrite]} ·{' '}
               {text.commands}: {moveText.permissions[preview.permissions.commands]} ·{' '}
-              {text.crossAccess}: {moveText.policies[preview.crossWorkspaceAccess]}
+              {t.workspace.crossAccess.heading}: {t.workspace.crossAccess.modes[preview.crossWorkspaceAccess]}
             </p>
+            {preview.operatingProfile && <p>{t.operatingProfiles.assignment} · {preview.operatingProfile.name}</p>}
             {preview.attachSession && (
               <p className="note small">
                 <Icon name="chat" />

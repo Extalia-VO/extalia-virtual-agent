@@ -76,13 +76,14 @@ class ComposerSubmission {
  * Right: permission mode, model and effort, the context ring and Send. Enter sends, Shift+Enter adds a line.
  * The choices apply to the session at once (`setSessionOptions`); before the first message they travel with it.
  */
-export function Composer({ t, agents, session, workspaceId, connectionId, hermes, modelScopeKey, running, waiting, readOnly, stopping, sendBlocked = false, onSend, onStop, onSessionChanged, onOpenContext, contextPanelId }: {
+export function Composer({ t, agents, session, workspaceId, connectionId, profileDefaults, hermes, modelScopeKey, running, waiting, readOnly, stopping, sendBlocked = false, onSend, onStop, onSessionChanged, onOpenContext, contextPanelId }: {
   t: Messages;
   agents: AgentHostApi;
   /** The session the message goes to; absent on the Chat page before its first message. */
   session?: SessionSummary | undefined;
   workspaceId: string | null;
-  /** Selected Native connection when starting a new unassigned session (`workspaceId === null`). */
+  profileDefaults?: { model?: string; effort?: Effort };
+  /** Selected Native connection for a new unassigned or profile-specific session. */
   connectionId?: string | undefined;
   /** A Hermes workspace or session: Hermes manages the permissions, so the picker only says so. */
   hermes: boolean;
@@ -118,7 +119,11 @@ export function Composer({ t, agents, session, workspaceId, connectionId, hermes
   const [draftScope, setDraftScope] = useState(scopeKey);
   if (draftScope !== scopeKey) { setDraftScope(scopeKey); setDraft({}); }
   const optimistic = pending && pending.base === session ? pending.choice : undefined;
-  const choices = loaded && loaded.key === scopeKey ? loaded.choices : undefined;
+  const choices = loaded && loaded.key === scopeKey ? {
+    ...loaded.choices,
+    ...(profileDefaults?.model ? { defaultModel: profileDefaults.model } : {}),
+    ...(profileDefaults?.effort ? { defaultEffort: profileDefaults.effort } : {}),
+  } : undefined;
   const area = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const chipsRef = useRef(chips);
@@ -154,7 +159,7 @@ export function Composer({ t, agents, session, workspaceId, connectionId, hermes
 
   useEffect(() => {
     let current = true;
-    agents.modelChoices(workspaceId, sessionId, workspaceId === null && !sessionId ? connectionId : undefined)
+    agents.modelChoices(!sessionId && connectionId ? null : workspaceId, sessionId, !sessionId ? connectionId : undefined)
       .then(next => { if (current) setLoaded({ key: scopeKey, choices: next }); })
       .catch(() => { if (current) setLoaded(undefined); });
     return () => { current = false; };
@@ -186,7 +191,8 @@ export function Composer({ t, agents, session, workspaceId, connectionId, hermes
   const unassigned = workspaceId === null;
   const permissionOptions = permissionSelectOptions(hermes ? 'hermes' : 'extalia-native', modeLabels, { modes: unassigned ? ['plan'] : choices?.permissionModes, current: unassigned ? 'plan' : shown.permissionMode });
   const permissionValue = hermes ? HERMES_CHOICE : unassigned ? 'plan' : (shown.permissionMode ?? 'workspace');
-  const submissionContext = useMemo(() => ({ agents, workspaceId, sessionId, hermes, readOnly, permissionValue }), [agents, workspaceId, sessionId, hermes, readOnly, permissionValue]);
+  const draftKey = sessionId ? undefined : scopeKey;
+  const submissionContext = useMemo(() => ({ agents, workspaceId, sessionId, hermes, readOnly, permissionValue, draftKey }), [agents, workspaceId, sessionId, hermes, readOnly, permissionValue, draftKey]);
   const currentSubmissionContext = useRef(submissionContext);
   const submission = useRef<ComposerSubmission | undefined>(undefined);
   useLayoutEffect(() => {

@@ -54,6 +54,7 @@ describe('Native workspace access controls', () => {
       expect(html).toContain(t.workspace.crossAccess.modes[crossWorkspaceAccess]);
       expect(html).toContain(t.workspace.crossAccess.descriptions[crossWorkspaceAccess]);
       expect(html).toContain(t.workspace.crossAccess.lead);
+      expect(html).toContain(crossWorkspaceAccess === 'isolated' ? t.workspace.crossAccess.privateHint : t.workspace.crossAccess.openHint);
       expect(html).toContain(t.workspace.crossAccess.detail);
       expect(html).toContain(t.workspace.additionalFolders.heading);
       expect(html).toContain(t.workspace.additionalFolders.lead);
@@ -64,6 +65,7 @@ describe('Native workspace access controls', () => {
       expect(html.match(/class="copy-button /g)).toHaveLength(2);
       const hermes = renderToStaticMarkup(createElement(WorkspaceForm, { t, agents, draft: { ...draft, runtimeId: 'hermes' }, onChange() {} }));
       expect(hermes).not.toContain(t.workspace.crossAccess.heading);
+      expect(hermes).toContain(t.workspace.crossAccess.outsideHint);
       expect(hermes).not.toContain(t.workspace.additionalFolders.heading);
     }
   });
@@ -85,10 +87,12 @@ describe('Native workspace access controls', () => {
     const created = await api.saveWorkspace(toWorkspaceInput({ ...ready, connectionId: initial.connections[0]!.id, crossWorkspaceAccess: 'isolated', additionalProjectLocations: ['/projects/shared'] }));
     const saved = created.workspaces.find(item => item.name === workspace.name)!;
     expect(saved).toMatchObject({ crossWorkspaceAccess: 'isolated', additionalProjectLocations: ['/projects/shared'] });
+    expect(saved.profileId).not.toEqual(initial.profile.id);
     const edited = draftFromWorkspace(saved);
     edited.crossWorkspaceAccess = 'read-write';
     edited.additionalProjectLocations = ['/projects/other', '/projects/extra'];
-    await api.saveWorkspace(toWorkspaceInput(edited));
+    const reopened = await api.saveWorkspace(toWorkspaceInput(edited));
+    expect(reopened.workspaces.find(item => item.id === saved.id)?.profileId).toEqual(initial.profile.id);
     expect((await api.getState()).workspaces.find(item => item.id === saved.id)).toMatchObject({ projectLocation: workspace.projectLocation, crossWorkspaceAccess: 'read-write', additionalProjectLocations: edited.additionalProjectLocations });
     await api.saveWorkspace(toWorkspaceInput({ ...edited, additionalProjectLocations: [] }));
     expect((await api.getState()).workspaces.find(item => item.id === saved.id)!.additionalProjectLocations ?? []).toEqual([]);

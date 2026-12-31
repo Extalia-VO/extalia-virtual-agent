@@ -65,6 +65,10 @@ const LABEL_POOL = 64;
 /** Hubs pulse for this long after the last interaction, then fade out and the canvas goes idle. */
 const PULSE_IDLE_MS = 15_000;
 const PULSE_HUBS = 6;
+const SIGNAL_MS = 1_100;
+// On selection, relay through a small second ring. Don't light an entire dense vault.
+const MAX_SIGNAL_RELAYS = 32;
+const RELAY_END = 1.66;
 
 /**
  * Light that adds colour and leaves alpha alone: the canvas is transparent over the stage's CSS
@@ -151,6 +155,9 @@ interface Buffers {
   haloFocus: Float32Array;
   edgeColour: Float32Array;
   edgeOpacity: Float32Array;
+  signalRoles: Float32Array;
+  signalDirections: Float32Array;
+  signal: { value: number };
   dispose: () => void;
 }
 
@@ -160,6 +167,11 @@ function createBuffers(graph: VaultGraph): Buffers {
   const display = new Float32Array(count * 3);
   const geometry = new PlaneGeometry(2, 2);
   const coreMaterial = createGraphNodeMaterial();
+  const signal = { value: -1 };
+  const signalRoles = new Float32Array(count);
+  const signalDirections = new Float32Array(edgeCount);
+  geometry.setAttribute('aSignalRole', new InstancedBufferAttribute(signalRoles, 1));
+  coreMaterial.uniforms.uSignal = signal;
   const core = new InstancedMesh(geometry, coreMaterial, Math.max(1, count));
   core.count = count;
   core.frustumCulled = false;
@@ -199,20 +211,55 @@ function createBuffers(graph: VaultGraph): Buffers {
   const edgePositions = (lineGeometry.attributes.instanceStart as InterleavedBufferAttribute).data.array as Float32Array;
   const edgeColour = (lineGeometry.attributes.instanceColorStart as InterleavedBufferAttribute).data.array as Float32Array;
   const edgeOpacity = new Float32Array(edgeCount);
+  lineGeometry.setAttribute('aSignalDirection', new InstancedBufferAttribute(signalDirections, 1));
   lineGeometry.setAttribute('aEdgeOpacity', new InstancedBufferAttribute(edgeOpacity, 1));
   const lineMaterial = new LineMaterial({ vertexColors: true, transparent: true, alphaToCoverage: false, depthWrite: false, fog: true, toneMapped: false, linewidth: .85, blending: NormalBlending });
   // Keep Three's screen-space extrusion and endpoint colour interpolation, but
   // feather the ribbon across its width on every device (not WebGL lineWidth).
-  lineMaterial.vertexShader = lineMaterial.vertexShader.replace('void main() {', `
-    attribute float aEdgeOpacity;
+  // The signal shares the existing segment draw. Expand only an active ribbon and
+  // reconstruct its normal width outside the moving crest in the fragment shader.
+  lineMaterial.uniforms.uSignal = signal;
+  lineMaterial.uniforms.uSignalLight = coreMaterial.uniforms.uLight!;
+  const signalVaryings = `
+    uniform float uSignal;
     varying float vGraphOpacity;
+    varying float vSignalAlong;
+    varying float vSignalScale;
+  `;
+  lineMaterial.vertexShader = signalVaryings + lineMaterial.vertexShader.replace('void main() {', `
+    attribute float aEdgeOpacity;
+    attribute float aSignalDirection;
     void main() {
-      vGraphOpacity = aEdgeOpacity;`);
-  lineMaterial.fragmentShader = 'varying float vGraphOpacity;\n' + lineMaterial.fragmentShader.replace(
+      vGraphOpacity = aEdgeOpacity;
+      float along = position.y < 0.5 ? 0.0 : 1.0;
+      bool firing = uSignal >= 0.0 && aSignalDirection != 0.0;
+      float band = abs(aSignalDirection) == 2.0 ? 2.0 : 0.0;
+      vSignalAlong = firing ? band + (aSignalDirection > 0.0 ? along : 1.0 - along) : -1.0;
+      vSignalScale = firing ? max(1.0, 4.0 / max(linewidth, 0.25)) : 1.0;`)
+    .replace('offset *= linewidth;', 'offset *= linewidth * vSignalScale;');
+  lineMaterial.fragmentShader = signalVaryings + 'uniform float uSignalLight;\n' + lineMaterial.fragmentShader.replace(
     'gl_FragColor = vec4( diffuseColor.rgb, alpha );',
     `float graphCrossSection = abs(vUv.x);
-      float graphFeather = 1.0 - smoothstep(0.12, 1.0, graphCrossSection);
-      gl_FragColor = vec4(diffuseColor.rgb, alpha * vGraphOpacity * graphFeather * 0.82);`,
+      float graphFeather = 1.0 - smoothstep(0.12, 1.0, graphCrossSection * vSignalScale);
+      float opacity = alpha * vGraphOpacity * graphFeather * 0.82;
+      vec3 tint = diffuseColor.rgb;
+      if (vSignalAlong >= 0.0) {
+        bool relay = vSignalAlong > 1.5;
+        float distanceToHead = relay ? (uSignal - 0.80) / 0.62 - (vSignalAlong - 2.0)
+                                     : (uSignal - 0.12) / 0.64 - vSignalAlong;
+        float wave = smoothstep(-0.06, 0.0, distanceToHead) * (1.0 - smoothstep(0.0, 0.28, distanceToHead));
+        float crest = wave * (1.0 - smoothstep(0.16, 1.0, graphCrossSection));
+        // Light up the route briefly so a spark on a dimmed second hop
+        // still reads as part of the path. Fade before the signal goes idle.
+        float phase = relay ? uSignal - 0.66 : uSignal;
+        float envelope = smoothstep(0.0, 0.18, phase) * (1.0 - smoothstep(0.72, 0.98, phase));
+        float pathLight = envelope * (1.0 - smoothstep(0.0, 0.58, graphCrossSection));
+        vec3 spark = mix(vec3(0.74, 1.0, 1.0), vec3(0.02, 0.18, 0.46), uSignalLight);
+        tint = mix(tint, spark, max(crest, pathLight * 0.65));
+        float intensity = relay ? min(0.68, 16.0 * vGraphOpacity) : min(1.0, 2.4 * vGraphOpacity);
+        opacity = max(opacity, alpha * intensity * max(crest, 0.56 * pathLight));
+      }
+      gl_FragColor = vec4(tint, opacity);`,
   );
   const lines = new LineSegments2(lineGeometry, lineMaterial);
   lines.frustumCulled = false;
@@ -222,6 +269,7 @@ function createBuffers(graph: VaultGraph): Buffers {
     graph, count, edgeCount, looks: Array.from(graph.degree, degree => nodeLook(degree, graph.maxDegree)),
     target: new Float32Array(count * 3), display, scales, minimumRadius, base: new Float32Array(count * 3),
     core, halos, haloMaterial, lines, lineMaterial, edgePositions, haloSize, haloGlow, haloColour, haloFocus, edgeColour, edgeOpacity,
+    signal, signalRoles, signalDirections,
     dispose: () => {
       geometry.dispose(); coreMaterial.dispose(); core.dispose();
       haloGeometry.dispose(); haloMaterial.dispose(); lineGeometry.dispose(); lineMaterial.dispose();
@@ -261,6 +309,7 @@ export class VaultGraphRenderer {
   private options: GraphOptions | null = null;
   private controls: OrbitLike | null = null;
   private hovered: number | null = null;
+  private signal: { origin: number; start: number; cascade: boolean; relays: number } | null = null;
   private hasFrame = false;
   private moving = false;
   private simRunning = false;
@@ -304,6 +353,8 @@ export class VaultGraphRenderer {
     on('wheel', () => this.touch(), { passive: true });
     const visibility = () => {
       if (document.hidden) {
+        this.signal = null;
+        if (this.buffers) this.buffers.signal.value = -1;
         const drag = this.clearDrag();
         if (drag?.moved) this.sim?.send(command({ type: 'release', index: drag.index }));
       }
@@ -398,6 +449,13 @@ export class VaultGraphRenderer {
       (buffers.core.material as ShaderMaterial).uniforms.uLight!.value = light ? 1 : 0;
       buffers.haloMaterial.uniforms.uLight!.value = light ? 1 : 0;
       buffers.haloMaterial.needsUpdate = buffers.lineMaterial.needsUpdate = true;
+    }
+    if (next.reducedMotion || before?.graph !== next.graph || before.mask !== next.mask || before.dimensions !== next.dimensions) {
+      this.signal = null;
+      buffers.signal.value = -1;
+    }
+    if (before?.graph === next.graph && next.selected !== null && before.selected !== next.selected) {
+      this.startSignal(next.selected, true);
     }
     const fog = this.ctx.scene.fog as Fog | null;
     if (fog?.color && next.theme?.background) fog.color.set(next.theme.background);
@@ -533,6 +591,9 @@ export class VaultGraphRenderer {
       haloSize[i] = !visible ? 0 : special ? scales[i]! * 6 : showHalos ? look.halo * appearance.nodeSize * tier.haloScale * .72 : 0;
       haloGlow[i] = (!visible || !showHalos ? 0 : lit ? (focus && focus.size < 200 ? Math.max(look.glow, 0.32) : look.glow) * (special ? 1.4 : 1) : look.glow * 0.05) * appearance.glow;
     }
+    const origin = this.signal?.origin;
+    buffers.signalRoles.fill(0);
+    if (origin !== undefined) buffers.signalRoles[origin] = 1;
     const a3 = [0, 0, 0], b3 = [0, 0, 0];
     for (let e = 0; e < buffers.edgeCount; e++) {
       const a = graph.edges[e * 2]!, b = graph.edges[e * 2 + 1]!;
@@ -545,8 +606,29 @@ export class VaultGraphRenderer {
       const start = graphEdgeColour(a3, light);
       const end = graphEdgeColour(b3, light);
       edgeOpacity[e] = visible ? graphEdgeOpacity(light, opacity, visibleEdges, emphasis) : 0;
+      const linked = origin !== undefined && a !== b && appearance.showLinks && edgeOpacity[e]! > 0;
+      const direction = linked && a === origin ? 1 : linked && b === origin ? -1 : 0;
+      buffers.signalDirections[e] = direction;
+      if (direction) buffers.signalRoles[direction > 0 ? b : a] = 2;
       edgeColour.set(start, e * 6); edgeColour.set(end, e * 6 + 3);
     }
+    // Assign every direct neighbour first, independent of input edge order. The
+    // first visible incoming path claims each second-ring node once, even in cycles.
+    if (this.signal?.cascade) {
+      const roles = buffers.signalRoles;
+      this.signal.relays = 0;
+      for (let e = 0; appearance.showLinks && e < buffers.edgeCount && this.signal.relays < MAX_SIGNAL_RELAYS; e++) {
+        if (!edgeOpacity[e]) continue;
+        const a = graph.edges[e * 2]!, b = graph.edges[e * 2 + 1]!;
+        const direction = roles[a] === 2 && !roles[b] ? 2 : roles[b] === 2 && !roles[a] ? -2 : 0;
+        if (!direction) continue;
+        buffers.signalDirections[e] = direction;
+        roles[direction > 0 ? b : a] = 3;
+        this.signal.relays++;
+      }
+    }
+    buffers.core.geometry.attributes.aSignalRole!.needsUpdate = true;
+    buffers.lines.geometry.attributes.aSignalDirection!.needsUpdate = true;
     buffers.core.instanceColor!.needsUpdate = true;
     buffers.core.geometry.attributes.aMinRadius!.needsUpdate = true;
     const halo = buffers.halos.geometry.attributes;
@@ -584,7 +666,27 @@ export class VaultGraphRenderer {
     const element = this.ctx.gl.domElement;
     // Narrow stages (phones) see less sideways: back off so neighbours stay in view.
     const aspect = Math.max(0.5, Math.min(1, element.clientWidth / Math.max(1, element.clientHeight)));
-    const distance = Math.min(700, Math.max(140, this.radius * 1.1, buffers.looks[index]!.radius * 30) / aspect);
+    let distance = Math.min(700, Math.max(140, this.radius * 1.1, buffers.looks[index]!.radius * 30) / aspect);
+    // Keep the travelling signal in the usable viewport as the camera centres
+    // on a note. Resolve in camera space once per selection, never per frame.
+    if (this.options.dimensions !== 2 && this.signal?.origin === index && this.signal.cascade) {
+      const width = element.clientWidth, height = element.clientHeight;
+      const insets = graphViewportInsets(width, globalThis.innerWidth);
+      const tangent = Math.tan(camera.getEffectiveFOV() * Math.PI / 360);
+      const horizontal = tangent * Math.max(0.2, (width - 36) / Math.max(1, height));
+      const up = tangent * Math.max(0.2, 1 - 2 * (insets.top + 18) / Math.max(1, height));
+      const down = tangent * Math.max(0.2, 1 - 2 * (insets.bottom + 18) / Math.max(1, height));
+      const inverse = camera.quaternion.clone().invert();
+      const offset = new Vector3();
+      // A distant outlier must not pull a zoomed-in camera out to the entire vault.
+      const limit = Math.min(5000, Math.max(distance * 2, camera.position.distanceTo(orbit.target) * 1.25));
+      for (let i = 0; i < buffers.count; i++) {
+        if (buffers.signalRoles[i]! < 2) continue;
+        offset.fromArray(buffers.display, i * 3).sub(at).applyQuaternion(inverse);
+        const extent = Math.max(Math.abs(offset.x) / horizontal, offset.y / up, -offset.y / down);
+        distance = Math.max(distance, Math.min(limit, offset.z + extent));
+      }
+    }
     this.userMoved = true;
     this.fly = {
       from: camera.position.clone(), to: at.clone().addScaledVector(toward, distance), fromTarget: orbit.target.clone(), toTarget: at,
@@ -667,9 +769,16 @@ export class VaultGraphRenderer {
     return nearest;
   }
 
+  private startSignal(origin: number, cascade = false) {
+    if (!this.buffers || !this.options || this.options.reducedMotion || document.hidden || !this.options.mask[origin]) return;
+    this.signal = { origin, start: performance.now(), cascade, relays: 0 };
+    this.buffers.signal.value = 0;
+  }
+
   private setHovered(index: number | null) {
     if (index === this.hovered) return;
     this.hovered = index;
+    if (index !== null) this.startSignal(index);
     this.ctx.gl.domElement.style.cursor = index === null ? '' : 'pointer';
     this.restyle();
   }
@@ -727,7 +836,11 @@ export class VaultGraphRenderer {
     this.clearDrag();
     if (drag.moved) {
       this.sim?.send(command({ type: 'release', index: drag.index }));
-    } else if (event.type === 'pointerup') this.options?.onSelect(drag.index);
+    } else if (event.type === 'pointerup') {
+      this.startSignal(drag.index, true);
+      this.restyle();
+      this.options?.onSelect(drag.index);
+    }
   }
 
   /** Centre and outer radius of the shown notes (90th percentile distance, so a few strays do not shrink the view). */
@@ -776,6 +889,16 @@ export class VaultGraphRenderer {
     const buffers = this.buffers, options = this.options;
     if (!buffers || !options) return;
     const { camera, invalidate, gl, scene } = this.ctx;
+    if (this.signal) {
+      const progress = (performance.now() - this.signal.start) / SIGNAL_MS;
+      if (progress >= (this.signal.relays ? RELAY_END : 1) || document.hidden) {
+        buffers.signal.value = -1;
+        this.signal = null;
+      } else {
+        buffers.signal.value = Math.max(0, progress);
+        invalidate();
+      }
+    }
     buffers.lineMaterial.resolution.set(size.width, size.height);
     (buffers.core.material as ShaderMaterial).uniforms.uViewportHeight!.value = size.height;
     const dt = Math.min(delta, 0.1);
@@ -807,7 +930,7 @@ export class VaultGraphRenderer {
       orbit.update();
       if (t >= 1) this.fly = null; else invalidate();
     } else if (orbit && !this.userMoved && this.hasFrame) {
-      const insets = graphViewportInsets(size.width);
+      const insets = graphViewportInsets(size.width, globalThis.innerWidth);
       const usableHeight = Math.max(80, size.height - insets.top - insets.bottom);
       const aspect = Math.max(0.45, Math.min(1, (size.width - 24) / usableHeight));
       const want = (this.radius / Math.sin(fovRad / 2)) / aspect * .95 * size.height / usableHeight + 20;
@@ -878,7 +1001,7 @@ export class VaultGraphRenderer {
     }
     const tier = QUALITY_TIERS[this.quality.tier]!;
     const phone = size.width < 600;
-    const insets = graphViewportInsets(size.width);
+    const insets = graphViewportInsets(size.width, globalThis.innerWidth);
     const usableHeight = Math.max(80, size.height - insets.top - insets.bottom);
     const aspect = Math.max(.45, Math.min(1, (size.width - 24) / usableHeight));
     const fitDistance = (this.radius / Math.sin(this.ctx.camera.fov * Math.PI / 360)) / aspect * .95 * size.height / usableHeight + 20;

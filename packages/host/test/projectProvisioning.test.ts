@@ -217,6 +217,22 @@ describe('project provisioning host API (ADR 0099)', () => {
     expect(state.sessions.find(item => item.id === session.id)?.workspaceId).toBeNull();
   });
 
+  it('binds the reviewed agent profile revision to new project registration', async () => {
+    const ctx = await setup();
+    const preset = await ctx.host.saveOperatingProfile!({ name: 'Planning', defaults: { model: 'model-a' } });
+    const input = { mode: 'create' as const, parentPath: ctx.projectsParent, folderName: 'sample-project', gitInit: false,
+      connectionId: ctx.connectionId, operatingProfileId: preset.id };
+    const stale = await ctx.host.previewProjectProvision!(input);
+    expect(stale.operatingProfile).toEqual({ id: preset.id, revision: 1, name: preset.name });
+    await ctx.host.saveOperatingProfile!({ id: preset.id, name: preset.name, expectedRevision: 1, defaults: { model: 'model-b' } });
+    await expect(ctx.host.applyProjectProvision!({ reviewId: stale.reviewId })).rejects.toThrow(/changed since review/i);
+    await expect(stat(stale.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const preview = await ctx.host.previewProjectProvision!(input);
+    const receipt = await ctx.host.applyProjectProvision!({ reviewId: preview.reviewId });
+    expect(receipt.workspace?.operatingProfileId).toBe(preset.id);
+    expect((await ctx.host.createSession(receipt.workspace!.id)).options?.model).toBe('model-b');
+  });
+
   it('creates projects for none, basic-readme, and node-ts-minimal templates with safe git init and empty-dir reuse', async () => {
     const ctx = await setup();
 

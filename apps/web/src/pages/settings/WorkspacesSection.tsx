@@ -8,6 +8,7 @@ import { draftFromWorkspace, emptyWorkspaceDraft, isValid, toWorkspaceInput, val
 import { permissionsLabel } from '../../setup/permissions';
 import { WorkspaceForm } from '../../setup/WorkspaceForm';
 import { Icon } from '../../ui/Icon';
+import { Select } from '../../ui/Select';
 import { DeleteConfirmation } from '../../ui/DeleteConfirmation';
 import { TeamSetupDialog } from '../../office/TeamSetupDialog';
 import { teamSupported, workspaceTeamSupported } from '../../office/team';
@@ -48,6 +49,8 @@ function WorkspaceEditor({ t, agents, picker, state, onState, editGateFor, onEdi
   useEffect(() => { if (editGateFor) onEditGateHandled?.(); }, [editGateFor, onEditGateHandled]);
   const [attempted, setAttempted] = useState(false);
   const [connectionEdited, setConnectionEdited] = useState(false);
+  const [initialProfileId, setInitialProfileId] = useState('');
+  const canAssignProfile = draft && !draft.id && draft.mode !== 'observe' && draft.runtimeId !== 'hermes';
   const [busy, setBusy] = useState(false);
   const validationPending = useRef(false);
   const [validating, setValidating] = useState(false);
@@ -87,12 +90,13 @@ function WorkspaceEditor({ t, agents, picker, state, onState, editGateFor, onEdi
     if (!draft) return;
     setAttempted(true);
     if (!isValid(validateWorkspace(draft))) return;
-    const next = await agents.saveWorkspace(workspaceProfileInput(toWorkspaceInput(draft), state.workspaces.find(item => item.id === draft.id), connectionEdited));
+    const input = workspaceProfileInput(toWorkspaceInput(draft), state.workspaces.find(item => item.id === draft.id), connectionEdited);
+    const next = await agents.saveWorkspace(canAssignProfile && initialProfileId ? { ...input, operatingProfileId: initialProfileId } : input);
     if (!active()) return;
     onState(next); setDraft(null);
   });
 
-  const edit = (next: WorkspaceDraft) => { if (owner.current.busy || !owner.current.active) return; setAttempted(false); setConnectionEdited(false); setError(null); setConfirming(null); setDraft(next); };
+  const edit = (next: WorkspaceDraft) => { if (owner.current.busy || !owner.current.active) return; setAttempted(false); setConnectionEdited(false); setInitialProfileId(''); setError(null); setConfirming(null); setDraft(next); };
   const changeDraft = (next: WorkspaceDraft) => { if (owner.current.busy || !owner.current.active) return; if (next.connectionId !== draft?.connectionId) setConnectionEdited(true); setDraft(next); };
 
   return (
@@ -109,6 +113,10 @@ function WorkspaceEditor({ t, agents, picker, state, onState, editGateFor, onEdi
         <form className="editor" aria-label={draft.id ? t.settings.editing(draft.name) : t.settings.addWorkspace} onSubmit={event => { event.preventDefault(); void save(); }}>
           <fieldset disabled={busy} className="workspace-editor-fields"><WorkspaceForm t={t} agents={agents} picker={picker} draft={draft} onChange={changeDraft} onValidationBusyChange={validationChanged} connections={state.connections} runtimes={runtimes}
             runtimesReady={runtimesReady} onRecheckRuntimes={refreshRuntimes} showAllErrors={attempted} showGate={showGate} focusGate={focusGateId !== undefined && draft.id === focusGateId} /></fieldset>
+          {canAssignProfile && profileCatalog?.agents === agents && profileCatalog.profiles.length > 0 &&
+            <div className="field"><Select label={t.operatingProfiles.assignment} disabled={busy} value={initialProfileId}
+              options={[{ value: '', label: t.operatingProfiles.noProfile }, ...profileCatalog.profiles.map(profile => ({ value: profile.id, label: profile.name, description: profile.purpose }))]}
+              onChange={setInitialProfileId} /></div>}
           {!connectionEdited && state.workspaces.some(item => item.id === draft.id && item.operatingProfileId && item.providerProfileId !== draft.connectionId) && <p role="status" className="muted small">{t.operatingProfiles.latestDefaults}</p>}
           {error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}
           <div className="actions">
@@ -130,6 +138,7 @@ function WorkspaceEditor({ t, agents, picker, state, onState, editGateFor, onEdi
                     {workspace.mode === 'observe' ? t.workspace.observe
                       : workspace.runtimeId === 'hermes' ? t.workspace.usesHermes(workspace.runtimeProfileId ?? 'default')
                       : connection ? t.settings.usesConnection(connection.name) : t.settings.missingConnection}
+                    {(workspace.mode === 'observe' || workspace.runtimeId === 'hermes') && <> · {workspaceCrossAccess(workspace) === 'isolated' ? t.workspace.crossAccess.privateVault : t.workspace.crossAccess.openVault}</>}
                     {workspace.mode === 'observe' && <> · {connection ? `${t.workspace.curator}: ${connection.name}` : t.workspace.noCurator}</>}
                     {workspace.mode !== 'observe' && <> · {permissionsLabel(t, workspace.runtimeId, workspace.permissions)}
                       {workspace.runtimeId !== 'hermes' && <> · {t.workspace.crossAccess.heading}: {t.workspace.crossAccess.modes[workspaceCrossAccess(workspace)]}</>}</>}

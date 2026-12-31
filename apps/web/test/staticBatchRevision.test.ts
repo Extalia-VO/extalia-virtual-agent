@@ -2,6 +2,7 @@ import type * as ReactTypes from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Scene } from 'three';
 import { StaticCampusBatch, useStaticBatchRevision } from '../src/office/scene/StaticCampusBatch';
+import { mergedOccluderDraw } from '../src/office/scene/interiorVisibility';
 import { ModelBatchController } from '../src/office/scene/ModelInstanceBatches';
 
 const lifecycle = vi.hoisted(() => ({ root: null as Group | null, revision: 0,
@@ -34,7 +35,7 @@ describe('static batches follow asynchronous visual replacements', () => {
       tree.props.value();
       if (typeof cleanup === 'function') cleanup();
       StaticCampusBatch({ children: null }); cleanup = lifecycle.effect!();
-      expect(lifecycle.deps).toEqual([false, 1]);
+      expect(lifecycle.deps).toEqual([false, 1, true]);
       expect(parent.children[0]).toBe(wrapper);
       expect(parent.userData.staticBatchStats.mergedMeshes).toBe(0);
       expect(a.visible).toBe(true); expect(a.userData.officeBatchSource).toBeUndefined();
@@ -56,6 +57,54 @@ describe('static batches follow asynchronous visual replacements', () => {
       expect(parent.userData.staticBatchStats.mergedMeshes).toBe(0);
       expect(nested.children.every(child => child.visible)).toBe(true);
     } finally { if (typeof cleanup === 'function') cleanup(); if (typeof innerCleanup === 'function') innerCleanup(); geometry.dispose(); material.dispose(); }
+  });
+
+  it('leaves cold floor originals available for static recovery before the next instance scan', () => {
+    const scene = new Scene(), detail = new Group(), floor = new Group(), assembly = new Group();
+    detail.userData.officeDetailedInteriors = true;
+    floor.name = 'furnished-floor-2';
+    assembly.userData.interiorAuthored = true;
+    scene.add(detail); detail.add(floor); floor.add(assembly);
+    const geometry = new BoxGeometry(2, 2, .1), material = new MeshStandardMaterial();
+    const frame = new Mesh(geometry, material);
+    frame.name = 'office-solid-wall';
+    const other = frame.clone();
+    other.position.x = 4;
+    const moving = new Group();
+    moving.userData.officeDynamic = true;
+    moving.add(new Mesh(geometry, material), new Mesh(geometry, material));
+    assembly.add(frame, other, moving);
+    lifecycle.root = assembly;
+    const controller = new ModelBatchController(scene);
+    const render = (time: number) => { scene.updateMatrixWorld(true); controller.update(time); };
+    let cleanup: void | (() => void) = undefined;
+    try {
+      StaticCampusBatch({ children: null }); cleanup = lifecycle.effect!();
+      render(0);
+      expect(scene.userData.modelInstanceBatchStats.sources).toBe(2);
+      const firstDraw = mergedOccluderDraw.get(frame)?.draw;
+      expect(firstDraw).toBeDefined();
+      floor.visible = false;
+      if (typeof cleanup === 'function') cleanup();
+      StaticCampusBatch({ children: null, resident: false }); cleanup = lifecycle.effect!();
+      render(9000);
+      expect(mergedOccluderDraw.has(frame)).toBe(false);
+      expect(scene.userData.modelInstanceBatchStats.sources).toBe(0);
+      expect(frame.visible).toBe(true);
+      expect(other.visible).toBe(true);
+
+      floor.visible = true;
+      StaticCampusBatch({ children: null }); cleanup = lifecycle.effect!();
+      render(9016);
+      expect(assembly.userData.staticBatchStats.mergedMeshes).toBe(2);
+      expect(mergedOccluderDraw.get(frame)).toBeDefined();
+      expect(mergedOccluderDraw.get(frame)?.draw).not.toBe(firstDraw);
+      expect(scene.userData.modelInstanceBatchStats.visibleInstances).toBe(2);
+    } finally {
+      controller.dispose();
+      if (typeof cleanup === 'function') cleanup();
+      geometry.dispose(); material.dispose();
+    }
   });
 
   it('notifies the nearest owner only when the visual snapshot changes', () => {

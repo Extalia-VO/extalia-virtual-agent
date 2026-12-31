@@ -15,6 +15,7 @@ import type { NativeImportService, NativeObservationRef, ObservedRead } from './
 import { sessionContext } from './sessionContext.js';
 import { checkSessionId, newSessionId } from './sessions.js';
 import { describeToolCall, latestTurn, toolStateBody, transcriptEvents } from './transcriptEvents.js';
+import { readClaudeTeamEvidence } from './claudeTeamEvidence.js';
 import { ObservedImageStore } from './observedToolImages.js';
 
 /** Sessions the user picked by hand. */
@@ -33,7 +34,7 @@ const MAX_IGNORE_FOLDERS = 50;
 export const OBSERVED_ACTIVITY_LIVE_MS = 2 * 60_000;
 const TASK_HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_ACTIVITY_ACTORS = 256;
-interface LiveActorActivity { at: number; running: boolean; waiting?: boolean; asyncInput?: boolean; terminal?: boolean }
+interface LiveActorActivity { at: number; running: boolean; waiting?: boolean; approval?: boolean; asyncInput?: boolean; terminal?: boolean }
 
 
 /** Validated ignored folders: absolute or `~`-relative, without trailing separators, deduplicated. Throws for invalid input. */
@@ -130,6 +131,8 @@ interface Live {
   internalSuggestion?: boolean;
   /** Ephemeral only: populated from new accepted reports, never restored from saved history. */
   activity?: Map<string, LiveActorActivity>;
+  claudeQueue?: ObservedRead['claudeQueue'];
+  claudeGoal?: ObservedRead['claudeGoal'];
   userInput?: { fingerprint: string; evidence: CodexUserInputEvidence };
   snapshot?: PortableSession; steps?: TranscriptStep[]; eventIds?: Set<string>; lastEventAt?: string; taskHeartbeatAt?: string;
   revision: string; eventRevision?: string; sourceRevision?: string; status: 'watching' | 'paused' | 'unavailable'; lastCheckedAt?: string; error?: string;
@@ -287,15 +290,17 @@ function advanceLiveActivity(live: Live, events: readonly ExtaliaEvent[], now: n
     if (terminal) next = { at, running: false, terminal: true };
     else if (body.type === 'agent.state' || body.type === 'subagent.state') {
       const waiting = body.state === 'waiting' || body.phase === 'input' || body.phase === 'approval';
-      next = { at, running: !waiting && ['thinking', 'working', 'delegating'].includes(body.state), ...(waiting ? { waiting: true } : {}), ...(prior?.terminal && body.state === 'idle' ? { terminal: true } : {}) };
+      next = { at, running: !waiting && ['thinking', 'working', 'delegating'].includes(body.state), ...(waiting ? { waiting: true } : {}),
+        ...(body.phase === 'approval' ? { approval: true } : {}), ...(prior?.terminal && body.state === 'idle' ? { terminal: true } : {}) };
     } else if (body.type === 'prompt.submitted') next = { at, running: true };
     else if (body.type === 'tool.started') {
       // Codex's async question returns an acknowledgement before the user answers.
       const asyncInput = /(?:^|\.)request_user_input_async$/.test(body.tool);
       const waiting = asyncInput || prior?.at === at && prior.waiting;
-      next = { at, running: !waiting, ...(waiting ? { waiting: true } : {}), ...(asyncInput ? { asyncInput: true } : {}) };
+      next = { at, running: !waiting, ...(waiting ? { waiting: true } : {}),
+        ...(prior?.at === at && prior.approval ? { approval: true } : {}), ...(asyncInput ? { asyncInput: true } : {}) };
     }
-    else if (body.type === 'approval.requested') next = { at, running: false, waiting: true };
+    else if (body.type === 'approval.requested') next = { at, running: false, waiting: true, approval: true };
     else if (body.type === 'tool.completed' || body.type === 'model.completed' || body.type === 'approval.resolved') {
       // Completion is continuation evidence only inside an already known live turn.
       if (prior && !prior.terminal && !prior.asyncInput && (prior.running || prior.waiting)) next = { at, running: true };
@@ -669,6 +674,48 @@ export class Observations {
     if (!record || record.reference.sourceId !== 'codex') return undefined;
     return { threadId: record.reference.nativeSessionId, watching: record.watching, ...(record.projectPath ? { cwd: record.projectPath } : {}) };
   }
+  hasPendingApproval(id: string): boolean {
+    return [...(this.live.get(id)?.activity?.values() ?? [])].some(actor => actor.approval === true);
+  }
+  claudeQueueSnapshot(id: string, { fresh = false } = {}) {
+    const record = this.records.find(item => item.id === id), live = this.live.get(id);
+    if (this.labelsOnly() || record?.reference.sourceId !== CLAUDE_SOURCE || !record.watching || live?.status !== 'watching') return;
+    let { claudeQueue, claudeGoal, lastCheckedAt: observedAt } = live;
+    if (fresh) {
+      // Validate the exact journal without running discovery or publishing transcript changes.
+      if (!record.reference.path) return;
+      try {
+        const revision = this.source.observationRevision(record.reference);
+        if (revision !== live.sourceRevision) {
+          const read = this.source.readObservation(record.reference);
+          if (read.session.workspace?.projectLocation !== record.projectPath
+            || revision !== this.source.observationRevision(record.reference)) return;
+          ({ claudeQueue, claudeGoal } = read);
+        } else if (live.snapshot?.workspace?.projectLocation !== record.projectPath) {
+          return;
+        }
+        observedAt = new Date().toISOString();
+      } catch { return undefined; }
+    }
+    if (!claudeQueue && claudeGoal === undefined) return;
+    return { items: structuredClone(claudeQueue ?? []), ...(!claudeQueue ? { queueUnavailable: true } : {}), observedAt,
+      ...(claudeGoal !== undefined ? { goal: structuredClone(claudeGoal) } : {}) };
+  }
+  /** Host-only evidence for a freshly dispatched prompt on the exact watched Claude session. */
+  claudeTeamEvidence(id: string, threadId: string, messageId: string, text: string): boolean {
+    const record = this.records.find(item => item.id === id), live = this.live.get(id);
+    if (this.closed || this.labelsOnly() || record?.reference.sourceId !== CLAUDE_SOURCE || !record.watching
+      || live?.status !== 'watching' || record.reference.nativeSessionId !== threadId || !record.projectPath
+      || live.snapshot?.workspace?.projectLocation !== record.projectPath
+      || this.resolveWatchedSessionId(CLAUDE_SOURCE, threadId) !== id) return false;
+    const projectPath = record.projectPath;
+    return readClaudeTeamEvidence(record.reference.path, threadId, messageId, text, () => {
+      const source = this.source.cliResumeSource(record.reference);
+      if (source?.family !== 'claude' || source.nativeSessionId !== threadId || source.cwd !== realpathSync(projectPath)) return;
+      return projectPath;
+    });
+  }
+
   codexQueueTarget(id: string) {
     const record = this.records.find(item => item.id === id);
     if (!record || record.reference.sourceId !== 'codex') return undefined;
@@ -754,7 +801,7 @@ export class Observations {
         if (options.labelsOnly) {
           this.settings.labelsOnly = true;
           this.imageStores.clear();
-          for (const live of this.live.values()) delete live.userInput;
+          for (const live of this.live.values()) { delete live.userInput; delete live.claudeQueue; delete live.claudeGoal; }
           for (const live of this.live.values()) if (live.hook) {
             live.hook.events = live.hook.events.flatMap(event => {
               const body = privateMeeting(event.body);
@@ -764,8 +811,8 @@ export class Observations {
         }
         else {
           delete this.settings.labelsOnly;
-          // Restore discarded question metadata through the next ordinary read, even if the rollout stayed idle.
-          if (wasPrivate) for (const record of this.records) if (record.reference.sourceId === 'codex') {
+          // Restore discarded questions and queue metadata on the next read, even for idle transcripts.
+          if (wasPrivate) for (const record of this.records) if (record.reference.sourceId === 'codex' || record.reference.sourceId === CLAUDE_SOURCE) {
             const live = this.live.get(record.id);
             if (live) delete live.sourceRevision;
           }
@@ -1161,7 +1208,10 @@ export class Observations {
     const outputChanged = this.transcriptOutput(record, current.snapshot, snapshot);
     const changed = classificationChanged || read.internalSuggestion !== current.internalSuggestion || outputChanged || identityChanged || reconciledHook || syntheticEmitted || revision !== current.revision || eventRevision !== current.eventRevision || current.status !== 'watching' || fresh.length > 0 || lastEventAt !== current.lastEventAt || digest(userInput ?? null) !== digest(current.userInput ?? null);
     const activity = current.activity;
-    this.live.set(record.id, { ...(read.internalSuggestion === undefined ? {} : { internalSuggestion: read.internalSuggestion }), ...(activity ? { activity } : {}), ...(userInput ? { userInput } : {}), snapshot, steps, eventRevision, eventIds: new Set(events.map(event => event.id)), ...(lastEventAt ? { lastEventAt } : {}), ...(taskHeartbeatAt ? { taskHeartbeatAt } : {}),
+    const showClaude = !this.labelsOnly() && record.reference.sourceId === CLAUDE_SOURCE;
+    const claudeQueue = showClaude ? read.claudeQueue : undefined;
+    const claudeGoal = showClaude ? read.claudeGoal : undefined;
+    this.live.set(record.id, { ...(claudeGoal !== undefined ? { claudeGoal } : {}), ...(claudeQueue ? { claudeQueue } : {}), ...(read.internalSuggestion === undefined ? {} : { internalSuggestion: read.internalSuggestion }), ...(activity ? { activity } : {}), ...(userInput ? { userInput } : {}), snapshot, steps, eventRevision, eventIds: new Set(events.map(event => event.id)), ...(lastEventAt ? { lastEventAt } : {}), ...(taskHeartbeatAt ? { taskHeartbeatAt } : {}),
       revision, ...(sourceRevision ? { sourceRevision } : {}), status: 'watching', lastCheckedAt, ...(latest ? { hook: latest } : {}) });
     if (record.watching && current.eventIds) advanceLiveActivity(this.live.get(record.id)!, publishable, Date.now());
     const identities = latest ? this.identities(record, latest, events) : [];
@@ -1266,7 +1316,7 @@ export class Observations {
       for (const item of selected) {
         if (item.session.messages.length > 5000 || Buffer.byteLength(JSON.stringify(item.session)) > MAX_SNAPSHOT_BYTES) throw new Error('This history is too large for live observation. Import it instead.');
       }
-      for (const { reference, session, steps, model, context, activeTaskAt, activeTaskCallIds } of selected) {
+      for (const { reference, session, steps, model, context, activeTaskAt, activeTaskCallIds, claudeQueue, claudeGoal } of selected) {
         let record = this.records.find(item => sameSession(item.reference, reference));
         const created = !record;
         if (!record) {
@@ -1279,7 +1329,7 @@ export class Observations {
         record.reference = reference;
         // Picking a session by hand keeps it out of the automatic LRU.
         record.watching = true; delete record.auto;
-        await this.update(record, { session, steps, ...(model ? { model } : {}), ...(context ? { context } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) }, undefined, created);
+        await this.update(record, { session, steps, ...(claudeGoal !== undefined ? { claudeGoal } : {}), ...(claudeQueue ? { claudeQueue } : {}), ...(model ? { model } : {}), ...(context ? { context } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) }, undefined, created);
       }
       await this.save();
     });
@@ -1517,7 +1567,9 @@ export class Observations {
       if (record.watching !== watching) this.invalidateControl(record);
       record.watching = watching;
       const live = this.live.get(id)!;
-      if (!watching) delete live.activity;
+      if (!watching && live.activity) {
+        for (const [actor, activity] of live.activity) if (!activity.approval) live.activity.delete(actor);
+      }
       this.live.set(id, { ...live, status: watching ? 'watching' : 'paused', error: undefined });
       await this.save(); this.notify(record);
     }).then(async () => { if (watching) await this.refresh(); });

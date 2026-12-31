@@ -1,9 +1,56 @@
-.office-render-stats {
+/* The camera label wraps as a unit, independent of FPS digits and language.
+   Leave the agents panel clear and let drags through unused space reach the scene. */
+.office-status-strip {
   position: absolute;
-  z-index: 1;
+  z-index: 21;
   top: 8px;
   left: 8px;
-  padding: 3px 6px;
+  right: calc(min(280px, 38%) + 24px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  pointer-events: none;
+}
+
+.office-stage.has-board:has(.office-status-strip) .office-board { top: 50px; }
+.office-stage.has-board:has(.office-status-strip > :is(.office-follow-status, .office-camera-countdown)) .office-board { top: 88px; }
+
+@media (max-width: 700px) {
+  .office-status-strip { right: 8px; }
+  .office-stage:has(.office-status-strip > :is(.office-follow-status, .office-camera-countdown)) .office-panel { top: 88px; }
+}
+
+/* Keep the level with the graphics control, away from moving room signs. */
+.office-view-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.office-stage .office-view-status .floor-label {
+  min-width: 0;
+  max-width: 158px;
+  line-height: 1.15;
+  padding: 2px 5px;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  text-wrap: balance;
+  overflow: hidden;
+}
+
+.office-render-stats {
+  flex: 0 0 auto;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px 2px 8px;
   border: 1px solid rgb(255 255 255 / 18%);
   border-radius: 5px;
   background: rgb(15 23 29 / 78%);
@@ -16,3 +63,21 @@
   pointer-events: none;
   user-select: none;
 }
+
+/* Reserve three digits so a new sample cannot push Follow onto the next line. */
+.office-render-stats > span { flex: none; min-width: 7.5ch; }
+
+.office-render-stats select {
+  min-width: 0;
+  pointer-events: auto;
+  color-scheme: dark;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  padding: 4px 2px;
+  border: none;
+  border-left: 1px solid rgb(255 255 255 / 30%);
+  cursor: pointer;
+}
+.office-render-stats option { background: #17232f; }
+.office-render-stats select:focus-visible { outline: 2px solid #9ee1ff; }

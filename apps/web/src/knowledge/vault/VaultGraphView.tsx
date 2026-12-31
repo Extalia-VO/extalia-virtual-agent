@@ -96,7 +96,7 @@ function VaultGraphLoaded({ t, overview, selectedId, onOpen, onClose, notePanel,
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('all');
   const [filters, setFilters] = useState<GraphFacetFilters>(() => ({ ...EMPTY_GRAPH_FILTERS }));
   const [appearance, setAppearance] = useState<GraphAppearance>(() => ({ ...GRAPH_PRESETS.nebula }));
-  const [dimensions, setDimensions] = useState<2 | 3>(2);
+  const [dimensions, setDimensions] = useState<2 | 3>(3);
   const [explore, setExplore] = useState(createGraphExploreState);
   const [exploreReadId, setExploreReadId] = useState<string | null>(null);
   // Keep the user's dimension preference intact during the temporary 3D tour.
@@ -271,7 +271,7 @@ function VaultGraphLoaded({ t, overview, selectedId, onOpen, onClose, notePanel,
           )}
         </div>
         <div className="segmented graph-dimensions" role="group" aria-label={k.dimensions} aria-description={explore.enabled ? k.exploreDimensions : undefined} title={explore.enabled ? k.exploreDimensions : undefined}>
-          {([2, 3] as const).map(value => <button key={value} type="button" className="chip-button" disabled={explore.enabled} aria-pressed={effectiveDimensions === value} onClick={() => setDimensions(value)}>{value}D</button>)}
+          {([3, 2] as const).map(value => <button key={value} type="button" className="chip-button" disabled={explore.enabled} aria-pressed={effectiveDimensions === value} onClick={() => setDimensions(value)}>{value}D</button>)}
         </div>
         <button type="button" className="chip-button graph-explore-toggle" aria-pressed={explore.enabled}
           onClick={() => exploreAction(explore.enabled ? { type: 'exit' } : { type: 'enter', ...(selectedVisible && selectedNode ? { nodeId: selectedNode.nodeId } : {}) })}>{k.explore}</button>

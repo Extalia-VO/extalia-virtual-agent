@@ -266,7 +266,7 @@ export function CharacterConversation({ t, language, agents, state, session, age
       <div ref={scroller} id={panelId('messages')} className="character-tab-panel" role="tabpanel" aria-labelledby={`${panelId('messages')}-tab`} hidden={editing || tab !== 'messages'}
         onScroll={event => { const element = event.currentTarget; stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>
         {!loading && items.length === 0
-          ? <div className="chat-empty"><Icon name="chat" className="empty-icon" /><h3>{t.chat.emptyTitle}</h3><p className="muted">{workspace ? t.chat.emptyLead(workspace.name) : t.chat.noWorkspace}</p></div>
+          ? <div className="chat-empty"><Icon name="chat" className="empty-icon" /><h3>{t.chat.emptyTitle}</h3><p className="muted">{workspace ? t.chat.emptyLead(workspace.name) : t.chat.unassigned.emptyLead}</p></div>
           : <MessageFileProvider key={session.id} t={t} agents={agents} workspaces={state.workspaces} workspaceId={session.workspaceId} projectPath={session.observation?.projectPath ?? session.projectLocation ?? workspace?.projectLocation}>
               <TranscriptView t={t} items={items} language={language} onDecide={decide} previewAttachment={previewAttachment} approvalsEnabled={!readOnly} />
             </MessageFileProvider>}
@@ -300,7 +300,7 @@ export function CharacterConversation({ t, language, agents, state, session, age
               : undefined}
           />
         )}
-        {!readOnly && <Composer t={t} agents={agents} session={session} workspaceId={session.workspaceId ?? ''}
+        {!readOnly && <Composer t={t} agents={agents} session={session} workspaceId={session.workspaceId}
           hermes={sessionRuntime(workspace, session) === 'hermes'} modelScopeKey={modelChoicesKey(state, workspace, session)} running={running} waiting={waiting} readOnly={false} stopping={activity.stopping} sendBlocked={workspaceReview.required}
           onSend={send} onStop={() => { void guard(async () => { await agents.cancel(session.id); refreshState(); }); }} onSessionChanged={refreshState} />}
 

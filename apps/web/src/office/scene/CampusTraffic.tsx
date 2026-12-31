@@ -7,8 +7,10 @@ import {
   ShaderMaterial, SpotLight, SRGBColorSpace, Vector3, type BufferGeometry, type Group, type InstancedMesh,
 } from 'three';
 import { sceneLocalMinutes, useSolarEnvironment, type LightOverride, type SceneSky } from './Environment';
-import { getRenderBudget, getRenderBudgetLevel, RENDER_BUDGET_LEVELS } from './environment/renderBudget';
-import { createMobilityFallbackModels, disposeMobilityLibrary, USED_MOBILITY_MODELS, useCampusMobilityModels, type MobilityGeometry, type MobilityWheels } from './CampusMobilityModels';
+import { getRenderBudget, getEffectiveRenderBudgetLevel, RENDER_BUDGET_LEVELS } from './environment/renderBudget';
+import { compactBody, compactWheel, mobilityRadius, NeighborhoodView } from './environment/neighborhoodLod';
+import { overviewFlags } from './environment/overviewLod';
+import { createMobilityFallbackModels, createOverviewBody, createOverviewWheel, disposeMobilityLibrary, USED_MOBILITY_MODELS, useCampusMobilityModels, type MobilityGeometry, type MobilityWheels } from './CampusMobilityModels';
 import {
   CYCLE_SHELTER, DAILY_CATALOG, EV_CHARGERS, FORCED_THEME_DENSITY, MOBILITY_MODELS, PARKED_VEHICLES, ROTATION_SEED, TRAFFIC_LANES, VEHICLE_SPECS,
   isMobilityVehicle, trafficDensity, wheelSpin,
@@ -157,8 +159,8 @@ function buildNetwork(sim: Pick<TrafficSim, 'parking' | 'input'>, seconds: numbe
   return net;
 }
 function createTrafficSim(): TrafficSim {
-  const parking = createParkingSim(ROTATION_SEED), level = getRenderBudgetLevel();
-  const input = { density: FORCED_THEME_DENSITY.day, cap: trafficCarCap(level), headroom: trafficHeadroom(level),
+  const parking = createParkingSim(ROTATION_SEED), level = getEffectiveRenderBudgetLevel();
+  const input = { density: FORCED_THEME_DENSITY.day, cap: getRenderBudget().trafficCars, headroom: MANEUVER_LOTS.length * lotManeuverCap(getRenderBudget().trafficCars),
     obstacles: parking.lots.flatMap(lot => lot.maneuvers.map(maneuver => maneuver.pose)) };
   const sim = { parking, input } as TrafficSim;
   const net = buildNetwork(sim, WARMUP);
@@ -193,7 +195,7 @@ function collectLights(sim: TrafficSim) {
 function syncParkingOptions(sim: TrafficSim, reducedMotion: boolean) {
   const options = sim.parkingOptions, traffic = options.traffic;
   options.minutes = sim.minutes; options.density = sim.density; options.reducedMotion = reducedMotion;
-  options.cap = lotManeuverCap(trafficCarCap(sim.level));
+  options.cap = lotManeuverCap(sim.input.cap);
   traffic.count = sim.net.count; traffic.seconds = sim.seconds; traffic.density = sim.density;
   return options;
 }
@@ -208,10 +210,10 @@ function stepTraffic(sim: TrafficSim, stamp: number, delta: number, hidden: bool
     sim.density = sim.densityOverride ?? trafficDensityFor(sim.sky, minutes);
     sim.minutes = lotMinutesFor(sim.sky, minutes);
   }
-  const level = getRenderBudgetLevel();
+  const level = getEffectiveRenderBudgetLevel();
   if (level !== sim.level) sim.level = level;
   const input = sim.input;
-  input.density = sim.density; input.cap = trafficCarCap(level); input.headroom = trafficHeadroom(level);
+  input.density = sim.density; input.cap = getRenderBudget().trafficCars; input.headroom = MANEUVER_LOTS.length * lotManeuverCap(input.cap);
   if (reducedMotion) {
     // Reduced motion: empty roads (the network holds still) and settled lots.
     hideTrafficNetwork(sim.net);
@@ -250,18 +252,23 @@ function visibleInHierarchy(object: Object3D | null): boolean {
   return object !== null;
 }
 
-function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometry: MobilityGeometry; sim: TrafficSim }) {
+function MobilityBatch({ model, geometry, sim, view }: { model: MobilityModel; geometry: MobilityGeometry; sim: TrafficSim; view: NeighborhoodView }) {
   const { state, lightOverride, reducedMotion } = useSolarEnvironment();
   const body = useRef<InstancedMesh>(null), lamp = useRef<InstancedMesh>(null), wheel = useRef<InstancedMesh>(null);
   const group = useRef<Group>(null);
   const config = instances.get(model)!;
-  const fixed = config.fixed.length, parked = fixed + config.lot, count = parked + config.moving;
+  const parked = config.fixed.length + config.lot, count = parked + config.moving;
   const hubs = geometry.wheels?.hubs ?? [];
+  const smallBody = useMemo(() => geometry.wheels ? createOverviewBody(geometry.body) : null, [geometry]);
+  useEffect(() => () => smallBody?.dispose(), [smallBody]);
+  const bounds = useMemo(() => Math.max(mobilityRadius(geometry), smallBody ? mobilityRadius({ ...geometry, body: smallBody }) : 0), [geometry, smallBody]);
+  const smallWheel = useMemo(() => geometry.wheels ? createOverviewWheel(geometry.wheels) : null, [geometry]);
+  useEffect(() => () => smallWheel?.dispose(), [smallWheel]);
   const scratch = useMemo(() => new Object3D(), []);
   const wheelScratch = useMemo(() => new Matrix4(), []);
   // Car key drawn in each dynamic slot (its tone is re-applied only when that changes), the lot
   // layout version last packed, how many parked lot cars precede the moving ones, and the dynamic count.
-  const slots = useMemo(() => ({ ids: new Int32Array(count).fill(-1), version: -1, statics: 0, used: -1 }), [count]);
+  const slots = useMemo(() => ({ ids: new Int32Array(count).fill(-1), version: -1, revision: -1, statics: 0, used: -1 }), [count]);
   const lampGeometry = useMemo(() => createMobilityLampGeometry(geometry.lamp, model, parked, config.moving), [geometry.lamp, model, parked, config]);
   useEffect(() => () => lampGeometry.dispose(), [lampGeometry]);
   const materials = useMemo(() => {
@@ -299,8 +306,9 @@ function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometr
   };
 
   /**
-   * Pack this model's cars after the fixed slots: parked lot cars (re-packed only when the lots'
-   * layout changes), then manoeuvring lot cars, then traffic; draw only the used slots.
+   * Pack the visible prefix (fixtures, then parked cars) only when the view or lots change.
+   * Moving instances follow. Keep body, lamp and wheel slots in lockstep, independent
+   * of the light pools and spots, whose beams can extend into view from off screen.
    */
   const update = () => {
     const bodies = body.current, lamps = lamp.current;
@@ -309,25 +317,44 @@ function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometr
     const emission = lampGeometry.getAttribute('mobilityEmission') as InstancedBufferAttribute;
     const reverse = lampGeometry.getAttribute('mobilityReverse') as InstancedBufferAttribute;
     const parking = sim.parking, radius = geometry.wheels?.radius ?? 0;
-    let slot = fixed, recoloured = false;
-    const repack = slots.version !== parking.version;
+    if (smallBody) {
+      const diameter = 2 * geometry.body.boundingSphere!.radius * view.pixelsPerMetre;
+      bodies.geometry = overviewFlags.detailCull && compactBody(diameter, bodies.geometry === smallBody) ? smallBody : geometry.body;
+    }
+    if (wheel.current && geometry.wheels && smallWheel) {
+      const useSmall = overviewFlags.detailCull && compactWheel(2 * radius * view.pixelsPerMetre, wheel.current.geometry === smallWheel);
+      wheel.current.geometry = useSmall ? smallWheel : geometry.wheels.geometry;
+    }
+    let slot = 0, recoloured = false;
+    const repack = slots.revision !== view.revision || slots.version !== parking.version;
     if (repack) {
+      slots.revision = view.revision;
       slots.version = parking.version;
+      for (const vehicle of config.fixed) {
+        if (!view.visible(vehicle.x, vehicle.y, vehicle.z, bounds)) continue;
+        place(slot, vehicle.x, vehicle.y, vehicle.z, vehicle.yaw);
+        setWheels(slot, scratch.matrix, 0);
+        emission.setX(slot, isMobilityVehicle(model) ? 0 : 1); brake.setX(slot, 0); reverse.setX(slot, 0);
+        bodies.setColorAt(slot, toneColour(vehicle.tone)); slots.ids[slot] = -1; recoloured = true;
+        slot++;
+      }
       for (const lot of parking.lots) for (let b = 0; b < lot.lot.bays.length && slot < parked; b++) {
         if (parkedAt(lot, b) !== model) continue;
         const bay = lot.lot.bays[b]!;
+        if (!view.visible(bay.x, lot.lot.top + .015, bay.z, bounds)) continue;
         place(slot, bay.x, lot.lot.top + .015, bay.z, bay.yaw);
         setWheels(slot, scratch.matrix, 0);
         emission.setX(slot, 0); brake.setX(slot, 0); reverse.setX(slot, 0);
         bodies.setColorAt(slot, toneColour(lot.tones[b]!)); slots.ids[slot] = -1; recoloured = true;
         slot++;
       }
-      slots.statics = slot - fixed;
-    } else slot += slots.statics;
+      slots.statics = slot;
+    } else slot = slots.statics;
     const dynamicStart = slot;
     for (const lot of parking.lots) for (const maneuver of lot.maneuvers) {
       const pose = maneuver.pose;
       if (!pose.visible || pose.model !== model || slot >= parked) continue;
+      if (!view.visible(pose.x, pose.y, pose.z, bounds)) continue;
       place(slot, pose.x, pose.y, pose.z, pose.yaw);
       setWheels(slot, scratch.matrix, wheelSpin(pose.distance, radius));
       emission.setX(slot, pose.lit); brake.setX(slot, pose.stopped ? 1 : 0); reverse.setX(slot, pose.reverse ? 1 : 0);
@@ -338,6 +365,7 @@ function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometr
     for (let i = 0; i < sim.net.count && slot < count; i++) {
       const pose = sim.net.poses[i]!;
       if (pose.model !== model) continue;
+      if (!view.visible(pose.x, pose.y, pose.z, bounds)) continue;
       place(slot, pose.x, pose.y, pose.z, pose.yaw);
       setWheels(slot, scratch.matrix, wheelSpin(pose.distance, radius));
       emission.setX(slot, 1); brake.setX(slot, pose.stopped ? 1 : 0); reverse.setX(slot, 0);
@@ -358,13 +386,8 @@ function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometr
   useLayoutEffect(() => {
     if (!body.current || !lamp.current) return;
     for (const mesh of [body.current, lamp.current, wheel.current]) mesh?.instanceMatrix.setUsage(DynamicDrawUsage);
-    config.fixed.forEach((vehicle, index) => {
-      place(index, vehicle.x, vehicle.y, vehicle.z, vehicle.yaw);
-      body.current!.setColorAt(index, toneColour(vehicle.tone));
-      setWheels(index, scratch.matrix, 0);
-    });
-    // Allocate the lot and moving slots' colours before the first draw; a rebuilt mesh re-tones and re-packs every slot.
-    for (let index = fixed; index < count; index++) body.current.setColorAt(index, toneColour('#ffffff'));
+    // Allocate all instance colours before the first draw, even when initially out of view.
+    for (let index = 0; index < count; index++) body.current.setColorAt(index, toneColour('#ffffff'));
     slots.ids.fill(-1); slots.version = -1; slots.statics = 0; slots.used = -1;
     body.current.instanceColor?.setUsage(DynamicDrawUsage);
     if (body.current.instanceColor) body.current.instanceColor.needsUpdate = true;
@@ -375,10 +398,11 @@ function MobilityBatch({ model, geometry, sim }: { model: MobilityModel; geometr
   }, [geometry, config, scratch, slots, reducedMotion]);
 
   useFrame((frame, delta) => {
-    if (!config.moving && !config.lot) return;
     const hidden = document.hidden || !visibleInHierarchy(group.current);
     stepTraffic(sim, frame.clock.elapsedTime, delta, hidden, reducedMotion);
-    if (!hidden) update();
+    if (hidden) return;
+    view.update(frame.camera, frame.size.height, frame.clock.elapsedTime);
+    if (config.moving || config.lot || slots.revision !== view.revision) update();
   });
   if (!count) return null;
   return <group ref={group} name={`campus-mobility-${model}`}>
@@ -522,7 +546,7 @@ function TrafficHeadlights({ sim, lamps }: { sim: TrafficSim; lamps: ReadonlyMap
     (window as TrafficQaWindow).__EXTALIA_TRAFFIC__ = () => {
       const round = (value: number) => Math.round(value * 100) / 100;
       return {
-        seconds: sim.seconds, density: round(sim.density), tier: sim.level, cap: trafficCarCap(sim.level), headroom: trafficHeadroom(sim.level),
+        seconds: sim.seconds, density: round(sim.density), tier: sim.level, cap: sim.input.cap, headroom: sim.input.headroom,
         maxCars: MAX_TRAFFIC_CARS, pool: TRAFFIC_POOL, active: sim.net.count, instances: Object.fromEntries(TRAFFIC_INSTANCES),
         rotation: { seed: ROTATION_SEED, styles: DAILY_CATALOG.map(vehicle => vehicle.style), parked: PARKED_VEHICLES.map(vehicle => vehicle.model) },
         network: { lanes: TRAFFIC_LANES.length, junctions: ROAD_NETWORK.nodes.filter(node => !node.boundary).length, turns: ROAD_NETWORK.turns.length,
@@ -533,7 +557,7 @@ function TrafficHeadlights({ sim, lamps }: { sim: TrafficSim; lamps: ReadonlyMap
           position: light.position.toArray().map(round), aim: light.target.position.toArray().map(round) })),
         lamps: Object.fromEntries([...lamps].map(([model, anchors]) => [model, anchors])),
         // Lot manoeuvres: occupancy, next decision, each bay's car and state (parked/starting/reversing/driving/merging/arriving/parking).
-        lots: parkingDebug(sim.parking), lotCap: lotManeuverCap(trafficCarCap(sim.level)), lotLog: sim.parking.log.slice(-12),
+        lots: parkingDebug(sim.parking), lotCap: lotManeuverCap(sim.input.cap), lotLog: sim.parking.log.slice(-12),
       };
     };
     // Development audit: start a departure or an arrival now (optionally from/into `bay`) and advance the lots by
@@ -703,12 +727,13 @@ export function CampusTraffic() {
     return [model, vehicleLampAnchors(geometry.lamp, VEHICLE_SPECS[model]!)];
   })), [loaded, fallback]);
   const sim = useMemo(() => createTrafficSim(), []);
+  const view = useMemo(() => new NeighborhoodView(), []);
   const indicators = useMemo(() => new Map([...lamps.keys()].map(model => {
     const geometry = loaded?.get(model) ?? fallback.get(model)!;
     return [model, vehicleIndicatorAnchors(geometry.lamp, VEHICLE_SPECS[model]!)];
   })), [lamps, loaded, fallback]);
   return <group name="campus-mobility" userData={{ officeCollision: false }}>
-    {USED_MOBILITY_MODELS.map(model => <MobilityBatch key={model} model={model} geometry={loaded?.get(model) ?? fallback.get(model)!} sim={sim} />)}
+    {USED_MOBILITY_MODELS.map(model => <MobilityBatch key={model} model={model} view={view} geometry={loaded?.get(model) ?? fallback.get(model)!} sim={sim} />)}
     <TrafficHeadlights sim={sim} lamps={lamps} />
     <TurnSignals sim={sim} lamps={indicators} />
   </group>;

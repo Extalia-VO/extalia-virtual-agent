@@ -105,13 +105,6 @@ export function Floor1() {
       </FootprintBox>
       <FloorFinish size={[OFFICE_BUILDING.width - 0.7, OFFICE_BUILDING.depth - 0.7]} position={[OFFICE_BUILDING.centerX, FLOOR_UNDERLAY_TOP_Y, 0]} material="stone" thickness={FLOOR_FINISH_DEPTH} />
 
-      <SceneLabel position={[-19.5, 0.3, -13.7]} center={false} style={{ display: floorVisible ? "block" : "none" }}>
-        <div className="floor-label">
-          <strong>F1</strong>
-          <span>Workforce & Shared Facilities</span>
-        </div>
-      </SceneLabel>
-
       {/* Grand Lobby & Main Arrival Corridor (Unified Open Concept):
           Spans full width from west corner (x=-19.5) to east stair circulation (x=11.0),
           depth 6.7m (z from -14.45 to -7.75) merging the former front lobby and main corridor */}

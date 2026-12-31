@@ -52,6 +52,31 @@ async function paths(host: AgentHostApi, workspaceId: string): Promise<string[]>
 
 // The current Rust learning/artifact path is Unix-only. These tests never touch an actual user profile.
 describe.skipIf(!HAS_DAEMON || process.platform === 'win32')('workspace-scoped Knowledge through the actual host and Rust index', () => {
+  it('returns distinct Obsidian matches and opens the chosen current note within its workspace', async () => {
+    const f = await fixture(), main = await f.add('Main'), other = await f.add('Other');
+    const mainVault = path.join(f.root, 'main-vault'), otherVault = path.join(f.root, 'other-vault');
+    for (const [root, folder, text] of [[mainVault, 'Decisions', '# Current decision'], [mainVault, 'Archive', '# Earlier decision'], [otherVault, 'Decisions', '# Private decision']]) {
+      await mkdir(path.join(root!, folder!), { recursive: true });
+      await writeFile(path.join(root!, folder!, 'Launch.md'), text!);
+    }
+    await scoped(f.host, main.id, 'setKnowledgeVaultRoot', [mainVault]);
+    await scoped(f.host, other.id, 'setKnowledgeVaultRoot', [otherVault]);
+    for (const id of [main.id, other.id]) await scoped(f.host, id, 'syncKnowledge', ['incremental']);
+    const search = (id: string, query: string) => scoped<KnowledgeSearchResult>(f.host, id, 'searchKnowledge', [query]);
+    const matches = await search(main.id, '[[Launch#Overview|Decision]]');
+    expect(matches.hits).toMatchObject([{ path: 'Archive/Launch.md', title: 'Earlier decision' }, { path: 'Decisions/Launch.md', title: 'Current decision' }]);
+    const chosen = (await search(main.id, 'Decisions/Launch.md')).hits;
+    expect(chosen).toEqual([matches.hits[1]]);
+    expect(await scoped(f.host, main.id, 'knowledgeNode', [{ nodeId: chosen[0]!.nodeId }])).toMatchObject({ body: '# Current decision', bodyStatus: 'current' });
+    expect((await search(other.id, '[[Launch]]')).hits).toMatchObject([{ path: 'Decisions/Launch.md', title: 'Private decision' }]);
+    expect((await search(main.id, '[[../Decisions/Launch]]')).hits).toEqual([]);
+    await writeFile(path.join(mainVault, 'Decisions', 'Launch.md'), '# Unsynced decision');
+    expect((await search(main.id, 'Decisions/Launch.md')).hits).toEqual([]);
+    await scoped(f.host, main.id, 'syncKnowledge', ['incremental']);
+    expect((await search(main.id, 'Decisions/Launch.md')).hits).toMatchObject([{ title: 'Unsynced decision' }]);
+    expect(f.requests).toEqual([]);
+  });
+
   it('creates dedicated isolated profiles and indexes user CAS writes only in their own profile', async () => {
     const f = await fixture(), first = await f.add('Alpha'), second = await f.add('Beta');
     expect(first.profileId).toMatch(/^vp-[a-f0-9-]{36}$/);
@@ -83,6 +108,66 @@ describe.skipIf(!HAS_DAEMON || process.platform === 'win32')('workspace-scoped K
     expect((await f.host.searchKnowledge!('Alphaterm')).hits).toEqual([]);
     expect(await readFile(path.join(f.data, 'vaults', first.profileId, 'Alpha.md'), 'utf8')).toContain('Alphaterm');
     expect(f.requests).toEqual([]);
+  });
+
+  it('switches a multi-project workspace between private and open without sharing previous notes or consent', async () => {
+    const f = await fixture(), first = await f.add('Alpha', false), peer = await f.add('Peer', false);
+    const additional = path.join(f.root, 'additional'); await mkdir(additional);
+    const setAccess = async (access: 'isolated' | 'read-only' | 'read-write') => {
+      const state = await f.host.saveWorkspace({ id: first.id, name: first.name, projectLocation: first.projectLocation!,
+        connectionId: first.providerProfileId, permissions: first.permissions!, additionalProjectLocations: [additional],
+        crossWorkspaceAccess: access });
+      return state.workspaces.find(item => item.id === first.id)!;
+    };
+    const addNote = async (name: string) => {
+      await scoped(f.host, first.id, 'syncKnowledge', ['incremental']);
+      await scoped(f.host, first.id, 'writeKnowledgeNote', [{ path: name, content: '# Example notes\n', expectedSha256: null }]);
+      await scoped(f.host, first.id, 'syncKnowledge', ['incremental']);
+    };
+    await addNote('Open.md');
+    expect(await paths(f.host, peer.id)).toEqual(['Open.md']);
+    const isolated = await setAccess('isolated');
+    expect(isolated.profileId).not.toBe(peer.profileId);
+    expect(isolated.additionalProjectLocations).toEqual([additional]);
+    await addNote('Private.md');
+    expect(await paths(f.host, first.id)).toEqual(['Private.md']);
+    expect(await paths(f.host, peer.id)).toEqual(['Open.md']);
+    await expect(scoped(f.host, first.id, 'importMemoryNotes', [{ workspaceId: first.id, dryRun: true }])).rejects.toThrow('Unknown workspace');
+    expect(await scoped(f.host, first.id, 'knowledgeStatus')).toMatchObject({ editing: { memoryImport: false } });
+    const privateCatalog = await f.host.listVaultProfiles!();
+    const privateProfile = privateCatalog.profiles.find(item => item.id === isolated.profileId)!;
+    expect(privateProfile.privateWorkspaceId).toBe(first.id);
+    const settings = { id: privateProfile.id, name: privateProfile.name, vaultRoot: null, minutesEnabled: false,
+      automaticLearning: { enabled: false, notes: false, skills: false } };
+    await f.host.saveVaultProfile!({ ...settings, workspaceIds: [first.id], expectedRevision: privateCatalog.revision });
+    expect((await setAccess('read-write')).profileId).toBe(peer.profileId);
+    expect(await paths(f.host, first.id)).toEqual(['Open.md']);
+    const opened = await f.host.listVaultProfiles!();
+    await expect(f.host.saveVaultProfile!({ ...settings, workspaceIds: [peer.id], expectedRevision: opened.revision })).rejects.toThrow(/reserved/);
+    await expect(f.host.workspaceKnowledge!(first.id, 'knowledgeOverview', [], { profileId: isolated.profileId, root: privateProfile.root })).rejects.toThrow(/vault changed/);
+    expect((await setAccess('isolated')).profileId).toBe(isolated.profileId);
+    expect(await paths(f.host, first.id)).toEqual(['Private.md']);
+    expect((await f.host.listVaultProfiles!()).profiles.find(item => item.id === isolated.profileId)?.automaticLearning.enabled).toBe(false);
+    expect(f.requests).toEqual([]);
+  });
+
+  it('keeps custom open vaults separate from private projects, including additional roots and a sole-member open vault', async () => {
+    const f = await fixture(), first = await f.add('Alpha', false), peer = await f.add('Other', false);
+    const custom = path.join(f.root, 'obsidian'), nested = path.join(custom, 'extra');
+    await mkdir(nested, { recursive: true });
+    const before = await f.host.listVaultProfiles!();
+    const saved = await f.host.saveVaultProfile!({ name: 'Open vault', vaultRoot: custom, workspaceIds: [first.id],
+      minutesEnabled: false, expectedRevision: before.revision });
+    const open = saved.profiles.find(item => item.kind === 'custom')!;
+    const input = { id: first.id, name: first.name, projectLocation: first.projectLocation!, connectionId: first.providerProfileId,
+      permissions: first.permissions!, crossWorkspaceAccess: 'isolated' as const };
+    await expect(f.host.previewProjectProvision!({ mode: 'create', parentPath: custom, folderName: 'example',
+      connectionId: first.providerProfileId, crossWorkspaceAccess: 'isolated' })).rejects.toThrow(/overlap/);
+    await expect(f.host.saveWorkspace({ ...input, additionalProjectLocations: [nested] })).rejects.toThrow(/overlap/);
+    const state = await f.host.saveWorkspace(input);
+    expect(state.workspaces.find(item => item.id === first.id)?.profileId).not.toBe(open.id);
+    await expect(scoped(f.host, first.id, 'setKnowledgeVaultRoot', [peer.projectLocation])).rejects.toThrow(/overlap/);
+    await expect(f.host.setKnowledgeVaultRoot!(first.projectLocation!)).rejects.toThrow(/overlap/);
   });
 
   it('routes real reads to each saved folder immediately, survives repeated switching and refuses symlink replacement without fallback', async () => {

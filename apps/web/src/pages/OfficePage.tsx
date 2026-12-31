@@ -489,6 +489,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   // The card's quick prompt goes into the character's own managed session (a worker's lead); observed agents have none.
   const observeOnly = state?.workflow === 'observe';
   const hasWorkspace = state?.workspaces.some(workspace => workspace.mode !== 'observe');
+  const canStartChat = Boolean(hasWorkspace || state?.connections.length);
   const filteredOut = sourceFilter !== 'all' && sessions.length > 0 && !filteredSessions.length;
   const emptyMessage = filteredOut ? t.office.sourceFilter.noMatches : observeOnly ? t.office.sourceFilter.observeEmpty : t.office.empty;
   const resetSource = () => {
@@ -589,7 +590,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   // Reveal after first load/failure, then retain the composer through renderer retries
   // so its local draft and attachment state never unmount with the 3D scene.
   const showDock = Boolean(!observeOnly && agents && state && (dockRevealed || loadStage === 'ready' || renderFailed || effectiveDisplayMode === '2d'));
-  const showLeadBar = overlay.model.leads.shown.length > 0;
+  const showLeadBar = effectiveDisplayMode === '3d' && overlay.model.leads.shown.length > 0;
   return <PortraitPositionContext value={positions}><div className="office-page">
     <div className="office-toolbar">
       <Select aria-label={t.office.activeWorkspace} value={workspaceId ?? 'all'} options={[{ value: 'all', label: t.office.defaultWorkspace }, ...(state?.workspaces ?? []).map(workspace => ({ value: workspace.id, label: workspace.name }))]}
@@ -597,7 +598,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       <Select id={sourceFilterId} aria-label={t.office.sourceFilter.label} value={sourceFilter} options={OFFICE_SOURCE_FILTERS.map(value => ({ value, label: t.office.sourceFilter[value] }))}
         onChange={setSourceFilter} />
       <button ref={viewModeToggleRef} type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => effectiveDisplayMode === '2d' ? switchTo3D() : switchTo2D()}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
-      <OfficeTools t={t} source={overlay.source} rooms={overlay.rooms} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
+      <OfficeTools t={t} source={effectiveDisplayMode === '3d' ? overlay.source : { ...overlay.source, rooms: [] }}
+        rooms={effectiveDisplayMode === '3d' ? overlay.rooms : []} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
         onAgent={findAgent} onRoom={focusRoom} onToggleBoard={() => setBoardOpen(value => !value)} />
       {agents && <button type="button" className="office-tool-button" title={t.agentApps.title} onClick={onOpenAgentSettings ?? onOpenSettings}>
         <Icon name="terminal" /><span>{t.agentApps.officeButton}</span>
@@ -609,33 +611,37 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       {effectiveDisplayMode === '3d' ? <>
         <SceneBoundary key={`scene-${attempt}`} fallback={failed} onFailure={markFailed}>
           <Suspense fallback={null}>
-            <OfficeCanvas automaticShot={automaticShot} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={followFloor} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun} />
+            <OfficeCanvas automaticShot={autoCamera ? automaticShot : null} agents={officeAgents} selectedId={selected?.id ?? selectedStaff?.definition.id ?? null} onSelect={selectAgent} popoverId={popoverAgent?.id ?? popoverStaff?.definition.id ?? null} onMiss={() => dispatch({ type: 'closePopover' })} view={view} viewRequest={viewRequest} language={language} dark={dark} reducedMotion={reducedMotion} appearances={looks.appearances} activities={recentActivity} onScene={markScene} onReady={markReady} onContextState={setContextState} onRetryScene={retryScene} onSwitchTo2D={switchTo2D} focusRequest={focusRequest} onFocusFinished={cameraFinished} follow={following} onFollowEnd={() => setFollowId(null)} onFollowFloor={floor => followFloor(floor, { viewRequest, following })} focusPoint={roomFocus?.point} allocations={allocations} positions={positions} lightOverride={lightOverride} followSun={followSun}>
+              {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
+                && automaticShot?.mode === 'tour' && automaticShot.phase === 'focus' && cameraCountdown?.scope === standbyScope
+                && <AutoCameraCountdown t={t} countdown={cameraCountdown.value} name={presences.find(agent => agent.id === cameraCountdown.value?.targetId)?.displayName
+                  ?? (countdownStaff ? facilityCard(t, countdownStaff).displayName : undefined)} />}
+              {following && followingName && loadStage === 'ready' && contextState === 'ready' && !renderFailed &&
+                <OfficeFollowStatus t={t} name={followingName} onStop={stopFollowing} />}
+            </OfficeCanvas>
           </Suspense>
         </SceneBoundary>
-        {autoCamera && !dialog && !approvals.inboxOpen && !following && !inputFocus && loadStage === 'ready' && contextState === 'ready' && !renderFailed && !hostDisconnected
-          && automaticShot?.mode === 'tour' && automaticShot.phase === 'focus' && cameraCountdown?.scope === standbyScope
-          && <AutoCameraCountdown t={t} countdown={cameraCountdown.value} name={presences.find(agent => agent.id === cameraCountdown.value?.targetId)?.displayName
-            ?? (countdownStaff ? facilityCard(t, countdownStaff).displayName : undefined)} />}
         {!renderFailed && <OfficeLoading key={`loading-${attempt}`} t={t} stage={loadStage} reducedMotion={reducedMotion} />}
-        {following && followingName && loadStage === 'ready' && contextState === 'ready' && !renderFailed &&
-          <OfficeFollowStatus t={t} name={followingName} onStop={stopFollowing} />}
       </> : (
         <OfficeFallback2D
           t={t}
           language={language}
           reason={renderFailed ? 'webgl-unavailable' : 'manual-2d'}
           agents={officeAgents}
+          selectedId={selectedId}
+          appearances={looks.appearances}
+          onSelect={id => dispatch({ type: 'select', characterId: id })}
           sessions={visible}
           workspaces={state?.workspaces ?? []}
           statusLabelOf={agent => agentStatusLabel(t, agent, language)}
           approvalFor={agent => approvalById(agent.pendingApprovalId)}
           renderApprovalActions={approval => <ApprovalActions t={t} approval={approval} compact />}
-          onOpenSession={agent => openDialog(agent, 'messages', null)}
+          onOpenSession={agent => openDialog(agent, 'messages', 'studio:session')}
           emptyMessage={!presences.length ? emptyMessage : composer.noneActive}
           emptyAction={filteredOut ? { label: t.office.sourceFilter.reset, onClick: resetSource }
             : board.earlierCount ? { label: composer.showOffline(board.earlierCount), onClick: revealOffline } : undefined}
-          chatLabel={observeOnly ? t.nav.observe : hasWorkspace ? t.office.fallback2d.openChat : t.office.configure}
-          onOpenChat={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}
+          chatLabel={observeOnly ? t.nav.observe : canStartChat ? t.office.fallback2d.openChat : t.office.configure}
+          onOpenChat={observeOnly || canStartChat ? onStartChat : onOpenSettings}
           onOpenMissions={onOpenMissions ? () => onOpenMissions() : undefined}
           onSwitchTo3D={switchTo3D}
         />
@@ -657,8 +663,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           <p>{emptyMessage}</p>
           <div className="row-actions">
             {filteredOut ? <button type="button" className="button" onClick={resetSource}>{t.office.sourceFilter.reset}</button> :
-              <button type="button" className="button" onClick={observeOnly || hasWorkspace ? onStartChat : onOpenSettings}>
-                {observeOnly ? t.nav.observe : hasWorkspace ? t.office.startSession : t.office.configure}
+              <button type="button" className="button" onClick={observeOnly || canStartChat ? onStartChat : onOpenSettings}>
+                {observeOnly ? t.nav.observe : canStartChat ? t.office.startSession : t.office.configure}
               </button>}
             {agents && !filteredOut && <button type="button" className="button" onClick={onOpenAgentSettings ?? onOpenSettings}><Icon name="terminal" />{t.agentApps.title}</button>}
           </div>
@@ -682,8 +688,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           </>}
         {!observeOnly && !filteredOut && agents && <div className="office-team-guide">
           <div className="row-actions" ref={setTeamActionTarget}>
-            {presences.length > 0 && <button type="button" className="button" onClick={hasWorkspace ? onStartChat : onOpenSettings}>
-              <Icon name={hasWorkspace ? 'chat' : 'settings'} />{hasWorkspace ? t.office.openChat : t.office.configure}
+            {presences.length > 0 && <button type="button" className="button" onClick={canStartChat ? onStartChat : onOpenSettings}>
+              <Icon name={canStartChat ? 'chat' : 'settings'} />{canStartChat ? t.office.openChat : t.office.configure}
             </button>}
           </div>
           {hasWorkspace && !board.present.length && teamSupported(agents) && workspaceTeamSupported(agents) && <p className="office-team-guide-text">{composer.teamGuide}</p>}

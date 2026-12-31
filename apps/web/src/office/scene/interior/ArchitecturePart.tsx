@@ -88,6 +88,11 @@ export function createArchitectureInstance(source: Object3D, wallColor?: string,
     };
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map(replace) : replace(mesh.material);
     const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    // The Blender wall body and top cap share paint. The visibility pass
+    // inscribes a rectangle in the body, excluding trim and bevels.
+    if (source.name === 'architecture-solid-wall' && list.length === 1 && /architecture wall paint/i.test(list[0]!.name)) {
+      mesh.userData.officePlasterWall = true;
+    }
     mesh.castShadow = !list.every(material => material.transparent);
     mesh.receiveShadow = !list.every(material => material.transparent);
   });

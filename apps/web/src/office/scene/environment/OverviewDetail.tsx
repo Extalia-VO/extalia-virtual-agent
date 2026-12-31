@@ -2,11 +2,14 @@
 import { useEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Frustum, Matrix4, Sphere, type Camera, type InstancedMesh, type Mesh, type Object3D, type Scene, type WebGLRenderer } from 'three';
-import { INITIAL_RENDER_BUDGET_LEVEL } from './renderBudget';
+import { nextFacadeTint } from './facadeTint';
+import { useSolarEnvironment } from '../Environment';
+import { ShadowCoverage } from './shadowCoverage';
+import { getGraphicsProfile, INITIAL_RENDER_BUDGET_LEVEL, LIGHTWEIGHT_RENDER_BUDGET_LEVEL } from './renderBudget';
 import {
   campusOverviewZoom, cullableMaterial, deskCloseupZoom, isSmallDecorGroup, overviewCandidate,
   overviewFlags, OVERVIEW_CULL_RADIUS_PX, OVERVIEW_CULLED_LAYER, pixelsPerMetre, setCampusOverview,
-  shouldCullSmallDecor,
+  shouldCullSmallDecor, showOverviewModels,
 } from './overviewLod';
 
 /** Rescan for mounted/unmounted meshes this often (seconds); size tests rerun whenever the zoom or viewport changes. */
@@ -42,26 +45,32 @@ function furnitureRoot(object: Object3D): boolean {
   return data.interiorModel !== undefined || data.workstationAsset !== undefined || 'teamPodAuthored' in data;
 }
 
-function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): Candidate[] {
+function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[], casters: Mesh[]): Candidate[] {
   const found: Candidate[] = [];
+  casters.length = 0;
   furniture.length = 0;
   decorGroups.length = 0;
-  for (const floor of scene.children) {
+  const detail = scene.children.find(group => group.userData.officeDetailedInteriors === true);
+  const skip = showOverviewModels() ? detail : undefined;
+  for (const floor of skip ? [] : detail?.children ?? []) {
     if (!/^furnished-floor-\d$/.test(floor.name)) continue;
     const walk = (node: Object3D) => { if (furnitureRoot(node)) furniture.push(node); else node.children.forEach(walk); };
     const walkDecor = (node: Object3D) => { if (isSmallDecorGroup(node)) decorGroups.push(node); else node.children.forEach(walkDecor); };
     walk(floor);
     walkDecor(floor);
   }
-  scene.traverse((object: Object3D) => {
+  const consider = (object: Object3D) => {
     const mesh = object as Mesh & { isInstancedMesh?: boolean };
     if (!mesh.isMesh) return;
     if (mesh.isInstancedMesh) {
       if (mesh.userData.modelInstanceBatch === true && cullableMaterial(mesh.material)) found.push({ object: mesh as unknown as InstancedMesh, radius: batchRadius(mesh as unknown as InstancedMesh), batch: true });
       return;
     }
+    if (mesh.visible && mesh.castShadow) casters.push(mesh);
     if (overviewCandidate(mesh)) found.push({ object: mesh, radius: worldRadius(mesh), batch: false });
-  });
+  };
+  // Character selection and distance are owned by the avatar renderer.
+  for (const root of scene.children) if (root !== skip && root.name !== 'office-characters') root.traverse(consider);
   return found;
 }
 
@@ -73,9 +82,11 @@ function collect(scene: Scene, furniture: Object3D[], decorGroups: Object3D[]): 
  * and people still cast.
  */
 export function OverviewDetail({ campus, stacked = false }: { campus: boolean; stacked?: boolean }) {
+  const { reducedMotion } = useSolarEnvironment();
   const gl = useThree(state => state.gl) as WebGLRenderer;
   const scene = useThree(state => state.scene);
   const live = useMemo(() => ({
+    shadows: new ShadowCoverage(),
     campus: false, stacked: false, overviewZoom: false, closeupZoom: false, wasCloseup: null as boolean | null,
     candidates: [] as Candidate[], culled: new Map<Mesh, number>(), culledBatches: new Set<InstancedMesh>(),
     decorGroups: [] as Object3D[], hiddenDecor: new Set<Object3D>(),
@@ -102,29 +113,44 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
   useEffect(() => {
     // At overview zoom, interior furniture leaves the key-light shadow pass (main pass unchanged).
     const shadowMap = gl.shadowMap as WebGLRenderer['shadowMap'] & { render(lights: unknown, scene: Scene, camera: Camera): void };
+    const unregister = live.shadows.register(scene);
     const original = shadowMap.render;
     shadowMap.render = function render(lights, target, camera) {
-      if (!live.overviewZoom || overviewFlags.interiorShadows) return original.call(this, lights, target, camera);
       const hidden = live.interiorShadowsHidden;
-      for (const child of target.children) {
-        if (child.visible && child.userData.modelInstanceBatch === true && child.userData.officeInterior === true) { child.visible = false; hidden.push(child); }
+      if (target !== scene) return original.call(this, lights, target, camera);
+      if (live.overviewZoom && !overviewFlags.interiorShadows) {
+        for (const child of target.children) {
+          if (child.visible && child.userData.modelInstanceBatch === true && child.userData.officeInterior === true) { child.visible = false; hidden.push(child); }
+        }
+        for (const root of live.furniture) if (root.visible) { root.visible = false; hidden.push(root); }
       }
-      for (const root of live.furniture) if (root.visible) { root.visible = false; hidden.push(root); }
-      try { original.call(this, lights, target, camera); } finally {
+      try {
+        live.shadows.filter(lights, camera, shadowMap);
+        original.call(this, lights, target, camera);
+      } finally {
+        live.shadows.restore();
         for (const child of hidden) child.visible = true;
         hidden.length = 0;
       }
     };
-    return () => { shadowMap.render = original; restore(); live.candidates = []; live.furniture = []; live.decorGroups = []; setCampusOverview(false); };
+    return () => { shadowMap.render = original; unregister(); restore(); live.candidates = []; live.furniture = []; live.decorGroups = []; setCampusOverview(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gl, live]);
+  }, [gl, live, scene]);
 
-  useFrame(({ camera, size, clock }) => {
+  useFrame(({ camera, size, clock }, delta) => {
     live.campus = campus;
     live.stacked = stacked;
     const metre = pixelsPerMetre(camera as Camera & { zoom: number }, size.height, camera.position.length());
     live.overviewZoom = (campus || stacked) && campusOverviewZoom(metre, live.overviewZoom);
+    const wasSimplified = showOverviewModels();
     setCampusOverview(campus && live.overviewZoom);
+    const light = getGraphicsProfile() === 'light';
+    const smoke = light && campus && showOverviewModels();
+    if (smoke || scene.userData.officeFacadeTint) {
+      scene.userData.officeFacadeTint = nextFacadeTint(scene.userData.officeFacadeTint ?? 0, smoke,
+        campus && light && !reducedMotion, delta);
+    }
+    if (wasSimplified !== showOverviewModels()) live.nextScan = 0;
     const closeup = !campus && !stacked && deskCloseupZoom(metre, live.closeupZoom);
     live.closeupZoom = closeup;
     if (!overviewFlags.detailCull) {
@@ -133,7 +159,7 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
     }
     const rescan = clock.elapsedTime >= live.nextScan;
     if (rescan) {
-      live.candidates = collect(scene, live.furniture, live.decorGroups);
+      live.candidates = collect(scene, live.furniture, live.decorGroups, live.shadows.casters);
       live.nextScan = clock.elapsedTime + RESCAN_SECONDS;
       const currentDecor = new Set(live.decorGroups);
       for (const group of live.hiddenDecor) if (!currentDecor.has(group)) { group.visible = true; live.hiddenDecor.delete(group); }
@@ -169,7 +195,7 @@ export function OverviewDetail({ campus, stacked = false }: { campus: boolean; s
     const active = (campus || stacked) && overviewFlags.detailCull;
     if (!active) { if (live.culled.size || live.culledBatches.size) restoreMeshes(); return; }
     // Resolution probes change only the drawing buffer, never the scene's detail.
-    const radiusPx = OVERVIEW_CULL_RADIUS_PX[INITIAL_RENDER_BUDGET_LEVEL]!;
+    const radiusPx = OVERVIEW_CULL_RADIUS_PX[getGraphicsProfile() === 'light' ? LIGHTWEIGHT_RENDER_BUDGET_LEVEL : INITIAL_RENDER_BUDGET_LEVEL]!;
     const threshold = radiusPx / metre;
     if (!rescan && Math.abs(threshold - live.threshold) < 1e-6) return;
     live.threshold = threshold;

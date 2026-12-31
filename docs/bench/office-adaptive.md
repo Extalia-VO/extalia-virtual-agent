@@ -1,11 +1,43 @@
 # Progressive Office rendering
 
-The Office starts at the 1080-pixel render tier, then attempts sharper tiers when
-foreground throughput permits. It adapts to observed frame throughput, not
-network bandwidth or a device-model allowlist. This is a rendering change;
-agent execution, sessions and GLB files are unchanged.
+## Graphics profiles
 
-## Resolution policy
+The selector beside the FPS counter persists Auto, Normal or Light locally. Web
+and Desktop share the same renderer. Agent execution, session state, seating and
+walking simulation remain independent of graphics quality.
+
+- **Auto** starts with a WebGL renderer hint. Integrated, mobile and software
+  renderers generally start on Light. An explicit high-end match such as
+  Apple M3 Max starts on Normal. When the renderer is unknown, Auto uses display
+  density and hardware concurrency. Three consecutive foreground samples below
+  30 FPS after warm-up and outside asset loading switch Auto to Light for the
+  remainder of the application session. Either manual selection overrides Auto.
+- **Normal** starts at 1080 pixels and targets 60 FPS. After observing at least
+  97 FPS in a foreground window it uses 100 FPS as a stretch target. The display
+  refresh rate and browser timing still bound the number of presented frames.
+- **Light** targets 30 FPS with a fixed ceiling of 720 pixels on the short edge,
+  921,600 total pixels and native DPR up to 1. It disables directional shadows,
+  live fixture beams and screen spill lights and allows up to four road cars.
+  Both profiles load the same daily vehicle models for parking and moving traffic.
+  The original bodies and tyres simplify by projected size. The procedural cars
+  appear only while loading, when an asset is unavailable or in procedural mode.
+  Baked lighting remains available on detailed floors.
+
+In Building view, below 18 CSS pixels per metre, two merged surfaces show the
+room layout, stairs, desks, chairs and lights through the facade. At 22 px/m or
+when opening a floor, the original interior returns. The gap prevents flicker.
+Light also tints distant facade glass and fades the tint over 240 ms when the
+detailed interior returns. Normal preserves the original glass. In Light, distant trees
+share a 128 × 128 leaf texture and instanced canopies and trunks. Normal keeps
+the original trunks, branches and materials. At building scale it draws every
+third leaf card in large, disconnected canopies and widens each remaining card
+within the original bounds. Foreground specimens and smaller or continuous
+canopies stay detailed. Zooming in restores the original geometry. Unselected avatars below 27 CSS pixels use one animated
+draw each and recover their detailed rigs at 32 pixels or on selection.
+Detailed interiors stay mounted for instant access, so memory savings can be
+smaller than reductions in rendering work.
+
+## Normal resolution policy
 
 | Physical short-edge ceiling | Live fixture beams | Shadow map | Maximum traffic cars |
 | --- | --- | --- | --- |
@@ -22,15 +54,14 @@ not be supersampled to claim 4K. DOM text and controls keep their native
 resolution. Higher quality is a ceiling, not a promise that every device can
 reach it.
 
-The controller pursues 60 FPS; it does not cap the frame loop or higher display
-refresh rates. Three stable slow foreground windows permit an adjacent resolution
+The controller leaves the frame loop uncapped. Three stable slow foreground windows permit an adjacent resolution
 trial. The lower resolution survives only when three warmed candidate windows
 save both at least 10% and 2 ms per frame. Ineffective or unstable trials restore
 the confirmed resolution and wait 60 foreground windows before retrying.
 Lights, shadow settings, geometry detail and traffic remain fixed across these
 pixel-only trials. The old 480-pixel fallback has been removed.
 
-Six windows near 60 FPS can start a sharper-resolution trial. A periodic trial
+Six windows near the active target can start a sharper-resolution trial. A periodic trial
 also checks whether sharpness can be restored when a CPU-bound scene remains
 below 60 FPS. An expensive restoration rolls back and waits 60 foreground
 windows. Camera, composition, size, visibility and context changes invalidate
@@ -137,6 +168,49 @@ These cleanup warnings require separate observation from JavaScript errors,
 missing geometry or stopped frames; successful rendering alone does not prove
 the absence of a memory leak.
 
+## Building measurement on 2026-12-29
+
+These are WebGL submissions per frame from Chromium with SwiftShader, using
+the same noon camera (zoom 8.96), 1366 × 768 viewport, 1268 × 632 drawing
+buffer, DPR 1, one mock agent plus two staff, traffic seed 20261030 and
+automatic camera off. The initial and Normal captures below include the
+directional shadow refresh. Light has no directional shadow pass.
+
+| Settled sample | Draw calls | Triangles |
+| --- | ---: | ---: |
+| 0.4.389 (f8a6966) | 2,849 | 10,744,218 |
+| Normal | 1,069 | 1,938,284 |
+| Light | 571 | 850,619 |
+
+Main-pass samples without a shadow refresh were about 2,128 draws and 5.89M
+triangles on the original build and 717 draws and 1.17M triangles on Normal.
+Counts can vary with movement, avatar assets and traffic. SwiftShader is a
+software renderer. These measurements establish workload reductions only.
+FPS on integrated graphics and Apple Silicon, crowded scenes, night lighting
+and close-up views still require physical-device testing.
+
+### Hardware checks
+
+For a live profile test, serve the QA build and run each graphics setting on
+the target laptop. The example uses 24 mock agents. Repeat at the display's
+actual DPR, also with one agent, and compare with the visible foreground
+counter on the shipped application. Keep automatic camera off. Check both
+the median and slowest windows, renderer identity, visibility and resolution.
+Inspect each report for software rendering and errors before using its FPS.
+
+```sh
+for profile in light normal auto; do
+  node tooling/bench/office-frame-cost.mjs --url http://127.0.0.1:5400 \
+    --graphics "$profile" --views campus --times day,night --office-load 24 \
+    --dpr 1 --windows 3 --seconds 10 --output "output/office/$profile.json"
+done
+```
+
+Using `--graphics` alone preserves the live drawing-buffer policy. The
+original `--ratios` experiment pins Normal, as does the resolution controller
+test in `office-adaptive.mjs`. A 100 FPS presentation check requires a
+high-refresh display with its high-refresh mode enabled.
+
 ## Reproducible browser comparison
 
 See the [0.4.320 frame-cost measurements](office-frame-cost.md) for matched
@@ -239,3 +313,62 @@ poses and all affected avatar combinations before accepting a smaller export.
 Update manifest sizes/hashes and run public-model validation for every accepted
 asset change. A smaller GLB download does not alone prove lower decoded memory
 or fewer triangles; record those separately.
+
+## Visibility and residency in 0.4.391
+
+Compare with the previous PR #202 head `fb2b2ef`. Keep the same browser, machine,
+window size, power setting, graphics preference, traffic seed and mock population.
+The renderer retains the Normal lighting, texture ceiling, avatar selection and
+pixel budget. Check all of the following before judging a performance increase.
+
+- **Interior visibility.** Orthographic room and object bounds are rejected only
+  outside the camera or fully behind one active opaque wall or floor surface.
+  Glass, gaps, missing or partial batches and changed geometry must fail open.
+  Hidden server indicators can rest. Navigation, seating and traffic continue.
+- **Shadows.** The directional pass checks possible receivers along the light
+  ray. The first pan from a cropped shadow map refreshes the complete map.
+  Instanced models and chairs keep a shadow-only suffix until the colour draw.
+  Check shadows at the edge of the view, especially through glass and on stairs.
+- **Detail.** Near chairs and vehicles retain their authored geometry. Test zoom
+  in both directions. Distant tree crowns use lit billboards and the opaque
+  outer skyline keeps the three camera-facing surfaces of each box. Verify
+  window alignment and silhouettes during a full orbit at noon and at night.
+- **Streaming.** Cold floors release their merged buffers and desk-chair draws.
+  The decorative neighbourhood also unmounts after eight seconds outside the
+  building view. Return to the same floor and verify its first visible frame.
+  The simulation, shared asset caches and collision sources stay resident.
+  Shared screens promote from 128 × 64 previews through a 256-pixel tier to
+  authored resolution. Only stable opaque previews can use BC1 on supported
+  devices. Live content rebinds the canvas. Byte counters include mip levels
+  and exclude driver overhead, source canvases and other materials.
+
+### Matched camera route
+
+Serve a development-mode build of each revision on a separate loopback port.
+Use the **same current** driver against both builds. The route visits the
+building, floor 1, building at night, floor 3, the entrance and a zoomed-out
+view. Each step records the actual zoom, since the controls clamp wide views.
+Use the complete route for visual checks and a repeated view for thermal tests.
+This example runs live budgets with no artificial frame-rate overrides.
+
+```sh
+for profile in light normal; do
+  for revision in before after; do
+    port=5448
+    if [ "$revision" = after ]; then port=5449; fi
+    node tooling/bench/office-frame-cost.mjs --url "http://127.0.0.1:$port" \
+      --poses campus,desk,night,high,entrance,far --graphics "$profile" \
+      --office-load 6 --cpu 1 --windows 3 --seconds 10 --dpr 1 \
+      --shots "output/office/$revision-$profile" \
+      --output "output/office/$revision-$profile.json"
+  done
+done
+```
+
+Repeat at native display DPR and with 24 agents. Read `renderedFps` alongside
+the slowest window, frame interval tails, actual buffer, camera, population,
+draw calls and triangles. The local throughput check uses the slowest window
+and the profile target of 30 or 60. It is unavailable for software or unknown
+renderers, runs with errors, short trials, CPU throttling and uncapped runs.
+Check the GPU identity and confirm in the packaged app before reporting device
+acceptance. On high-refresh displays also record headroom above 60 FPS.

@@ -11,8 +11,15 @@ export interface ObservedCliResumeViewState {
   preview?: ObservedCliResumePreview;
   busy?: Busy;
   exclusiveOwnerConfirmed: boolean;
+  claudeQueueOptIn: boolean;
   inspected: boolean;
   error?: string;
+}
+
+const emptyReviewState = { exclusiveOwnerConfirmed: false, claudeQueueOptIn: false, inspected: false };
+
+function claudeQueueArguments(preview?: ObservedCliResumePreview): string[] | undefined {
+  return preview?.family === 'claude' && Array.isArray(preview.claudeQueueArguments) ? preview.claudeQueueArguments : undefined;
 }
 
 export function observedCliResumeSupported(agents: AgentHostApi): boolean {
@@ -22,7 +29,7 @@ export function observedCliResumeSupported(agents: AgentHostApi): boolean {
 
 /** Owns UI requests only. Executables, source identity and process lifetime stay in the host. */
 export class ObservedCliResumeController {
-  value: ObservedCliResumeViewState = { exclusiveOwnerConfirmed: false, inspected: false };
+  value: ObservedCliResumeViewState = { ...emptyReviewState };
   private agents?: AgentHostApi;
   private sessionId = '';
   private sourceKey = '';
@@ -41,7 +48,7 @@ export class ObservedCliResumeController {
   bind(agents: AgentHostApi, sessionId: string, sourceKey: string): void {
     if (this.matches(agents, sessionId, sourceKey)) return;
     this.generation++; this.statusRequest++; this.pendingPoll = undefined; this.agents = agents; this.sessionId = sessionId; this.sourceKey = sourceKey;
-    this.value = { exclusiveOwnerConfirmed: false, inspected: false, ...(this.mutation ? { busy: this.mutation } : {}) };
+    this.value = { ...emptyReviewState, ...(this.mutation ? { busy: this.mutation } : {}) };
     this.notify();
   }
   invalidate(): void { this.generation++; this.statusRequest++; this.pendingPoll = undefined; this.agents = undefined; this.sourceKey = ''; }
@@ -53,6 +60,11 @@ export class ObservedCliResumeController {
   confirm(value: boolean): void {
     if (!this.value.busy && this.value.preview && !this.mutation) this.publish({ exclusiveOwnerConfirmed: value });
   }
+  optIntoClaudeQueue(value: boolean, reviewId: string): void {
+    const preview = this.value.preview;
+    if (!this.value.busy && !this.mutation && preview?.reviewId === reviewId && claudeQueueArguments(preview))
+      this.publish({ claudeQueueOptIn: value });
+  }
   inspect(value: boolean): void {
     if (!this.value.busy && this.value.status?.state === 'uncertain' && !this.mutation) this.publish({ inspected: value });
   }
@@ -60,7 +72,7 @@ export class ObservedCliResumeController {
     const host = this.agents, sessionId = this.sessionId, generation = this.generation;
     if (!host?.observedCliResumeStatus || !sessionId || this.value.busy || this.mutation) return;
     this.statusRequest++;
-    this.publish({ busy: 'load', preview: undefined, exclusiveOwnerConfirmed: false, inspected: false, error: undefined });
+    this.publish({ busy: 'load', preview: undefined, ...emptyReviewState, error: undefined });
     try {
       const status = await host.observedCliResumeStatus(sessionId);
       if (generation !== this.generation) return;
@@ -88,7 +100,7 @@ export class ObservedCliResumeController {
     if (!host?.previewObservedCliResume || !sessionId || this.value.busy || this.mutation
       || this.value.status?.state === 'running' || this.value.status?.state === 'uncertain') return;
     this.statusRequest++;
-    this.publish({ busy: 'preview', preview: undefined, exclusiveOwnerConfirmed: false, error: undefined });
+    this.publish({ busy: 'preview', preview: undefined, ...emptyReviewState, error: undefined });
     try {
       const preview = await host.previewObservedCliResume(sessionId);
       if (generation !== this.generation) return;
@@ -97,9 +109,12 @@ export class ObservedCliResumeController {
     finally { if (generation === this.generation) this.publish({ busy: undefined }); }
   }
   async pair(): Promise<void> {
-    const host = this.agents, preview = this.value.preview;
+    const host = this.agents, sessionId = this.sessionId, preview = this.value.preview;
     if (!host?.pairObservedCliResume || !preview || !this.value.exclusiveOwnerConfirmed || this.value.busy || this.mutation) return;
-    await this.mutate('pair', () => host.pairObservedCliResume!(this.sessionId, { reviewId: preview.reviewId, exclusiveOwnerConfirmed: true }));
+    const enableClaudeQueue = this.value.claudeQueueOptIn && !!claudeQueueArguments(preview);
+    await this.mutate('pair', () => host.pairObservedCliResume!(sessionId, {
+      reviewId: preview.reviewId, exclusiveOwnerConfirmed: true, ...(enableClaudeQueue ? { enableClaudeQueue: true } : {}),
+    }));
   }
   async disconnect(): Promise<void> {
     const host = this.agents;
@@ -116,7 +131,7 @@ export class ObservedCliResumeController {
     const sessionId = this.sessionId, generation = this.generation;
     this.statusRequest++; this.mutation = kind;
     // Consumed reviews and inspections are never blindly replayed after a failed response.
-    this.publish({ busy: kind, preview: undefined, exclusiveOwnerConfirmed: false, inspected: false, error: undefined });
+    this.publish({ busy: kind, preview: undefined, ...emptyReviewState, error: undefined });
     try {
       const status = await action();
       if (generation !== this.generation) return;
@@ -150,7 +165,7 @@ export function ObservedCliResumeSetup({ agents, sessionId, sourceKey, t, disabl
   const [controller] = useState(() => new ObservedCliResumeController(onChanged));
   const ownerState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const current = controller.matches(agents, sessionId, sourceKey);
-  const value: ObservedCliResumeViewState = current ? ownerState : { exclusiveOwnerConfirmed: false, inspected: false };
+  const value: ObservedCliResumeViewState = current ? ownerState : emptyReviewState;
   useLayoutEffect(() => { controller.setChanged(onChanged); }, [controller, onChanged]);
   useLayoutEffect(() => {
     if (!controller.matches(agents, sessionId, sourceKey)) {
@@ -166,6 +181,7 @@ export function ObservedCliResumeSetup({ agents, sessionId, sourceKey, t, disabl
   return <ObservedCliResumeSetupView t={t} compact={compact} onExpand={onExpand} value={value} supported={observedCliResumeSupported(agents)} disabled={disabled}
     onPreview={() => { void controller.preview(); }} onRefresh={() => { void controller.load(); }}
     onConfirm={confirmed => controller.confirm(confirmed)} onPair={() => { void controller.pair(); }}
+    onQueueOptIn={(checked, reviewId) => controller.optIntoClaudeQueue(checked, reviewId)}
     onDisconnect={() => { void controller.disconnect(); }} onInspected={inspected => controller.inspect(inspected)} onReconcile={() => { void controller.reconcile(); }} />;
 }
 
@@ -179,6 +195,7 @@ export interface ObservedCliResumeSetupViewProps {
   onPreview(): void;
   onRefresh(): void;
   onConfirm(value: boolean): void;
+  onQueueOptIn(value: boolean, reviewId: string): void;
   onPair(): void;
   onDisconnect(): void;
   onInspected(value: boolean): void;
@@ -187,11 +204,13 @@ export interface ObservedCliResumeSetupViewProps {
 export function ObservedCliResumeSetupView(p: ObservedCliResumeSetupViewProps) {
   const { t, value } = p, id = useId(), status = value.status, preview = value.preview;
   const busy = Boolean(value.busy), disabled = Boolean(p.disabled || busy);
+  const queueArguments = claudeQueueArguments(preview);
   if (p.compact) {
     if (!p.supported || !status || !status.pairingId && !['running', 'uncertain'].includes(status.state) && !value.error) return null;
     const needsInspection = status.state === 'uncertain' || status.state === 'unavailable' || Boolean(value.error);
     return <section className="observed-cli-resume observed-cli-resume-compact" aria-labelledby={`${id}-title`} role="status">
       <header className="observed-cli-resume-head"><strong id={`${id}-title`}>{t.compactTitle}</strong><span className="small">{t.states[status.state]}</span></header>
+      {status.claudeQueueEnabled === true && <p className="muted small">{t.queueEnabled}</p>}
       {status.lastOutcome && <p className="muted small">{t.outcomes[status.lastOutcome]}</p>}
       {status.state === 'running' && <p className="muted small">{t.running}</p>}
       {status.state === 'uncertain' && <p className="small">{t.uncertain}</p>}
@@ -212,6 +231,7 @@ export function ObservedCliResumeSetupView(p: ObservedCliResumeSetupViewProps) {
       </div>
       {value.busy && <p className="muted small" role="status">{t.busy[value.busy]}</p>}
       {status?.state === 'ready' && <p className="muted small">{t.ready}</p>}
+      {status?.claudeQueueEnabled === true && <p className="muted small" role="status">{t.queueEnabled}</p>}
       {status?.state === 'running' && <p className="muted small">{t.running}</p>}
       {status?.lastOutcome && <p className="muted small" role="status">{t.outcomes[status.lastOutcome]}</p>}
       {status?.problem && <p className="note small">{status.problem}</p>}
@@ -230,6 +250,11 @@ export function ObservedCliResumeSetupView(p: ObservedCliResumeSetupViewProps) {
           <dt>{t.expires}</dt><dd><time dateTime={preview.expiresAt}>{preview.expiresAt}</time></dd>
         </dl>
         <details><summary>{t.arguments}</summary><pre>{preview.arguments.map(argument => JSON.stringify(argument)).join('\n')}</pre></details>
+        {queueArguments && <>
+          <details><summary>{t.queueArguments}</summary><pre>{queueArguments.map(argument => JSON.stringify(argument)).join('\n')}</pre></details>
+          <label className="observed-cli-resume-confirm"><input type="checkbox" checked={value.claudeQueueOptIn} disabled={disabled}
+            onChange={event => p.onQueueOptIn(event.target.checked, preview.reviewId)} />{t.queueOptIn}</label>
+        </>}
         <p className="muted small">{t.permissions}</p>
         <label className="observed-cli-resume-confirm"><input type="checkbox" checked={value.exclusiveOwnerConfirmed} disabled={disabled} onChange={event => p.onConfirm(event.target.checked)} />{t.exclusiveOwner}</label>
         <button type="button" className="button small primary" disabled={disabled || !value.exclusiveOwnerConfirmed} onClick={p.onPair}>{t.pair}</button>

@@ -16,7 +16,8 @@ export interface OfficeControlsState {
   lightOverride: LightOverride;
   autoCamera: boolean;
   setView(view: FurnishedOfficeView): void;
-  followFloor(floor: 1 | 2 | 3): void;
+  /** The scene tags queued frames. Explicit actions from the board take effect immediately. */
+  followFloor(floor: 1 | 2 | 3, frame?: { viewRequest: number; following: boolean }): void;
   setLightOverride(mode: LightOverride): void;
   setAutoCamera(enabled: boolean): void;
 }
@@ -27,7 +28,12 @@ export const useOfficeControls = create<OfficeControlsState>()(set => ({
   lightOverride: loadLightOverride(),
   autoCamera: true,
   setView: view => set(state => ({ view, viewRequest: state.viewRequest + 1 })),
-  followFloor: view => set(state => state.view === view ? state : { view }),
+  followFloor: (view, frame) => set(state => {
+    // The canvas can render a frame behind the toolbar, especially on software WebGL.
+    // Ignore stale frames and stop the tour immediately while preserving explicit Follow.
+    if (frame && (frame.viewRequest !== state.viewRequest || (!frame.following && !state.autoCamera))) return state;
+    return state.view === view ? state : { view };
+  }),
   setLightOverride: mode => { saveLightOverride(mode); set({ lightOverride: mode }); },
   setAutoCamera: autoCamera => set({ autoCamera }),
 }));

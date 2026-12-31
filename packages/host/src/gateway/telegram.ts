@@ -1,7 +1,7 @@
 /**
  * Official Telegram Bot API Connector (Universal Gateway v2 M2, Issue #139: GW-WP-11..12).
  *
- * Implements PRD §9, §12, §15, §18.3, and §20.3 (GW-AT-036..055):
+ * Implements PRD `9, `12, `15, `18.3, and `20.3 (GW-AT-036..055):
  * - Verified `getMe` bot identity with opaque `secretRef` (never raw token persistence).
  * - Mutually exclusive transport per connector (`webhook` with timingSafeEqual secret header
  *   validation & payload bounds OR single-leader `getUpdates` polling advancing offset only
@@ -431,7 +431,7 @@ export function isTelegramForwardedMessage(message: TelegramMessage): boolean {
 }
 
 /**
- * Strict slash command parser (PRD §9.5): `/command` or `/command@BotUsername`.
+ * Strict slash command parser (PRD `9.5): `/command` or `/command@BotUsername`.
  * Rejects fuzzy prefixes and commands explicitly targeted at a different bot.
  */
 export function parseTelegramCommand(
@@ -457,7 +457,7 @@ export function parseTelegramCommand(
 }
 
 /**
- * Evaluates P0 text-first / P1 bounded media policy (PRD §9.6, GW-AT-050).
+ * Evaluates P0 text-first / P1 bounded media policy (PRD `9.6, GW-AT-050).
  * Never performs any workspace file write.
  */
 export function evaluateTelegramMedia(
@@ -618,11 +618,12 @@ export function formatTelegramText(
     while (cursor < textToChunk.length) {
       let end = Math.min(cursor + maxLength, textToChunk.length);
       if (end < textToChunk.length) {
-        const lastNewline = textToChunk.lastIndexOf('\n', end);
+        const lastNewline = textToChunk.lastIndexOf('\n', end - 1);
         if (lastNewline > cursor + Math.floor(maxLength / 2)) {
           end = lastNewline + 1;
         }
       }
+      if (end < textToChunk.length && /[\uD800-\uDBFF]/u.test(textToChunk[end - 1]!)) end--;
       chunks.push(textToChunk.slice(cursor, end));
       cursor = end;
     }
@@ -632,7 +633,7 @@ export function formatTelegramText(
 }
 
 /**
- * Renders an honest heartbeat summary (PRD §9.7, §12.2, GW-AT-054).
+ * Renders an honest heartbeat summary (PRD `9.7, `12.2, GW-AT-054).
  * Distinguishes a valid live runtime lease from observed progress; never claims
  * fake progress or declares failure solely from silence.
  */
@@ -670,7 +671,7 @@ export function renderTelegramHeartbeat(input: {
 
 /**
  * Renders a concise Telegram milestone summary for an autonomous Knowledge/Skills/Meeting/Schedule
- * report (PRD §11.7, GW-AT-055). Preserves indexed vs unindexed and candidate vs active truth.
+ * report (PRD `11.7, GW-AT-055). Preserves indexed vs unindexed and candidate vs active truth.
  */
 export function renderTelegramAutonomousReport(report: WorkspaceSystemReport): string {
   const lines = [
@@ -716,7 +717,7 @@ export function renderTelegramAutonomousReport(report: WorkspaceSystemReport): s
 
 /**
  * Evaluates whether a milestone or heartbeat should be emitted under the chat's
- * notification profile and coalescing thresholds (PRD §9.7).
+ * notification profile and coalescing thresholds (PRD `9.7).
  */
 export function shouldEmitTelegramUpdate(input: {
   profile: TelegramNotificationProfile;
@@ -983,7 +984,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Rotates bot token: increments lease epoch & policyVersion, verifies new `getMe`,
-   * fences stale transport owners, and invalidates stale callbacks (PRD §9.8).
+   * fences stale transport owners, and invalidates stale callbacks (PRD `9.8).
    */
   async rotateBotToken(input: {
     connectorId: string;
@@ -1059,9 +1060,10 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /** Signs an authenticated transport receipt verifiable by `verifyTransportReceipt`. */
   signTransportReceipt(connectorId: string, transportMode: TelegramTransportMode, digest: string): string {
-    const payload = `${connectorId}:${transportMode}:${digest}`;
+    const shortDigest = digest.slice(0, 16);
+    const payload = `${connectorId}:${transportMode}:${shortDigest}`;
     const sig = createHmac('sha256', this.receiptSigningSecret).update(payload).digest('hex');
-    return `tgv1.${transportMode}.${digest.slice(0, 16)}.${sig.slice(0, 32)}`;
+    return `tgv1.${transportMode}.${shortDigest}.${sig.slice(0, 32)}`;
   }
 
   /** Verifies a transport receipt minted by this adapter instance. */
@@ -1073,11 +1075,17 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     if (mode !== 'webhook' && mode !== 'polling') return false;
     const state = this.getTransportState(event.connectorId);
     if (!state || state.transportMode !== mode) return false;
-    return parts[2]!.length === 16 && parts[3]!.length === 32;
+    const [, , shortDigest, providedSig] = parts;
+    if (!shortDigest || !providedSig || shortDigest.length !== 16 || providedSig.length !== 32) return false;
+    const expectedSig = createHmac('sha256', this.receiptSigningSecret)
+      .update(`${event.connectorId}:${mode}:${shortDigest}`)
+      .digest('hex')
+      .slice(0, 32);
+    return constantTimeStringEqual(providedSig, expectedSig);
   }
 
   /**
-   * Authenticates an inbound Telegram webhook request (PRD §9.2, GW-AT-037, GW-AT-039).
+   * Authenticates an inbound Telegram webhook request (PRD `9.2, GW-AT-037, GW-AT-039).
    * Enforces webhook-only mode, payload size bounds, and `timingSafeEqual` comparison
    * of `X-Telegram-Bot-Api-Secret-Token`.
    */
@@ -1143,7 +1151,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Single-leader `getUpdates` polling loop step (PRD §9.2, GW-AT-038, GW-AT-039).
+   * Single-leader `getUpdates` polling loop step (PRD `9.2, GW-AT-038, GW-AT-039).
    * Persists `committed_offset = update_id + 1` ONLY AFTER durable inbox admission succeeds.
    */
   async pollUpdates(input: {
@@ -1241,7 +1249,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Checks group privacy mode admission (PRD §9.2, §9.5, GW-AT-044).
+   * Checks group privacy mode admission (PRD `9.2, `9.5, GW-AT-044).
    * In group/supergroup chats, admits ONLY explicit `/command[@BotUsername]`,
    * explicit `@BotUsername` mention, or reply to a bot-owned message.
    */
@@ -1254,9 +1262,11 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
       return true;
     }
 
-    const mentionToken = `@${botIdentity.botUsername.toLowerCase()}`;
-    if (text.toLowerCase().includes(mentionToken)) {
-      return true;
+    if (botIdentity.botUsername) {
+      const escaped = botIdentity.botUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(?:^|\\s)@${escaped}(?=$|[^A-Za-z0-9_])`, 'i').test(text)) {
+        return true;
+      }
     }
 
     if (message.reply_to_message?.from && String(message.reply_to_message.from.id) === botIdentity.botId) {
@@ -1348,8 +1358,13 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
       }
 
       // Never use forwarded original sender for authorization; always attribute to current actor.
-      const actorId = msg.from ? String(msg.from.id) : msg.sender_chat ? `chat:${msg.sender_chat.id}` : 'unknown';
-      const actorKind = msg.from?.is_bot ? 'bot' : msg.from ? 'human' : 'unknown';
+      const anonymousAdmin = isTelegramAnonymousAdmin(msg);
+      const actorId = anonymousAdmin
+        ? (msg.sender_chat ? `chat:${msg.sender_chat.id}` : msg.from ? String(msg.from.id) : 'unknown')
+        : msg.from ? String(msg.from.id) : msg.sender_chat ? `chat:${msg.sender_chat.id}` : 'unknown';
+      const actorKind = anonymousAdmin
+        ? (msg.from?.is_bot ? 'bot' : 'unknown')
+        : msg.from?.is_bot ? 'bot' : msg.from ? 'human' : 'unknown';
 
       const mediaCheck = evaluateTelegramMedia(msg, this.mediaPolicy);
       const rawText = msg.text ?? msg.caption;
@@ -1389,7 +1404,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Issues a short, single-use opaque server-side callback token bound to actor, chat,
-   * thread, workspace, session, action, policyRevision, and expiry (PRD §9.4, GW-AT-047).
+   * thread, workspace, session, action, policyRevision, and expiry (PRD `9.4, GW-AT-047).
    */
   issueCallbackAction(input: {
     connectorId: string;
@@ -1562,7 +1577,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
   }
 
   /**
-   * Handles all 18 Telegram commands (PRD §9.4, GW-AT-040, GW-AT-041, GW-AT-045, GW-AT-048).
+   * Handles all 18 Telegram commands (PRD `9.4, GW-AT-040, GW-AT-041, GW-AT-045, GW-AT-048).
    */
   async handleCommand(ctx: TelegramCommandContext): Promise<TelegramCommandResponse> {
     const state = this.getTransportState(ctx.connectorId);
@@ -1584,6 +1599,22 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         ok: false,
         code: 'ANONYMOUS_ADMIN_REFUSED',
         text: 'Anonymous group administrators cannot run this command. Disable anonymous mode and link your personal Extalia account first.',
+      };
+    }
+
+    if (ctx.isForwarded && ctx.command !== 'start' && ctx.command !== 'help') {
+      this.store.recordAudit({
+        actor: `external:${ctx.externalActorId}`,
+        action: `telegram.command.${ctx.command}`,
+        resource: `connector:${ctx.connectorId}`,
+        outcome: 'denied',
+        reason: 'Forwarded Telegram messages cannot run privileged commands.',
+        at: ctx.now,
+      });
+      return {
+        ok: false,
+        code: 'FORWARDED_MESSAGE_REFUSED',
+        text: 'Forwarded messages cannot run this command. Send the command directly from your linked Telegram account.',
       };
     }
 
@@ -2318,7 +2349,7 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /**
    * Permanently disables a blocked/kicked Telegram destination without falling back
-   * to any other chat or topic (PRD §9.8, GW-AT-053).
+   * to any other chat or topic (PRD `9.8, GW-AT-053).
    */
   handleDestinationBlocked(input: {
     connectorId: string;
@@ -2328,20 +2359,17 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     now: string;
   }): void {
     this.lastTransportError = input.reason;
-    this.store.transaction(() => {
-      if (input.bindingId) {
-        this.store.database.prepare(
-          `UPDATE gateway_bindings
-           SET state = 'destination-lost', updated_at = ?
-           WHERE id = ? AND state = 'active'`,
-        ).run(input.now, input.bindingId);
-      } else {
-        this.store.database.prepare(
-          `UPDATE gateway_bindings
-           SET state = 'destination-lost', updated_at = ?
-           WHERE connector_id = ? AND channel_id = ? AND state = 'active'`,
-        ).run(input.now, input.connectorId, input.chatId);
-      }
+    const affectedBindingIds = this.store.transaction(() => {
+      // Cancel exactly the bindings transitioned here. A stale status card
+      // must never disable another connector or an unrelated chat.
+      const rows = this.store.database.prepare(
+        `UPDATE gateway_bindings
+         SET state = 'destination-lost', updated_at = ?
+         WHERE connector_id = ? AND channel_id = ? AND state = 'active'
+           AND (? IS NULL OR id = ?)
+         RETURNING id`,
+      ).all(input.now, input.connectorId, input.chatId, input.bindingId ?? null, input.bindingId ?? null);
+      if (input.bindingId !== undefined && !rows.length) return [];
 
       this.store.database.prepare(
         `UPDATE gateway_routes
@@ -2357,15 +2385,18 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         reason: input.reason,
         at: input.now,
       });
+      return rows.map(row => String(row.id));
     });
 
-    if (this.outbox && input.bindingId) {
-      this.outbox.cancelPendingForBinding({
-        targetBindingId: input.bindingId,
-        reason: input.reason,
-        actor: 'host:telegram',
-        now: input.now,
-      });
+    if (this.outbox) {
+      for (const targetBindingId of affectedBindingIds) {
+        this.outbox.cancelPendingForBinding({
+          targetBindingId,
+          reason: input.reason,
+          actor: 'host:telegram',
+          now: input.now,
+        });
+      }
     }
   }
 
@@ -2437,6 +2468,15 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     method: string,
     body?: Record<string, unknown>,
   ): Promise<T> {
+    return new TelegramBotApi(this.fetchImpl, this.apiBaseUrl).call<T>(token, method, body);
+  }
+}
+
+/** Shared Bot API response classification for the adapter and interactive Native chat. */
+export class TelegramBotApi {
+  constructor(private fetchImpl: TelegramFetch, private apiBaseUrl = 'https://api.telegram.org') {}
+
+  async call<T>(token: string, method: string, body?: Record<string, unknown>): Promise<T> {
     const url = `${this.apiBaseUrl}/bot${token}/${method}`;
     let response: Awaited<ReturnType<TelegramFetch>>;
     try {
@@ -2444,12 +2484,9 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         method: body ? 'POST' : 'GET',
         ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
       });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new TelegramApiError(
-        'ambiguous-timeout',
-        `Telegram ${method} transport error: ${sanitizeGatewayText(message, { maxLength: 300 }).text}`,
-      );
+    } catch {
+      // A thrown fetch error may contain the entire token-bearing request URL.
+      throw new TelegramApiError('ambiguous-timeout', 'Telegram ' + method + ' transport error');
     }
 
     let parsed: {
@@ -2463,9 +2500,19 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
       parsed = (await response.json()) as typeof parsed;
     } catch {
       throw new TelegramApiError(
-        response.status >= 500 ? 'retryable' : 'invalid-response',
+        response.status === 429 ? 'rate-limited' : response.status >= 500 ? 'retryable' : 'invalid-response',
         `Telegram ${method} returned non-JSON response (HTTP ${response.status}).`,
         response.status,
+        response.status === 429 ? 5 : undefined,
+      );
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new TelegramApiError(
+        response.status === 429 ? 'rate-limited' : response.status >= 500 ? 'retryable' : 'invalid-response',
+        `Telegram ${method} returned invalid JSON response (HTTP ${response.status}).`,
+        response.status,
+        response.status === 429 ? 5 : undefined,
       );
     }
 

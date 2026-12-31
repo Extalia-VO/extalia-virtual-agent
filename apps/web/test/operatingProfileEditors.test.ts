@@ -88,6 +88,68 @@ function fixture(profiles: OperatingProfile[] = []) {
 beforeEach(() => { hooks.pending = []; });
 
 describe('operating profile editors', () => {
+  it('opens a five-worker draft before any project exists and only writes after review', async () => {
+    const props = fixture();
+    const page = mount(OperatingProfilesSection, { ...props, state: { ...state, workspaces: [] } });
+    page.draw(); await flush();
+    click(elements(page.draw()).find(node => node.type === 'button' && node.props.className === 'button profile-starter')!);
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    expect(input(page.draw(), '-name').props.value).toBe(props.t.operatingProfiles.starters[0]!.name);
+    change(input(page.draw(), '-purpose'), 'Review the migration');
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.purpose).toBe('Review the migration');
+    expect(saved.defaults.team?.members).toHaveLength(5);
+    expect(saved.defaults.connectionId).toBe('c_example');
+    page.close();
+  });
+
+  it('requires a new worker model when switching providers and keeps separately approved routes', async () => {
+    const worker = { id: 'lead-worker', name: 'Analyst', role: 'Review', models: ['model-a'] };
+    const external = { id: 'external-worker', name: 'Writer', role: 'Draft', connectionId: 'c_external', models: ['model-b'] };
+    const props = fixture([{ ...baseProfile, defaults: { connectionId: 'c_example', team: {
+      enabled: true, allowedModels: ['model-a'], members: [worker, external],
+      connections: [{ connectionId: 'c_external', allowedModels: ['model-b'] }],
+    } } }]);
+    const connections = [...state.connections, { ...state.connections[0]!, id: 'c_new', model: 'model-c' },
+      { ...state.connections[0]!, id: 'c_external', model: 'model-b' }];
+    const page = mount(OperatingProfilesSection, { ...props, state: { ...state, connections } });
+    page.draw(); await flush(); click(button(page.draw(), props.t.common.edit));
+    change(input(page.draw(), '-connection'), 'c_new');
+    submit(page.draw());
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    click(button(page.draw(), props.t.operatingProfiles.useLead('model-c')));
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.defaults.team?.members[0]?.models).toEqual(['model-c']);
+    expect(saved.defaults.team?.members[1]).toMatchObject(external);
+    page.close();
+  });
+
+  it('duplicates a profile without overwriting the existing revision', async () => {
+    const props = fixture([baseProfile]), page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.duplicate));
+    expect(input(page.draw(), '-name').props.value).toBe(props.t.operatingProfiles.copyName(baseProfile.name));
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    submit(page.draw()); await flush();
+    const saved = vi.mocked(props.agents.saveOperatingProfile!).mock.calls[0]![0];
+    expect(saved.createRequestId).toBeTruthy();
+    expect(saved).not.toHaveProperty('id');
+    expect(saved).not.toHaveProperty('expectedRevision');
+    page.close();
+  });
+
+  it('requires a supported reasoning effort when the catalog identifies a mismatch', async () => {
+    const props = fixture([{ ...baseProfile, defaults: { connectionId: 'c_example', effort: 'high' } }]);
+    props.agents.teamModelChoices = vi.fn(async () => ({ runtime: 'extalia-native' as const, models: ['model-a'], efforts: [] }));
+    const page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.common.edit));
+    page.draw(); await flush(); submit(page.draw());
+    expect(props.agents.saveOperatingProfile).not.toHaveBeenCalled();
+    change(input(page.draw(), '-effort'), ''); submit(page.draw()); await flush();
+    expect(props.agents.saveOperatingProfile).toHaveBeenCalledTimes(1);
+    page.close();
+  });
   it('uses library selects with labeled, reversible inheritance choices and real saved connection choices', async () => {
     for (const t of [MESSAGES.en, MESSAGES.id]) {
       const props = { ...fixture(), t }, page = mount(OperatingProfilesSection, props);
@@ -135,6 +197,20 @@ describe('operating profile editors', () => {
     expect(elements(tree).some(node => node.props.role === 'alert' && node.props.children === 'Profile changed. Refresh.')).toBe(true);
     page.close();
   });
+  it('configures a supervisor and worker catalog before creating any workspace', async () => {
+    const props = fixture();
+    props.state = { ...state, workspaces: [] };
+    props.agents.teamModelChoices = vi.fn(async () => ({ runtime: 'extalia-native' as const, models: ['supervisor-model', 'worker-model'], efforts: [] }));
+    const page = mount(OperatingProfilesSection, props);
+    page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.add));
+    change(input(page.draw(), '-team-mode'), 'team');
+    await flush();
+    expect(input(page.draw(), '-model').props.options).toContainEqual({ value: 'supervisor-model', label: 'supervisor-model' });
+    click(button(page.draw(), props.t.operatingProfiles.configureTeam));
+    expect(elements(page.draw()).find(node => node.type === TeamSetupDialog)?.props).toMatchObject({ scope: 'draft', profileDraft: true, workspaceId: null, catalogConnectionId: 'c_example' });
+    page.close();
+  });
+
   it('edits team members as a draft using a real catalog project without project-save callbacks', async () => {
     const props = fixture(), page = mount(OperatingProfilesSection, props);
     page.draw(); await flush(); click(button(page.draw(), props.t.operatingProfiles.add));

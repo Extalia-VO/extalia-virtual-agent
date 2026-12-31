@@ -78,6 +78,18 @@ fn paths(summary: &Value) -> Vec<String> {
         .collect()
 }
 
+fn snapshot(fixture: &Fixture, summary: &Value, source: &str) -> (String, String) {
+    paths(summary)
+        .into_iter()
+        .filter(|path| path.contains("/Sources/"))
+        .find_map(|path| {
+            let body = fs::read_to_string(fixture.destination.join(&path)).unwrap();
+            body.contains(&format!("Source path: `{source}`"))
+                .then_some((path, body))
+        })
+        .unwrap()
+}
+
 #[test]
 fn publishes_grounded_sources_topics_maps_and_reuses_unchanged_manifest() {
     let mut f = Fixture::new();
@@ -270,6 +282,161 @@ fn distinct_versions_do_not_collapse_and_ambiguous_links_create_no_edges() {
 }
 
 #[test]
+fn snapshot_links_resolve_from_the_original_project_paths_and_frontmatter_aliases() {
+    let mut f = Fixture::new();
+    let body = "---\nproperty: '[[Phantom]]'\n---\n# Index\n[[../Parent]] [[./Sibling.md]] [[/Root.md]] [[Nested/Unique]] [[Règles|Display]] [Markdown](../../Encoded%20file.md#Evidence)\n[[Same]] [[Nested/Collision]] [[/Sibling]] [[../../../Root]] [[/Nested/Unique]]\nIndex source.";
+    f.source("A/Deep/Index.md", body);
+    f.source("A/Deep/Sibling.md", "Sibling source.");
+    f.source("A/Parent.md", "Parent source.");
+    f.source("Root.md", "Root source.");
+    f.source("Encoded file.md", "Encoded Markdown destination.");
+    f.source("A/Nested/Unique.md", "Unique source.");
+    f.source(
+        "B/Policy.md",
+        "\u{feff}---\naliases:\n  - Règles\n---\nPolicy source.",
+    );
+    f.source("Phantom.md", "Metadata link example.");
+    f.source("A/Deep/Same.md", "Same-folder source.");
+    f.source("B/Same.md", "Other same-name source.");
+    f.source("A/Nested/Collision.md", "First suffix match.");
+    f.source("B/Nested/Collision.md", "Second suffix match.");
+    let (ready, captured) = f.ready();
+    let source = find_source(&captured, "A/Deep/Index.md");
+    let summary = f.publish(
+        &ready["begin"]["buildId"],
+        &source["sourceId"],
+        "Index source.",
+    );
+    let (_, mirror) = snapshot(&f, &summary, "A/Deep/Index.md");
+    let observed: BTreeSet<_> = links::parse(&mirror, 1)
+        .links
+        .into_iter()
+        .filter(|edge| edge.target.contains("/Sources/"))
+        .map(|edge| edge.target)
+        .collect();
+    let expected = [
+        "A/Parent.md",
+        "A/Deep/Sibling.md",
+        "Root.md",
+        "Encoded file.md",
+        "A/Nested/Unique.md",
+        "B/Policy.md",
+    ]
+    .map(|path| snapshot(&f, &summary, path).0)
+    .into_iter()
+    .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(mirror.matches("Related source]] (line 5)").count(), 6);
+    let coverage = fs::read_to_string(
+        f.destination
+            .join("Projects/workspace/Knowledge/Coverage.md"),
+    )
+    .unwrap();
+    assert!(coverage.contains("A/Deep/Index.md: 5 (3 missing, 2 ambiguous)"));
+    assert_eq!(
+        fs::read_to_string(f.source.join("A/Deep/Index.md")).unwrap(),
+        body
+    );
+}
+
+#[test]
+fn copied_note_references_keep_their_original_folder_and_shared_content_identity() {
+    let mut f = Fixture::new();
+    let body = "# Index\n[[./Sibling]] [[Policies/Policy]] [[Policy]] [[Shared alias]] [[Contested alias]]\nIndex source.";
+    f.source("A/Index.md", body);
+    f.source("B/Index.md", body);
+    f.source("A/Sibling.md", "First sibling.");
+    f.source("B/Sibling.md", "Second sibling.");
+    for folder in 0..17 {
+        f.source(
+            &format!("Copies{folder:02}/Policies/Policy.md"),
+            "---\naliases: [Shared alias, Contested alias]\n---\nIdentical policy text.",
+        );
+    }
+    f.source(
+        "Z/Policy.md",
+        "---\naliases: [Contested alias]\n---\nOther policy text.",
+    );
+    let (ready, captured) = f.ready();
+    let source = find_source(&captured, "B/Index.md");
+    let summary = f.publish(
+        &ready["begin"]["buildId"],
+        &source["sourceId"],
+        "Index source.",
+    );
+    let (_, mirror) = snapshot(&f, &summary, "A/Index.md");
+    let (a, _) = snapshot(&f, &summary, "A/Sibling.md");
+    let (b, _) = snapshot(&f, &summary, "B/Sibling.md");
+    let (shared, _) = snapshot(&f, &summary, "Copies00/Policies/Policy.md");
+    let observed: BTreeSet<_> = links::parse(&mirror, 1)
+        .links
+        .into_iter()
+        .filter(|edge| edge.target.contains("/Sources/"))
+        .map(|edge| edge.target)
+        .collect();
+    assert_eq!(observed, BTreeSet::from([a, b.clone(), shared]));
+    assert!(mirror.contains(&format!("[[{b}|Related source]] (B/Index.md line 2)")));
+    let coverage = fs::read_to_string(
+        f.destination
+            .join("Projects/workspace/Knowledge/Coverage.md"),
+    )
+    .unwrap();
+    for source in ["A/Index.md", "B/Index.md"] {
+        assert!(coverage.contains(&format!("{source}: 2 (0 missing, 2 ambiguous)")));
+    }
+}
+
+#[test]
+fn old_projection_receipts_are_refreshed_with_existing_write_authority() {
+    let mut f = Fixture::new();
+    f.source("Source.md", "Original evidence.");
+    let (ready, captured) = f.ready();
+    let source = &captured["sources"][0];
+    let first = f.publish(
+        &ready["begin"]["buildId"],
+        &source["sourceId"],
+        "Original evidence.",
+    );
+    f.release(&ready["begin"]["buildId"]);
+    let path = fs::read_dir(f.root.join("data/project-knowledge"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut manifest: Manifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest.fingerprint = hash(
+        json!([
+            1,
+            "default",
+            "workspace",
+            "r1",
+            fs::canonicalize(&f.source).unwrap(),
+            [[
+                source["sourceId"].clone(),
+                source["path"].clone(),
+                source["sha256"].clone(),
+                source["projectionSha256"].clone()
+            ]],
+            []
+        ])
+        .to_string(),
+    );
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let (ready, captured) = f.ready();
+    assert_eq!(ready["seal"]["unchanged"], false);
+    let refreshed = f.publish(
+        &ready["begin"]["buildId"],
+        &captured["sources"][0]["sourceId"],
+        "Original evidence.",
+    );
+    assert_eq!(refreshed["conflicts"], 0);
+    assert_eq!(paths(&refreshed), paths(&first));
+    f.release(&ready["begin"]["buildId"]);
+    assert_eq!(f.ready().0["seal"]["unchanged"], true);
+}
+
+#[test]
 fn large_sources_are_read_fully_and_published_as_stable_bounded_pages() {
     let mut f = Fixture::new();
     let body = format!(
@@ -291,6 +458,13 @@ fn large_sources_are_read_fully_and_published_as_stable_bounded_pages() {
         .filter(|p| p.contains("/Sources/"))
         .collect();
     assert_eq!(mirrors.len(), 3);
+    let third_page = mirrors.iter().find(|path| path.contains("page-3")).unwrap();
+    let topic = fs::read_to_string(
+        f.destination
+            .join("Projects/workspace/Knowledge/Topics/source-review.md"),
+    )
+    .unwrap();
+    assert!(topic.contains(&format!("[[{third_page}|Archive.md]] (line 90003)")));
     let mut reconstructed = BTreeMap::new();
     for path in mirrors {
         let note = fs::read_to_string(f.destination.join(path)).unwrap();

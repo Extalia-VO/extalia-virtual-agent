@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { isValidIanaTimeZone, type NextRunPreview } from '@extalia/platform';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
@@ -28,7 +29,8 @@ export function ScheduleTimezoneField({
   const isPresetZone =
     Boolean(trimmed) &&
     ((hostZone && trimmed === hostZone) || (COMMON_SCHEDULE_TIMEZONES as readonly string[]).includes(trimmed));
-  const selectValue =
+  const [manual, setManual] = useState(false);
+  const selectValue = manual ? CUSTOM_TIMEZONE_OPTION :
     !trimmed && isLegacyNoZone
       ? HOST_FALLBACK_TIMEZONE_OPTION
       : isPresetZone
@@ -47,13 +49,13 @@ export function ScheduleTimezoneField({
           options={options}
           disabled={disabled}
           onChange={value => {
+            setManual(value === CUSTOM_TIMEZONE_OPTION);
             if (value === HOST_FALLBACK_TIMEZONE_OPTION) onChangeTimeZone('');
-            else if (value === CUSTOM_TIMEZONE_OPTION) onChangeTimeZone(isPresetZone ? '' : timeZone);
-            else onChangeTimeZone(value);
+            else if (value !== CUSTOM_TIMEZONE_OPTION) onChangeTimeZone(value);
           }}
         />
-        <label className="field">
-          <span>{text.timeZoneLabel}</span>
+        {selectValue === CUSTOM_TIMEZONE_OPTION && <label className="field">
+          <span>{text.timeZoneCustomPlaceholder}</span>
           <input
             type="text"
             value={timeZone}
@@ -64,7 +66,7 @@ export function ScheduleTimezoneField({
             data-testid="schedule-timezone-input"
             onChange={event => onChangeTimeZone(event.target.value)}
           />
-        </label>
+        </label>}
       </div>
       {isLegacyNoZone && trimmed === '' && hostZone && (
         <p className="muted small" data-testid="schedule-timezone-legacy-notice">
@@ -103,17 +105,6 @@ export function NextRunsPreviewPanel({
       aria-label={text.nextRunsHeading(preview?.runs.length || 5)}
       aria-live="polite"
     >
-      <div className="schedule-preview-head">
-        <strong>{text.nextRunsHeading(preview?.runs.length || 5)}</strong>
-        {preview && (
-          <span className="badge subtle" data-testid="schedule-preview-zone">
-            {preview.usedFallbackTimeZone
-              ? text.timeZoneHostFallbackBadge(preview.timeZone)
-              : text.timeZoneBadge(preview.timeZone)}
-          </span>
-        )}
-      </div>
-
       {loading && <p className="muted small">{text.nextRunsLoading}</p>}
       {error && (
         <p className="form-error" role="alert">
@@ -123,7 +114,15 @@ export function NextRunsPreviewPanel({
       )}
 
       {!loading && !error && preview && (
-        <>
+        <details open={!preview.runs.length || preview.notes.length > 0 || preview.runs.some(run => run.dstNote)}>
+          <summary className="schedule-preview-head">
+            <strong>{text.nextRunsHeading(preview.runs.length || 5)}</strong>
+            <span className="badge subtle" data-testid="schedule-preview-zone">
+              {preview.usedFallbackTimeZone
+                ? text.timeZoneHostFallbackBadge(preview.timeZone)
+                : text.timeZoneBadge(preview.timeZone)}
+            </span>
+          </summary>
           {preview.runs.length === 0 ? (
             <p className="muted small">{text.nextRunsEmpty}</p>
           ) : (
@@ -158,7 +157,7 @@ export function NextRunsPreviewPanel({
               ))}
             </ul>
           )}
-        </>
+        </details>
       )}
     </section>
   );

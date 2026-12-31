@@ -12,6 +12,8 @@ export interface ObservedControlTarget {
   watching: boolean;
 }
 export interface ObservedControlDriverSnapshot {
+  /** Trusted host-only condition for a reviewed Team move. Never read from RPC input. */
+  beforeWrite?: () => boolean;
   /** Original native connection or cooperative channel identity; never a credential. */
   bindingId: string;
   /** Exact native turn/execution generation or cooperative inbox revision. */
@@ -115,7 +117,7 @@ export class ObservedControlService {
     return { sessionId, state: routes.some(route => route.state === 'ready') ? 'ready' : 'unavailable', routes,
       ...(current ? { bindingId: binding.id, sourceId: target!.sourceId, nativeSessionId: target!.nativeSessionId } : {}) };
   }
-  dispatch(sessionId: string, input: ObservedControlDispatchInput): Promise<ObservedControlReceipt> {
+  dispatch(sessionId: string, input: ObservedControlDispatchInput, beforeWrite?: () => boolean): Promise<ObservedControlReceipt> {
     const reject = (problem: string): Promise<ObservedControlReceipt> => Promise.resolve({ sessionId,
       operationId: typeof input?.operationId === 'string' ? input.operationId.slice(0, 200) : '', state: 'rejected', problem, retryable: false });
     if (!validId(sessionId) || !validId(input?.operationId) || !validId(input?.capabilityId) || typeof input?.text !== 'string' || !input.text.trim() || input.text.includes('\0') || input.text.length > 16_000 || Buffer.byteLength(input.text) > 16 * 1024) return reject('Choose a current control capability and a bounded message.');
@@ -134,17 +136,22 @@ export class ObservedControlService {
     // Consume admission synchronously. A concurrent call cannot reuse this authority.
     binding.capabilities.clear();
     const immutableInput = { text: input.text, operationId: input.operationId };
-    const result = this.execute(sessionId, immutableInput, binding, capability, driver).finally(() => this.busy.delete(sessionId));
+    const result = this.execute(sessionId, immutableInput, binding, capability, driver, beforeWrite).finally(() => this.busy.delete(sessionId));
     this.operations.set(operationKey, { fingerprint, result });
     return result.then(receipt => ({ ...receipt }));
   }
-  private async execute(id: string, input: { text: string; operationId: string }, binding: Binding, capability: Capability, driver: ObservedControlDriver): Promise<ObservedControlReceipt> {
+  private async execute(id: string, input: { text: string; operationId: string }, binding: Binding, capability: Capability, driver: ObservedControlDriver, beforeWrite?: () => boolean): Promise<ObservedControlReceipt> {
     const receipt = (state: ObservedControlReceipt['state'], problem?: string, messageId?: string): ObservedControlReceipt => ({ sessionId: id,
       operationId: input.operationId, route: capability.route, action: capability.action, state, retryable: false, ...(problem ? { problem } : {}), ...(messageId ? { messageId } : {}) });
     const snapshot = await this.inspect(driver, id);
     if (!this.current(id, binding) || !snapshot || snapshotKey(driver.route, snapshot) !== capability.signature ||
       !snapshot.actions.includes(capability.action) || binding.uncertain.has(capability.signature)) return receipt('rejected', 'The observed source, attachment or current turn changed.');
     try {
+      if (beforeWrite) {
+        if (driver.route !== 'official-cli-resume' || capability.action !== 'queue' || !beforeWrite())
+          return receipt('rejected', 'The reviewed Claude queue is no longer current.');
+        snapshot.beforeWrite = () => this.current(id, binding) && beforeWrite();
+      }
       const result = await driver.dispatch(id, { action: capability.action, text: input.text, operationId: input.operationId }, snapshot);
       // These actions admit messages. No transport may promote admission into proof of consumption.
       if (!this.current(id, binding) || !result || result.state !== 'unknown' && result.state !== messageReceipt(capability.route)) throw new Error('Unconfirmed delivery.');

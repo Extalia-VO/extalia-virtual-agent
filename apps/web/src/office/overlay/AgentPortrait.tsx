@@ -25,7 +25,7 @@ const BODY = {
   },
 } as const;
 
-function Portrait({ model }: { model: PortraitModel }) {
+export function Portrait({ model }: { model: PortraitModel }) {
   const body = BODY[model.presentation];
   const hair = PORTRAIT_HAIR_PATHS[model.hairShape];
   const rimless = model.glasses === 'rimless';

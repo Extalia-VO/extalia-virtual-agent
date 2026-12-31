@@ -1,3 +1,7 @@
+import { TelegramChat } from './gateway/telegramChat.js';
+import type { TelegramFetch } from './gateway/telegram.js';
+import type { NativeChatHost } from './gateway/nativeChat.js';
+import { DiscordChat, type DiscordTransportOptions } from './gateway/discordChat.js';
 import { SessionBrowser } from './sessionBrowser.js';
 import { sessionBrowserProject } from '@extalia/platform';
 import { decodeSessionOperatingProfile, decodeOperatingProfile, normalizeOwnedDataBackupId, OPERATING_PROFILE_LIMITS, resolveOperatingProfile, type AgentPersona, type OwnedDataSnapshotSection, type SessionOperatingProfile, type OperatingProfileOverrides } from '@extalia/core';
@@ -12,7 +16,7 @@ import { AntigravityHandoverService } from './antigravityHandoverService.js';
 import { HermesHandoverService } from './hermesHandoverService.js';
 import { discoverAntigravityHandoverEndpoint } from './antigravityEndpoint.js';
 import { buildAntigravityModelCatalog, parseAntigravityModelVariant, resolveAntigravityVariant, type AntigravityModelCatalog, type AntigravityModelConfigPayload } from './antigravityModels.js';
-import { readAntigravityNativeQueue } from './observedAntigravityNativeQueue.js';
+import { AntigravityNativeQueue, antigravityDaemonKey, antigravityOrigin, antigravityQueueOwner } from './observedAntigravityNativeQueue.js';
 import { normalizeObservedWorkspaceLinkInput, type ObservedWorkspaceLinkStatus } from '@extalia/platform';
 import { ObservedUserInputService } from './observedUserInputService.js';
 import { lstat } from 'node:fs/promises';
@@ -31,6 +35,7 @@ import {
 } from './projectProvisioning.js';
 import { ObserveTeams } from './observeTeam.js';
 import { observeTeamAdapters } from './observeTeamAdapters.js';
+import { teamSourceText, validTeamFeedSource, validTeamSourceLink, validTeamHandoffTarget, type TeamFeedSource, type TeamHandoffTarget, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { discoverHandoverHarnesses } from './handoverHarnesses.js';
 import { SessionContinuity, type ContinuitySourceSnapshot } from './sessionContinuity.js';
 import { handoverEvidence } from './handoverEvidence.js';
@@ -49,6 +54,7 @@ import { CONTINUITY_RESPONSE_LIMIT, validContinuityInput } from './continuityCli
 import { LearningSchedule } from './learningSchedule.js';
 import { LearningQueueAdmissions, learningQueueBinding, sameLearningObservedScope } from './learningQueue.js';
 import { GeneralScheduleManager, buildScheduledSessionOptions, type ScheduleDispatchReceipt, type ScheduleRetryContext, type ScheduleDeferredDispatch } from './schedules.js';
+import { WhatsAppMonitor, type WhatsAppTransport } from './gateway/whatsappMonitor.js';
 import { GatewayHostBridge, type GatewaySessionCandidateInput } from './gateway/index.js';
 import { checkScheduleConnection } from './scheduleConnection.js';
 import { runProjectKnowledgeBuild, type ProjectKnowledgeRoute, type ProjectKnowledgeSummary } from './projectKnowledge.js';
@@ -70,6 +76,7 @@ import { ObservedReplyChannels } from './observedReplyChannel.js';
 import { ObservedInboxChannels } from './observedInboxChannel.js';
 import { ObservedControlService, ObservedControlRefusal } from './observedControlService.js';
 import { createObservedControlDrivers } from './observedControlDrivers.js';
+import { ObservedClaudeTeamQueue } from './observedClaudeTeamQueue.js';
 import { ObservedCliResumeService } from './observedCliResumeService.js';
 import { ObservedHermesService } from './observedHermesService.js';
 import type { HermesObservedRpcFactory } from './hermesObservedControl.js';
@@ -88,7 +95,7 @@ import {
   type MissionPlan, type MissionPlanCandidate, type MissionPlanContext, isModelId, normalizeAgentIdentity, normalizeAgentTeam, normalizeSessionOptions, normalizeTeamPlanRequest, resolveDataDirectory, SETUP_VERSION, type ModelChoices, type SessionOptions,
   type AgentAppId, type AgentHostApi, type ApprovalDecisionInput, type CommandSandboxStatus, type ConnectionInput, type ConnectionTestResult, type ConnectionView,
   type FolderCheck, type HostState, type LibrarySessionSummary, type NativeCore, type SessionSummary, type WorkspaceInput,
-  HERMES_PERMISSION_MODES, PERMISSION_MODES, ATTACHMENT_ID_PATTERN, normalizeAttachmentUpload, normalizePromptAttachmentIds, normalizePromptClientRequestId, normalizePromptLearnSkill, type PermissionMode, type PromptAttachment, type PromptAttachmentInput,
+  HERMES_PERMISSION_MODES, PERMISSION_MODES, ATTACHMENT_ID_PATTERN, detectImageMimeType, normalizeAttachmentUpload, normalizePromptAttachmentIds, normalizePromptClientRequestId, normalizePromptLearnSkill, type PermissionMode, type PromptAttachment, type PromptAttachmentInput,
   normalizeBuiltinSkills, normalizeSkillConsent, normalizeSkillNames, normalizeSkillEvaluationInput, type SkillConsentInput, type WorkspaceSkills,
   normalizeIntegrationGate, normalizeLearningScheduleAction, normalizeWorkspaceKnowledgeRequest, type KnowledgeVaultSettings, type LearningMeetingResult,
   type KnowledgeNoteResult, type KnowledgeLinkPage, type KnowledgeSearchResult, type WorkspaceKnowledgeBinding, type ProjectKnowledgeBuildResult,
@@ -120,6 +127,7 @@ import { HostPersistenceGate } from './hostPersistenceGate.js';
 import { createProfileStore } from './profile.js';
 import { pinMeetingNotes } from './meetingNotes.js';
 import { pinLearningNotes } from './learningNotes.js';
+import { localLearningEvidence } from './localLearningEvidence.js';
 import { hasAutomaticLearningEvidence, runQueuedAutomaticLearning, runRecoveredAutomaticLearning, type AutomaticLearningOptions, type AutomaticLearningResult } from './automaticLearning.js';
 import { LearningRecovery, learningRouteFingerprint, type LearningRecoveryCandidate } from './learningRecovery.js';
 import type { LearningRecoveryRecord, RustLearningPort } from './rustLearning.js';
@@ -127,7 +135,7 @@ import { RustLearningBackend } from './rustLearning.js';
 import { createConnectService, resolveNodePath, type ConnectService } from './connect/index.js';
 import { isExecutable } from './connect/util.js';
 import { DaemonSidecar, DaemonUnavailableError, createDaemonMission, resolveDaemonBinary, type DaemonBinaryOptions, type DaemonClient, type DaemonFailureCode, type DaemonMission, type SpawnDaemon } from './daemon/index.js';
-import { excludesSkillLearning, hasLearningSourceLink, learningSourceUrls, requestsSkillLearning } from './promptLearning.js';
+import { localSkillExperience, excludesSkillLearning, hasLearningSourceLink, learningSourceUrls, requestsSkillLearning, skillLearningCommand } from './promptLearning.js';
 import { readLearningSource } from './daemon/learningSource.js';
 import { createSkillLearningSourceTool } from './skillLearningSource.js';
 import { createHookIngest, type HookIngest } from './hooks/ingest.js';
@@ -183,6 +191,10 @@ interface KnowledgeMeetingSource {
 }
 
 export interface AgentHostOptions {
+  telegramFetch?: TelegramFetch;
+  /** Isolated transports for the Discord connector test harness. */
+  discordTransport?: DiscordTransportOptions;
+  whatsAppTransport?: WhatsAppTransport;
   /** Test harness only; normal hosts poll observed transcripts every two seconds. */
   observationIntervalMs?: number;
   /** Isolated test transport; normal hosts connect only through Codex's existing-server proxy. */
@@ -521,10 +533,6 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const configFile = path.join(layout.config, 'extalia.json');
   const modelGuide = new ModelGuideStore(layout.config);
   let config = decodeConfig(await readJson<Partial<HostConfig> | undefined>(configFile, undefined));
-  const observeTeams = new ObserveTeams(layout.state, id => {
-    const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
-    return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
-  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }));
   const operatingProfileStore = createOperatingProfileStore(layout.config);
   let operatingProfiles = await operatingProfileStore.list();
   let assignedProfiles = config.vaultProfiles;
@@ -532,7 +540,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let assigned = false;
   for (const workspace of config.workspaces) if (workspace.crossWorkspaceAccess === 'isolated') {
     const result = assignWorkspaceVaultProfile({ profiles: assignedProfiles, workspaces: assignedWorkspaces, defaultProfile: config.profile }, workspace.id);
-    assignedProfiles = result.profiles; assignedWorkspaces = result.workspaces; assigned ||= result.created;
+    assignedProfiles = result.profiles; assignedWorkspaces = result.workspaces; assigned ||= result.changed;
   }
   if (assigned) {
     config = { ...config, vaultProfiles: assignedProfiles, workspaces: assignedWorkspaces };
@@ -620,6 +628,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   });
   worktreeStore.catch(() => undefined);
   const worktreeFailure = (error: unknown): Error => userError(error instanceof WorktreeError || error instanceof WorkerLeaseError ? error.message : 'The isolated worktree for a write-capable task could not be prepared.');
+  let telegram: TelegramChat | undefined;
+  let discord: DiscordChat | undefined;
+  let whatsapp: WhatsAppMonitor | undefined;
   let gatewayBridge: GatewayHostBridge | undefined;
   try {
   await missions.initialize(await savedSessions.list());
@@ -723,12 +734,16 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let appearances = await loadCharacterAppearances(appearancesFile);
   const saveAppearances = () => persistence.run(() => writeJsonAtomic(appearancesFile, appearances, { mode: 0o600 }));
   const listeners = new Set<(event: ExtaliaEvent) => void>();
+  const observeTeams = new ObserveTeams(layout.state, id => {
+    const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
+    return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
+  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource, controlTeamCodexGoal, withdrawTeamSource, syncTeamCodexOrder, handoffTeamSource, completedClaudeMove, pendingNativeMove, createTeamCodexGoal, prepareTeamPromptSync, teamSourceScope);
   const idleListeners = new Set<() => void>();
   const runs = new Map<string, Run>();
   let continuityWork = 0;
   let observedWorkspaceChange = false;
   function notifyIdleListeners(): void {
-    if (closing || cliContinuationBusy() || observedMemory?.isBusy() || observedWorkspaceChange || continuityWork || persistence.isBusy || runs.size || workspaceContextReaders
+    if (closing || observeTeams.isBusy || cliContinuationBusy() || observedMemory?.isBusy() || observedWorkspaceChange || continuityWork || persistence.isBusy || runs.size || workspaceContextReaders
       || nativeStatusRefresh || nativeMemory.isBusy() || learningSchedule.isBusy || promptQueues?.isBusy) return;
     // A listener may unsubscribe and subscribe again while handling this event.
     // Iterating a live Set would revisit its replacement indefinitely.
@@ -751,6 +766,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let observedMemory: ObservedMemory | undefined = undefined;
   let workMemory: WorkMemory | undefined = undefined;
   let observedPrivacyChanges = 0;
+  let observedPrivacyRevision = 0;
   const manualKnowledgeRequests = new Map<string, string>();
   const fannedOutLearningJobs = new Set<string>();
   const pendingGatewayFanouts = new Set<Promise<void>>();
@@ -772,7 +788,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             try {
               if (closing || !gatewayBridge) return;
               const candidateSessions = await buildGatewaySessionCandidates();
-              gatewayBridge.fanoutLearningOutcome({
+              const fanout = gatewayBridge.fanoutLearningOutcome({
                 workspaceId: job.workspaceId,
                 sourceJobId: job.id,
                 sourceSessionId: job.sessionId,
@@ -782,6 +798,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
                 audienceScopeId: `profile:${config.profile.id}`,
                 nowIso: now(),
               });
+              if (!fanout.deduplicated) await whatsapp?.notify(fanout.report);
             } catch {
               // Best-effort fanout: never submit prompts or trigger learning loops.
             }
@@ -973,7 +990,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
   });
   const workspaceKnowledge = new WorkspaceKnowledge({ daemon: knowledgePort,
-    workspaces: profileId => config.workspaces.filter(workspace => workspace.profileId === profileId).map(workspace => workspace.id),
+    // The daemon's legacy import reads only "memory", never the separate isolated memory directory.
+    workspaces: profileId => config.workspaces.filter(workspace => workspace.profileId === profileId && workspaceCrossAccess(workspace) !== 'isolated').map(workspace => workspace.id),
   });
   const knowledgePortFor = (workspaceId?: string) => ({ workspaceId: workspaceId ?? GLOBAL_OBSERVE_WORKSPACE_ID,
     resolve: () => vaultProfiles.knowledgeTarget(workspaceId),
@@ -1100,6 +1118,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   observedCodex.setSuggestionsPrivacy(observations.labelsOnly());
   const observedCodexNativeQueue = new ObservedCodexNativeQueueService({ env, homeDirectory: options.importHome ?? homeDirectory,
     target: id => observations.codexQueueTarget(id), labelsOnly: () => observations.labelsOnly(),
+    async canWrite(id) {
+      if (closing || observedPrivacyChanges || observations.labelsOnly()) return false;
+      const grant = await observedCodexQueue.status(id);
+      return grant.enabled && !grant.busy && grant.delivery !== 'unknown' && !closing && !observedPrivacyChanges && !observations.labelsOnly();
+    },
     ...(options.observedCodexNativeQueueRead ? { read: options.observedCodexNativeQueueRead } : {}),
   });
   const observedCodexQueue = await ObservedCodexQueueService.create({ dataDirectory, env, homeDirectory: options.importHome ?? homeDirectory, target: id => observations.codexQueueTarget(id) })
@@ -1150,7 +1173,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!observed.observation?.projectPath || projectCanonicalPath(source.cwd) !== projectCanonicalPath(observed.observation.projectPath)) return undefined;
       const boundary = workspace ? workspaceSessionBoundaryKey(workspace.id, config.workspaces)
         : observedUnregisteredWorkspaceId(observed.observation.projectPath, id);
+      const queue = source.family === 'claude' ? observations.claudeQueueSnapshot(id) : undefined;
       return { ...source, watching: true, idle: !observed.running && !observed.pendingApprovalId,
+        ...(source.family === 'claude' ? {
+          claudeQueueBlocked: !!observed.pendingApprovalId || !!observedPrivacyChanges || !!observedWorkspaceChange || !!workspaceBoundaryMutations,
+          claudeQueueOccupied: !queue || queue.queueUnavailable === true || queue.items.length > 0,
+        } : {}),
         fingerprint: continuityDigest([source.fingerprint, control.fingerprint, boundary]),
         ...(source.authorityRevision ? { authorityRevision: continuityDigest([source.authorityRevision, control.revision]) } : {}),
         revision: continuityDigest([source.revision, control.revision]), ...(observed.model ? { model: observed.model } : {}) };
@@ -1163,11 +1191,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     changed: () => { if (!closing) notifyIdleListeners(); },
   });
-  cliContinuationBusy = () => observedCliResume.isBusy() || antigravityHandover.isBusy() || hermesHandover.isBusy();
+  const nativeAntigravity = new AntigravityNativeQueue();
+  cliContinuationBusy = () => nativeAntigravity.isBusy || observedCliResume.isBusy() || antigravityHandover.isBusy() || hermesHandover.isBusy();
   const antigravityDriver = {
     async status(id: string) {
       const target = observedControlTarget(id);
-      if (!target?.watching || target.sourceId !== 'antigravity') return undefined;
+      if (nativeAntigravity.busy(id) || !target?.watching || target.sourceId !== 'antigravity') return undefined;
       const observed = mapObservedWorkspaces(observations.summaries(), config.workspaces).find(item => item.id === id);
       if (!observed) return undefined;
       const workspace = observed.workspaceId ? config.workspaces.find(item => item.id === observed.workspaceId) : undefined;
@@ -1187,7 +1216,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async dispatch(id: string, input: { action: string; text: string; operationId: string }, snapshot: { bindingId: string; generation?: string | number }) {
       const current = await this.status(id);
       const observed = mapObservedWorkspaces(observations.summaries(), config.workspaces).find(item => item.id === id);
-      if (input.action !== 'start' || !current || !observed || current.bindingId !== snapshot.bindingId || current.generation !== snapshot.generation) throw new ObservedControlRefusal('The reviewed native Antigravity conversation changed.');
+      if (nativeAntigravity.busy(id) || input.action !== 'start' || !current || !observed || current.bindingId !== snapshot.bindingId || current.generation !== snapshot.generation) throw new ObservedControlRefusal('The reviewed native Antigravity conversation changed.');
       const scopeId = observed.workspaceId || observedUnregisteredWorkspaceId(observed.observation?.projectPath, id);
       const receipt = await antigravityHandover.sendOnce(current.bindingId, { text: input.text, operationId: input.operationId, workspaceId: scopeId }, current.generation);
       if (receipt.state === 'rejected') throw new ObservedControlRefusal('The native Antigravity conversation is not ready for this request.');
@@ -1206,7 +1235,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       await observedInboxes.create(id);
     }
   };
-  const observedAntigravitySelections = new Map<string, { model: string; effort?: Effort; modelId: string; planModel?: string; revision: number }>();
+  const observedAntigravitySelections = new Map<string, { daemonKey: string; model: string; effort?: Effort; modelId: string; planModel?: string; revision: number }>();
   const discoverAntigravityDaemons = async (): Promise<Array<{ lsAddress: string; csrfToken: string; alive: boolean; mtimeMs: number }>> => {
     const importHome = options.importHome ?? homeDirectory;
     const roots = resolveAgentLocations({ env, homeDirectory: importHome });
@@ -1246,13 +1275,247 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return discovered;
   };
-  const fetchAntigravityCatalog = async (sessionId: string, sessionModel?: string): Promise<AntigravityModelCatalog | undefined> => {
+  const antigravityQueueScope = async (id: string) => {
+    const target = observedControlTarget(id);
+    if (!target?.watching || target.sourceId !== 'antigravity' || observations.labelsOnly()) return;
+    const privacyRevision = observedPrivacyRevision;
+    const workspaces = config.workspaces;
+    const model = observedAntigravitySelections.get(id);
+    const session = mapObservedWorkspaces(observations.summaries(), workspaces).find(item => item.id === id);
+    const workspace = workspaces.find(item => item.id === session?.workspaceId);
+    const location = session?.observation?.projectPath ?? workspace?.projectLocation;
+    const canRead = () => {
+      const current = observedControlTarget(id);
+      return !closing && !observations.labelsOnly() && !observedPrivacyChanges && observedPrivacyRevision === privacyRevision
+        && !observedWorkspaceChange && !workspaceBoundaryMutations && workspaces === config.workspaces
+        && current?.watching === true && current.sourceId === target.sourceId
+        && current.nativeSessionId === target.nativeSessionId && current.fingerprint === target.fingerprint && current.revision === target.revision
+        && observations.resolveWatchedSessionId('antigravity', target.nativeSessionId) === id;
+    };
+    if (!canRead()) return;
+    const daemons = await discoverAntigravityDaemons();
+    if (!canRead()) return;
+    const canSend = () => {
+      const session = observations.summaries().find(item => item.id === id);
+      return canRead() && !observations.hasPendingApproval(id) && !antigravityHandover.isBusy()
+        && session?.observation?.status === 'watching' && !session.pendingApprovalId && !!promptQueues && !promptQueues.hasUnfinished(id)
+        && observedReplies.status(id).state !== 'waitingForReply' && observedAntigravitySelections.get(id) === model;
+    };
+    return { sessionId: id, nativeSessionId: target.nativeSessionId, canRead, canSend, daemons, model,
+      workspaceUri: location ? pathToFileURL(projectCanonicalPath(location) ?? location).href : undefined,
+      boundary: continuityDigest([target.fingerprint, target.revision, privacyRevision, workspace]),
+      fetchFn: (options.fetch as typeof fetch | undefined) ?? fetch };
+  };
+  function teamSourceScope(workspaceId: string, link: Pick<TeamSourceLink, 'sourceId' | 'sessionId' | 'threadId'>): string | undefined {
+    if (closing || observedPrivacyChanges || observations.labelsOnly() || observedWorkspaceChange || workspaceBoundaryMutations) return;
+    const id = link.sessionId;
+    const source = observedControlTarget(id);
+    if (!source?.watching || source.sourceId !== link.sourceId || source.nativeSessionId !== link.threadId
+      || observations.resolveWatchedSessionId(link.sourceId, link.threadId) !== id
+      || observations.hasPendingApproval(id) || link.sourceId === 'codex' && observedCodexPermissions.hasPending(id)) return;
+    const observed = observations.summaries().find(item => item.id === id);
+    if (!observed || observed.pendingApprovalId || observed.observation?.status !== 'watching') return;
+    const workspace = config.workspaces.find(item => item.id === workspaceId && item.profileId === config.profile.id);
+    if (!workspace || observedWorkspaceResolution(observed, config.workspaces).workspaceId !== workspaceId) return;
+    return continuityDigest([source, observed.observation.workspaceLink, observedPrivacyRevision, workspaceChangeRevision,
+      config.profile.id, workspace.permissions, workspaceSessionBoundaryKey(workspaceId, config.workspaces)]);
+  }
+  function withTeamProgress(id: string, sourceId: TeamSourceLink['sourceId'], native: ObservedCodexNativeQueueStatus) {
+    const { teamProgress: _ignored, ...status } = native;
+    if (status.state !== 'ready' || status.sessionId !== id || !status.threadId) return status;
+    const observed = observations.summaries().find(item => item.id === id);
+    const workspaceId = observed && observedWorkspaceResolution(observed, config.workspaces).workspaceId;
+    if (!workspaceId || !teamSourceScope(workspaceId, { sourceId, sessionId: id, threadId: status.threadId })) return status;
+    try {
+      const progress = observeTeams.sourceProgress(workspaceId, sourceId, status);
+      if (progress.teamProgress && observeTeams.hintSourceChange(workspaceId, sourceId, status))
+        progress.teamProgress.checking = true;
+      return progress;
+    } catch { return status; } // A Team read failure must not hide native work.
+  }
+  const claudeTeamQueue = new ObservedClaudeTeamQueue(observations, observedCliResume, observedControls, (id, threadId) => {
+    if (!promptQueues || promptQueues.hasUnfinished(id) || observedReplies.status(id).state === 'waitingForReply') return;
+    const session = observations.summaries().find(row => row.id === id);
+    const workspaceId = session && observedWorkspaceResolution(session, config.workspaces).workspaceId;
+    if (workspaceId) return teamSourceScope(workspaceId, { sourceId: 'claude-code', sessionId: id, threadId });
+  });
+  async function editTeamCodexSource(workspaceId: string, source: TeamSourceLink, original: string, goal: string,
+    revision: string, queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex') return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    const current = () => queueCurrent() && teamSourceScope(workspaceId, source) === scope;
+    return observedCodexNativeQueue.editLinked(source, original, goal, revision, current);
+  }
+  async function completedClaudeMove(workspaceId: string, target: TeamHandoffTarget, goal: string, operationId: string) {
+    const scope = teamSourceScope(workspaceId, target);
+    return !!scope && target.sourceId === 'claude-code'
+      && await observedCliResume.claudeTeamCompleted(target.sessionId, target.threadId, operationId, goal)
+      && claudeTeamQueue.canSettle(target.sessionId, target.threadId, goal)
+      && teamSourceScope(workspaceId, target) === scope;
+  }
+  async function pendingNativeMove(workspaceId: string, target: TeamHandoffTarget, goal: string, operationId: string,
+    queueCurrent: () => boolean) {
+    const scope = teamSourceScope(workspaceId, target);
+    if (!scope || !queueCurrent() || target.sourceId === 'claude-code') return;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, target) !== scope;
+      return !revoked;
+    };
+    if (target.sourceId === 'codex') {
+      const id = await observedCodexNativeQueue.pendingTeamHandoff(target, goal, operationId, current);
+      return current() ? id : undefined;
+    }
+    const native = await antigravityQueueScope(target.sessionId);
+    if (!native || !current()) return;
+    const id = await nativeAntigravity.pendingTeamHandoff(native, target, goal, operationId, current);
+    return current() ? id : undefined;
+  }
+  async function handoffTeamSource(workspaceId: string, target: TeamHandoffTarget, goal: string, revision: string,
+    queueCurrent: () => boolean, operationId?: string) {
+    if (!validTeamHandoffTarget(target)) return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, target);
+    if (!scope) return 'changed' as const;
+    const id = target.sessionId;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, target) !== scope || !promptQueues
+        || promptQueues.hasUnfinished(id) || observedReplies.status(id).state === 'waitingForReply';
+      return !revoked;
+    };
+    if (!current()) return 'changed' as const;
+    const native = target.sourceId === 'antigravity' && await antigravityQueueScope(id);
+    let nativeItemId: string | undefined;
+    const pending = (itemId: string) => { nativeItemId = itemId; };
+    const outcome = target.sourceId === 'codex' ? await observedCodexNativeQueue.handoff(target, goal, revision, current, pending, operationId)
+      : target.sourceId === 'claude-code' && operationId ? await claudeTeamQueue.handoff(target, goal, revision, current, operationId)
+      : native && current() ? await nativeAntigravity.handoff(native, target, goal, revision, current, pending, operationId) : 'changed' as const;
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(id);
+    return outcome === 'confirmed' && nativeItemId ? { outcome, nativeItemId } as const : outcome;
+  }
+  async function prepareTeamPromptSync(workspaceId: string, target: TeamHandoffTarget, revision: string, queueCurrent: () => boolean) {
+    if (!validTeamHandoffTarget(target)) return;
+    const scope = teamSourceScope(workspaceId, target);
+    if (!scope) return;
+    const id = target.sessionId;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, target) !== scope || !promptQueues
+        || promptQueues.hasUnfinished(id) || observedReplies.status(id).state === 'waitingForReply';
+      return !revoked;
+    };
+    if (!current()) return;
+    const native = target.sourceId === 'antigravity' && await antigravityQueueScope(id);
+    const send = target.sourceId === 'codex' ? await observedCodexNativeQueue.prepareTeamPromptSync(target, revision, current)
+      : target.sourceId === 'claude-code' ? await claudeTeamQueue.prepareTeamPromptSync(target, revision, current)
+        : native && current() ? await nativeAntigravity.prepareTeamPromptSync(native, target, revision, current) : undefined;
+    if (!send || !current()) return;
+    return async (goal: string, rowRevision: string, rowCurrent: () => boolean, operationId: string) => {
+      const outcome = await send(goal, rowRevision, rowCurrent, operationId);
+      if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(id);
+      return outcome;
+    };
+  }
+  async function syncTeamCodexOrder(workspaceId: string, source: TeamSourceLink, itemIds: string[], revision: string,
+    queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || !source.itemId) return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, source) !== scope;
+      return !revoked;
+    };
+    const outcome = await observedCodexNativeQueue.reorderLinked(source, itemIds, revision, current);
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(source.sessionId);
+    return outcome;
+  }
+  async function withdrawTeamSource(workspaceId: string, source: TeamSourceLink, original: string, revision: string,
+    queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || !source.itemId || source.sourceId === 'claude-code') return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, source) !== scope;
+      return !revoked;
+    };
+    const withdraw = async () => {
+      if (source.sourceId === 'codex') return observedCodexNativeQueue.withdrawLinked(source, original, revision, current);
+      const native = await antigravityQueueScope(source.sessionId);
+      if (!native || !current()) return 'changed' as const;
+      return nativeAntigravity.withdrawLinked(native, source, original, revision, current);
+    };
+    const outcome = await withdraw();
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(source.sessionId);
+    return outcome;
+  }
+  async function controlTeamCodexGoal(workspaceId: string, source: TeamSourceLink, goal: string, intent: 'pause' | 'resume' | 'complete',
+    revision: string, createdAt: number, runCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || source.itemId !== undefined) return 'changed' as const;
+    const link = { ...source };
+    if (intent === 'complete' && (!Number.isSafeInteger(createdAt) || createdAt <= 0 || link.codexCreatedAt !== createdAt))
+      return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, link);
+    if (!scope || !runCurrent()) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !runCurrent() || teamSourceScope(workspaceId, link) !== scope;
+      return !revoked;
+    };
+    return observedCodexNativeQueue.controlLinkedGoal(link, goal, intent, revision, createdAt, current);
+  }
+  async function createTeamCodexGoal(workspaceId: string, source: TeamFeedSource, goal: string, sourceRevision: string,
+    queueCurrent: () => boolean): Promise<ObservedCodexNativeQueueStatus | undefined> {
+    if (!validTeamFeedSource(source) || source.sourceId !== 'codex' || !queueCurrent()) return;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, source) !== scope;
+      return !revoked;
+    };
+    return observedCodexNativeQueue.createTeamGoal(source, goal, sourceRevision, current);
+  }
+  async function teamSourceCurrent(workspaceId: string, link: TeamSourceLink, goal: string): Promise<boolean> {
+    return teamSourceText(link, await readTeamSource(workspaceId, link)) === goal;
+  }
+  async function readTeamSource(workspaceId: string, link: TeamSourceLink, reviewClaudeMove = false): Promise<ObservedCodexNativeQueueStatus | undefined> {
+    if (!validTeamSourceLink(link) && !validTeamFeedSource(link)) return;
+    const scope = teamSourceScope(workspaceId, link);
+    if (scope === undefined) return;
+    const current = () => teamSourceScope(workspaceId, link) === scope;
+    const { sessionId, threadId } = link;
+    let status: ObservedCodexNativeQueueStatus | undefined;
+    if (link.sourceId === 'codex') {
+      status = await observedCodexNativeQueue.status(sessionId, { fresh: true });
+    } else if (link.sourceId === 'claude-code') {
+      if (reviewClaudeMove) status = await claudeTeamQueue.status(sessionId, threadId);
+      else {
+        const snapshot = observations.claudeQueueSnapshot(sessionId, { fresh: true });
+        if (snapshot) status = { sessionId, threadId, state: 'ready', ...snapshot };
+      }
+    } else {
+      const native = await antigravityQueueScope(sessionId);
+      if (!native || !current() || !native.canRead()) return;
+      status = await nativeAntigravity.status({ ...native, canRead: () => current() && native.canRead() });
+      if (!native.canRead()) return;
+    }
+    return current() ? status : undefined;
+  }
+  const fetchAntigravityCatalog = async (sessionId: string, sessionModel?: string): Promise<(AntigravityModelCatalog & { daemonKey: string }) | undefined> => {
     const daemons = await discoverAntigravityDaemons();
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
     const selected = observedAntigravitySelections.get(sessionId);
-    for (const daemon of daemons) {
+    const scope = daemons.length > 1 ? await antigravityQueueScope(sessionId) : undefined;
+    const owner = scope && await antigravityQueueOwner(scope);
+    if (scope && !scope.canRead()) return;
+    for (const daemon of owner ? [owner] : daemons) {
       try {
+        if (!antigravityOrigin(daemon)) continue;
         const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`, {
+          redirect: 'error',
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1265,7 +1528,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (!response.ok) continue;
         const payload = (await response.json()) as AntigravityModelConfigPayload;
         const catalog = buildAntigravityModelCatalog(payload, sessionModel, selected);
-        if (catalog.models.length > 0) return catalog;
+        if (catalog.models.length > 0 && !response.redirected) return { ...catalog, daemonKey: antigravityDaemonKey(daemon) };
       } catch { /* try next daemon */ }
     }
     return undefined;
@@ -1512,11 +1775,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         ...(native?.settingsDelivery === 'unknown' ? { uncertain: true } : {}) },
     };
   };
-  const sendAntigravityAgentApiMessage = async (nativeSessionId: string, text: string): Promise<boolean> => {
-    if (!nativeSessionId || !text.trim()) return false;
+  type AntigravityPromptDelivery = 'sent' | 'unknown' | 'not-attempted';
+  const sendAntigravityAgentApiMessage = async (nativeSessionId: string, text: string, stillAuthorized: () => boolean): Promise<AntigravityPromptDelivery> => {
+    if (!nativeSessionId || !text.trim()) return 'not-attempted';
     const importHome = options.importHome ?? homeDirectory;
     const roots = resolveAgentLocations({ env, homeDirectory: importHome });
-    if (roots.problems?.antigravity) return false;
+    if (roots.problems?.antigravity) return 'not-attempted';
     const geminiRoot = path.join(importHome, '.gemini');
     const antigravityRoot = roots.antigravityHome;
     const candidates = [
@@ -1546,32 +1810,38 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     for (const candidate of candidates) {
       if (!(await isExecutable(candidate))) continue;
       for (const spawnEnv of envConfigs) {
-        const delivered = await new Promise<boolean>(resolve => {
+        if (!stillAuthorized()) return 'not-attempted';
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(candidate, ['send-message', '--title=Extalia Prompt', nativeSessionId, text], {
+            env: spawnEnv, stdio: 'ignore', windowsHide: true, shell: false,
+          });
+        } catch { continue; }
+        return new Promise<AntigravityPromptDelivery>(resolve => {
           let settled = false;
-          const finish = (ok: boolean) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
-          let child: ReturnType<typeof spawn>;
-          try {
-            child = spawn(candidate, ['send-message', '--title=Extalia Prompt', nativeSessionId, text], {
-              env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false,
-            });
-          } catch { finish(false); return; }
-          const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } finish(false); }, 5000);
-          child.once('error', () => finish(false));
-          child.once('close', (code, signal) => finish(code === 0 && signal === null));
+          const finish = (outcome: AntigravityPromptDelivery) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(outcome);
+          };
+          const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } finish('unknown'); }, 5000);
+          child.once('error', () => finish('unknown'));
+          child.once('close', (code, signal) => finish(code === 0 && signal === null ? 'sent' : 'unknown'));
         });
-        if (delivered) return true;
       }
     }
-    return false;
+    return 'not-attempted';
   };
   const isAntigravityCascadeRunning = async (nativeSessionId: string): Promise<boolean> => {
     if (!nativeSessionId) return false;
     const daemons = await discoverAntigravityDaemons();
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
     for (const daemon of daemons) {
+      if (!antigravityOrigin(daemon)) continue;
       try {
         const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory`, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             'Connect-Protocol-Version': '1',
@@ -1580,8 +1850,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           body: JSON.stringify({ cascadeId: nativeSessionId }),
           signal: AbortSignal.timeout(1500),
         });
-        if (!response.ok) continue;
-        const payload = await response.json() as { status?: unknown };
+        if (!response.ok || response.redirected) continue;
+        const payload = await response.json() as { status?: unknown; cascadeId?: unknown; trajectory?: { cascadeId?: unknown } };
+        if (payload.cascadeId !== undefined && payload.cascadeId !== nativeSessionId
+          || payload.trajectory?.cascadeId !== undefined && payload.trajectory.cascadeId !== nativeSessionId) continue;
         if (typeof payload?.status === 'string' && payload.status.length > 0) {
           return payload.status !== 'CASCADE_RUN_STATUS_IDLE';
         }
@@ -1590,35 +1862,37 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return false;
   };
-  const sendAntigravityDirectCascadeMessage = async (sessionId: string, nativeSessionId: string, text: string): Promise<boolean> => {
+  const sendAntigravityDirectCascadeMessage = async (sessionId: string, nativeSessionId: string, text: string, stillAuthorized: () => boolean): Promise<AntigravityPromptDelivery> => {
     const selected = observedAntigravitySelections.get(sessionId);
-    if (!nativeSessionId || !text.trim() || !selected?.planModel) return false;
-    const daemons = await discoverAntigravityDaemons();
+    if (!nativeSessionId || !text.trim() || !selected?.planModel) return 'not-attempted';
+    const daemon = (await discoverAntigravityDaemons()).find(item => antigravityDaemonKey(item) === selected.daemonKey);
+    if (!daemon || !antigravityOrigin(daemon) || !stillAuthorized()) return 'not-attempted';
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
-    for (const daemon of daemons) {
-      try {
-        const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Connect-Protocol-Version': '1',
-            'x-codeium-csrf-token': daemon.csrfToken,
-          },
-          body: JSON.stringify({
-            cascadeId: nativeSessionId,
-            items: [{ text }],
-            cascadeConfig: { plannerConfig: { planModel: selected.planModel } },
-            clientMessageId: randomUUID(),
-            deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
-            messageOrigin: 'AGENT_MESSAGE_ORIGIN_SDK_EXECUTABLE',
-            metadata: {},
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (response.ok) return true;
-      } catch { /* try next daemon or fall back cleanly */ }
+    try {
+      const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': daemon.csrfToken,
+        },
+        body: JSON.stringify({
+          cascadeId: nativeSessionId,
+          items: [{ text }],
+          cascadeConfig: { plannerConfig: { planModel: selected.planModel } },
+          clientMessageId: randomUUID(),
+          deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+          messageOrigin: 'AGENT_MESSAGE_ORIGIN_SDK_EXECUTABLE',
+          metadata: {},
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.ok ? 'sent' : 'unknown';
+    } catch {
+      // The daemon may have accepted the message before the response was lost.
+      return 'unknown';
     }
-    return false;
   };
   interface PreparedObservedAttachments {
     text: string;
@@ -1641,8 +1915,40 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return result;
   };
-  const prepareObservedAttachmentText = async (id: string, text: string): Promise<PreparedObservedAttachments> => {
-    const pending = attachments.listPending(id);
+  const stagedObservedDirectory = (id: string, attachmentId: string): string =>
+    path.join(layout.root, 'attachments', id, 'files', attachmentId);
+  const formatBoundObservedAttachmentText = async (id: string, text: string, files: readonly PromptAttachment[]): Promise<string> => {
+    const tags = await Promise.all(files.map(async file => {
+      if (!SESSION_ID_PATTERN.test(id) || !ATTACHMENT_ID_PATTERN.test(file.id)) throw userError('A queued attachment is no longer available.');
+      const staged = path.join(stagedObservedDirectory(id, file.id), file.name);
+      const info = await lstat(staged).catch(() => undefined);
+      if (!info?.isFile() || info.size !== file.size || /[\r\n]/.test(staged)) throw userError('A queued attachment is no longer available. Attach it again.');
+      return `[Attached file: ${file.name} (${staged})]`;
+    }));
+    const composed = [...tags, text].filter(part => part.trim()).join('\n\n');
+    if (fitObservedDispatchText(composed) !== composed) throw userError('Shorten the prompt or remove a file to fit the source message limit.');
+    return composed;
+  };
+  const keepObservedPromptImage = async (id: string, file: PromptAttachment): Promise<string | undefined> => {
+    if (file.kind !== 'image' || observations.labelsOnly()) return undefined;
+    try {
+      const [taken] = await attachments.take(id, [file.id]);
+      if (taken) return observations.keepPromptAttachment(id, Buffer.from(taken.bytes).toString('base64'));
+    } catch { /* Best-effort transcript preview. */ }
+    return undefined;
+  };
+  const prepareObservedAttachmentText = async (id: string, text: string, bound?: readonly PromptAttachment[]): Promise<PreparedObservedAttachments | undefined> => {
+    if (bound !== undefined) {
+      const fullText = await formatBoundObservedAttachmentText(id, text, bound).catch(() => undefined);
+      if (fullText === undefined) return undefined;
+      const retained = [];
+      for (const file of bound) {
+        const ref = await keepObservedPromptImage(id, file);
+        retained.push({ name: file.name, kind: file.kind, size: file.size, ...(ref ? { ref } : {}) });
+      }
+      return { text: fullText, consumedIds: bound.map(file => file.id), redundantIds: [], attachments: retained };
+    }
+    const pending = attachments.listPending(id).filter(file => !promptQueues?.ownsAttachment(id, file.id));
     if (!pending.length || !SESSION_ID_PATTERN.test(id)) return { text, consumedIds: [], redundantIds: [], attachments: [] };
     const byName = new Map<string, PromptAttachment[]>();
     for (const item of pending) {
@@ -1666,14 +1972,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const useBare = bareIdx >= 0 && (pathedIdx < 0 || bareIdx < pathedIdx);
         const item = queue.shift()!;
         consumedIds.push(item.id);
-        let ref: string | undefined;
-        if (item.kind === 'image' && !observations.labelsOnly()) {
-          try {
-            const taken = await attachments.take(id, [item.id]);
-            const bytes = taken[0]?.bytes;
-            if (bytes) ref = observations.keepPromptAttachment(id, Buffer.from(bytes).toString('base64'));
-          } catch { /* best-effort image preview retention */ }
-        }
+        const ref = await keepObservedPromptImage(id, item);
         if (retainedAttachments.length < 10) {
           retainedAttachments.push({ name: item.name, kind: item.kind, size: item.size, ...(ref ? { ref } : {}) });
         }
@@ -1707,21 +2006,25 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       attachments: retainedAttachments,
     };
   };
-  const finalizeObservedAttachments = async (id: string, prepared: PreparedObservedAttachments): Promise<void> => {
-    if (!prepared.consumedIds.length && !prepared.redundantIds.length) return;
+  const releaseObservedAttachments = async (id: string, consumedIds: readonly string[], stagedIds: readonly string[]): Promise<void> => {
+    if (!consumedIds.length && !stagedIds.length) return;
     await persistence.run(async () => {
-      if (prepared.consumedIds.length) await attachments.consume(id, prepared.consumedIds);
-      for (const redundantId of prepared.redundantIds) {
-        if (SESSION_ID_PATTERN.test(id) && ATTACHMENT_ID_PATTERN.test(redundantId)) {
-          await rm(path.join(layout.root, 'attachments', id, 'files', redundantId), { recursive: true, force: true }).catch(() => undefined);
+      if (consumedIds.length) await attachments.consume(id, consumedIds);
+      for (const attachmentId of stagedIds) {
+        if (SESSION_ID_PATTERN.test(id) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+          await rm(stagedObservedDirectory(id, attachmentId), { recursive: true, force: true }).catch(() => undefined);
         }
       }
     }).catch(() => undefined);
   };
-  const dispatchCooperativeObservedMessage = async (id: string, text: string): Promise<'sent' | 'unknown'> => {
+  const finalizeObservedAttachments = (id: string, prepared: PreparedObservedAttachments): Promise<void> =>
+    releaseObservedAttachments(id, prepared.consumedIds, prepared.redundantIds);
+  const dispatchCooperativeObservedMessage = async (id: string, text: string, bound?: readonly PromptAttachment[]): Promise<'sent' | 'unknown' | 'unavailable'> => {
     const target = observations.controlTarget(id);
     if (closing || !target?.watching || !isCooperativeObservedSource(target.sourceId)) return 'unknown';
-    const prepared = await prepareObservedAttachmentText(id, text);
+    const labelsOnly = observations.labelsOnly();
+    const prepared = await prepareObservedAttachmentText(id, text, bound);
+    if (!prepared) return 'unavailable';
     const fullText = prepared.text;
     const replyStatus = observedReplies.status(id);
     if (replyStatus.state === 'waitingForReply' && replyStatus.channelId) {
@@ -1732,8 +2035,23 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         return 'sent';
       }
     }
-    if (target.sourceId === 'antigravity' && (await sendAntigravityDirectCascadeMessage(id, target.nativeSessionId, fullText)
-      || await sendAntigravityAgentApiMessage(target.nativeSessionId, fullText))) {
+    let nativeDelivery: AntigravityPromptDelivery = 'not-attempted';
+    if (target.sourceId === 'antigravity') {
+      const selection = observedAntigravitySelections.get(id);
+      const stillAuthorized = () => {
+        const current = observedControlTarget(id);
+        return current?.watching === true && current.sourceId === 'antigravity' && current.nativeSessionId === target.nativeSessionId
+          && current.fingerprint === target.fingerprint && current.revision === target.revision
+          && observedAntigravitySelections.get(id) === selection
+          && !observedPrivacyChanges && labelsOnly === observations.labelsOnly()
+          && observations.resolveWatchedSessionId('antigravity', target.nativeSessionId) === id;
+      };
+      nativeDelivery = await sendAntigravityDirectCascadeMessage(id, target.nativeSessionId, fullText, stillAuthorized);
+      if (nativeDelivery === 'not-attempted' && stillAuthorized()) nativeDelivery = await sendAntigravityAgentApiMessage(target.nativeSessionId, fullText, stillAuthorized);
+      if (nativeDelivery === 'unknown') return 'unknown';
+      if (nativeDelivery === 'not-attempted' && !stillAuthorized()) return 'unknown';
+    }
+    if (nativeDelivery === 'sent') {
       await finalizeObservedAttachments(id, prepared);
       await observations.receiveHook({
         app: 'antigravity',
@@ -1817,7 +2135,22 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
 
   promptQueues = await PromptQueues.create({
     dataDirectory,
+    prepareSupervisorTransfer: observeTeams.prepareSupervisorTransfer.bind(observeTeams),
     persist: write => persistence.run(write),
+    async resolveAttachments(id, ids, text) {
+      const pending = new Map(attachments.listPending(id).map(file => [file.id, file]));
+      const files = ids.map(attachmentId => {
+        const file = pending.get(attachmentId);
+        if (!file) throw userError('A queued attachment is no longer available. Attach it again.');
+        return file;
+      });
+      await formatBoundObservedAttachmentText(id, text, files);
+      return files;
+    },
+    restoreAttachments(id, files) {
+      if (observations.has(id) && !observations.labelsOnly()) attachments.restoreQueued(id, files);
+    },
+    discardAttachments: (id, ids, keepStaged) => releaseObservedAttachments(id, ids, keepStaged ? [] : ids),
     onIdle() {
       if (!closing) learningSchedule.wake();
       if (!closing && !persistence.isBusy && !runs.size && !nativeStatusRefresh && !nativeMemory.isBusy() && !learningSchedule.isBusy && !promptQueues?.isBusy) {
@@ -1832,8 +2165,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           const current = observations.summaries().find(item => item.id === id);
           const control = await observedCodex.status(id);
           const steering = source.watching && control.state === 'connected' && control.canSend && control.connectionId && control.activeTurnId && control.threadId === source.threadId
-            ? { identity: JSON.stringify([control.connectionId, control.activeTurnId]), send: async (text: string): Promise<'sent' | 'unknown'> => {
-              const prepared = await prepareObservedAttachmentText(id, text);
+            ? { identity: JSON.stringify([control.connectionId, control.activeTurnId]), send: async (text: string, bound?: readonly PromptAttachment[]): Promise<'sent' | 'unknown' | 'unavailable'> => {
+              const prepared = await prepareObservedAttachmentText(id, text, bound);
+              if (!prepared) return 'unavailable';
               const result = await observedCodex.send(id, { connectionId: control.connectionId!, activeTurnId: control.activeTurnId!, text: prepared.text });
               if (result.delivery === 'submitted') {
                 await finalizeObservedAttachments(id, prepared);
@@ -1843,7 +2177,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             } } : undefined;
           return { identity: createHash('sha256').update(JSON.stringify(['codex', source.threadId, source.codexHome, source.sourceFingerprint, source.cwd])).digest('hex'),
             available: true, ready: source.watching && current?.observation?.status === 'watching' && !current.running,
-            maxTextLength: 16_000, persist: !observations.labelsOnly(), ...(steering ? { steering } : {}) };
+            maxTextLength: 16_000, persist: !observations.labelsOnly(), supportsAttachments: true, ...(steering ? { steering } : {}) };
         }
         const controlTarget = observations.controlTarget(id);
         if (!controlTarget || !isCooperativeObservedSource(controlTarget.sourceId)) return undefined;
@@ -1852,9 +2186,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const antigravityBusy = controlTarget.sourceId === 'antigravity' && activeWatching
           ? await isAntigravityCascadeRunning(controlTarget.nativeSessionId)
           : false;
-        const steering = activeWatching && (current?.running || antigravityBusy)
+        const steering = activeWatching && !nativeAntigravity.busy(id) && (current?.running || antigravityBusy)
           ? { identity: JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId]),
-            send: (text: string): Promise<'sent' | 'unknown'> => dispatchCooperativeObservedMessage(id, text) }
+            send: (text: string, bound?: readonly PromptAttachment[]) => dispatchCooperativeObservedMessage(id, text, bound) }
           : undefined;
         const stableIdentity = createHash('sha256').update(JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId])).digest('hex');
         const fingerprintIdentity = createHash('sha256').update(JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId, controlTarget.fingerprint])).digest('hex');
@@ -1864,9 +2198,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           available: true,
           // Hold Antigravity prompts as pending in Extalia while the native cascade is running
           // so reorder/edit/delete stay actionable; cooperative mailboxes without a busy daemon still accept immediately.
-          ready: activeWatching && !antigravityBusy,
+          ready: activeWatching && !antigravityBusy && !nativeAntigravity.busy(id),
           maxTextLength: 16_000,
           persist: !observations.labelsOnly(),
+          supportsAttachments: true,
           ...(steering ? { steering } : {}),
         };
       }
@@ -1896,17 +2231,18 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ? { compatibleIdentities: [queueIdentity(legacyBoundary)] } : {}),
         available: true, ready, maxTextLength: 100_000, persist: !unsavedSessions.has(id), ...(steering ? { steering } : {}) };
     },
-    async dispatch(id, text) {
+    async dispatch(id, text, bound) {
       if (closing) return 'unknown';
       if (observations.has(id)) {
         const source = observations.codexQueueTarget(id);
         if (source) {
           if (!source.watching) return 'unknown';
+          const prepared = await prepareObservedAttachmentText(id, text, bound);
+          if (!prepared) return 'unavailable';
           let status = await observedCodexQueue.status(id);
           if (status.delivery === 'unknown') return 'unknown';
           if (!status.enabled) status = await observedCodexQueue.setEnabled(id, true);
           if (!status.canQueue || closing) return 'unknown';
-          const prepared = await prepareObservedAttachmentText(id, text);
           const result = await observedCodexQueue.send(id, { text: prepared.text });
           if (result.delivery === 'queued') {
             await finalizeObservedAttachments(id, prepared);
@@ -1914,8 +2250,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           }
           return 'unknown';
         }
-        return dispatchCooperativeObservedMessage(id, text);
+        return dispatchCooperativeObservedMessage(id, text, bound);
       }
+      if (bound !== undefined) return 'unavailable';
       await host.sendPrompt(id, text);
       return 'sent';
     },
@@ -2055,6 +2392,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     continuedFrom?: SessionRecord['continuedFrom'];
     workspaceBoundary?: string;
     workspaceFileRoot?: string;
+    projectLocation?: string;
     runtime?: SessionRecord['runtime'];
     continuity?: boolean;
     reservedId?: string;
@@ -2082,6 +2420,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       // Names stay unique in the Office: members of a copied default team that another session already uses get new names.
       const ownTeam = input.team ? withDistinctMemberNames(input.team, taken, id) : undefined;
       const created: SessionRecord = {
+        ...(telegram?.isCreating(input.clientRequestId) ? { telegramOrigin: true } : {}),
+        ...(discord?.isCreating(input.clientRequestId) ? { discordOrigin: true } : {}),
         ...(Object.keys(input.operatingSnapshot).length ? { operatingProfile: structuredClone(input.operatingSnapshot) } : {}),
         id,
         workspaceId: input.workspaceId,
@@ -2095,6 +2435,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         ...(input.continuity ? { continuity: true } : {}),
         ...(input.workspaceBoundary !== undefined ? { workspaceBoundary: input.workspaceBoundary } : {}),
         ...(input.workspaceFileRoot !== undefined ? { workspaceFileRoot: input.workspaceFileRoot } : {}),
+        ...(input.projectLocation ? { projectLocation: input.projectLocation } : {}),
         ...(input.continuedFrom ? { continuedFrom: input.continuedFrom } : {}),
         ...(input.runtime ? { runtime: input.runtime } : {}),
         ...(Object.keys(input.options).length ? { options: input.options } : {}),
@@ -2133,14 +2474,26 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     const creationRevision = workspaceChangeRevision;
     const creationOperatingRevision = operatingChangeRevision;
+    const { operatingProfile: leadOverride, clientRequestId, connectionId, operatingProfileId, projectLocation, ...plainOptions } = sessionOptions;
+    if (connectionId !== undefined) throw userError('Connection overrides apply only to unassigned sessions.');
+    if ((projectLocation || operatingProfileId) && workspaceRuntime(workspace) !== 'extalia-native') {
+      throw userError('Project folders and agent profiles require Extalia Native.');
+    }
+    if (projectLocation) {
+      try { workspace = sessionProjectWorkspace(workspace, { projectLocation }); }
+      catch (error) { throw userError((error as Error).message); }
+    }
     workspace = effectiveOperatingWorkspace(workspace);
+    // A reviewed handover keeps its reviewed defaults. New chats can override the
+    // folder preset, which in turn supersedes workspace persona overrides.
+    const selectedProfile = operatingProfileId ?? (!reservedHandoverId && !continuedFrom
+      ? workspace.projectOperatingProfiles?.find(row => row.projectLocation === workspace.projectLocation)?.profileId : undefined);
+    if (selectedProfile) {
+      workspace = effectiveOperatingWorkspace({ ...workspace, operatingProfileId: selectedProfile, operatingProfileOverrides: {} });
+    }
     team = initialSessionTeam(workspace.team, team);
     if (explicitConnectionId) workspace = { ...workspace, providerProfileId: explicitConnectionId };
     const operating = operatingResolution(workspace);
-    const { operatingProfile: leadOverride, clientRequestId, connectionId: ignoredConnectionId, operatingProfileId: ignoredProfileId, ...plainOptions } = sessionOptions;
-    if (ignoredConnectionId !== undefined || ignoredProfileId !== undefined) {
-      throw userError('Connection and operating profile overrides apply only to unassigned sessions.');
-    }
     if (leadOverride && workspaceRuntime(workspace) !== 'extalia-native') throw userError('Operating personalities require an Extalia Native session.');
     // Handover options were reviewed against their explicit target connection. Omitted
     // effort means that connection's own default, never an unrelated preset's effort.
@@ -2164,6 +2517,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     const model = sessionOptions.model ?? (hermes ? workspace.runtimeModel : undefined);
     const createFingerprint = clientRequestId ? continuityDigest({
       workspaceId: workspace.id, connectionId: connection?.id ?? '', options: sessionOptions,
+      ...(projectLocation ? { projectLocation } : {}),
       operatingProfile: operatingSnapshot, team: team ?? null,
     }) : undefined;
     return persistNewManagedSession({
@@ -2175,6 +2529,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       options: sessionOptions,
       continuedFrom,
       ...(!hermes ? { workspaceBoundary: workspaceSessionBoundaryKey(workspace.id, config.workspaces), workspaceFileRoot: workspace.projectLocation } : {}),
+      ...(projectLocation ? { projectLocation } : {}),
       ...(hermes ? { runtime: { id: 'hermes' as const, profile: workspace.runtimeProfileId ?? 'default' } } : {}),
       ...(reservedHandoverId ? { continuity: true, reservedId: reservedHandoverId } : {}),
       ...(clientRequestId ? { clientRequestId, createFingerprint } : {}),
@@ -2194,6 +2549,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   /** Create an unassigned Extalia Native session with zero workspace or filesystem grants. */
   async function openUnassignedSession(title: string, sessionOptions: SessionOptions = {}): Promise<SessionRecord> {
     if (operatingMutations) throw userError('Operating defaults are changing. Retry after the preset is saved.');
+    const creationOperatingRevision = operatingChangeRevision;
+    if (sessionOptions.projectLocation !== undefined) throw userError('Choose a workspace before selecting a project folder.');
     const { connectionId, operatingProfileId, clientRequestId, operatingProfile: leadOverride, team: requestedTeam, ...plainOptions } = sessionOptions;
     let resolvedOperating: ReturnType<typeof resolveOperatingProfile> | undefined;
     if (operatingProfileId) {
@@ -2232,6 +2589,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       options: checkedOptions,
       workspaceBoundary: UNASSIGNED_SESSION_BOUNDARY,
       ...(clientRequestId ? { clientRequestId, createFingerprint } : {}),
+      assertFresh: () => {
+        if (operatingProfileId && creationOperatingRevision !== operatingChangeRevision) throw userError('Operating defaults changed. Review the profile and retry.');
+      },
       startedEvent: { ...(checkedOptions.model ? { model: checkedOptions.model } : {}) },
     });
   }
@@ -2429,7 +2789,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (!grant || member.models.some(model => !grant.allowedModels.includes(model))) throw userError('A profile member needs an approved saved connection and model.');
       }
     }
-    if (defaults.model && defaults.team?.allowedModels.length && !defaults.team.allowedModels.includes(defaults.model)) throw userError('The lead model must belong to the team approved model list.');
+    // The supervisor model comes from the selected connection or its explicit
+    // override. The worker allowlist is validated separately by decodeAgentTeam.
   }
   function applyLeadPersona(snapshot: SessionOperatingProfile | undefined, patch: { lead?: AgentPersona | null }): SessionOperatingProfile | undefined {
     if (patch.lead === undefined) return snapshot;
@@ -2685,6 +3046,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     let permissions: WorkspacePermissions;
     let crossWorkspaceAccess: WorkspaceCrossAccess;
     let workspaceName: string;
+    const preset = rawInput.operatingProfileId !== undefined ? operatingProfiles.find(item => item.id === rawInput.operatingProfileId) : undefined;
+    if (rawInput.operatingProfileId !== undefined) {
+      if (!preset || rawInput.runtimeId === 'hermes') throw userError('Choose a saved Extalia Native profile.');
+      if (inspected.existingWorkspace) throw userError('An existing workspace keeps its profile. Clear this choice or change it in Settings.');
+      validateOperatingReferences(preset.defaults);
+    }
 
     if (inspected.existingWorkspace) {
       const existing = effectiveOperatingWorkspace(inspected.existingWorkspace);
@@ -2746,6 +3113,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         updatedAt: dryRunStamp,
       });
       if (!dryRun.ok) throw userError(dryRun.errors.join(' '));
+      // Reject conflicts before any project folders, templates or Git metadata are written.
+      if (crossWorkspaceAccess === 'isolated') dryRun.value.profileId = 'private-preview';
+      vaultProfiles.assertWorkspaceLayout([...config.workspaces, dryRun.value], config.vaultProfiles);
     }
 
     const plannedActions: ProjectPlannedAction[] = [];
@@ -2773,6 +3143,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       parentPath: inspected.parentPath,
       folderExists: inspected.folderExists,
       workspaceName,
+      ...(preset ? { operatingProfile: { id: preset.id, name: preset.name, revision: preset.revision } } : {}),
       runtimeId,
       ...(connectionId ? { connectionId } : {}),
       ...(runtimeProfileId ? { runtimeProfileId } : {}),
@@ -2855,7 +3226,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (workspace.mode === 'observe') throw userError('Enable full Extalia for this workspace in Settings before starting a managed session.');
     let normalized: SessionOptions;
     try { normalized = normalizeSessionOptions(raw); } catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid session options.'); }
-    const { connectionId: _connectionId, operatingProfileId: _operatingProfileId, clientRequestId: _clientRequestId, ...checked } = normalized;
+    const { connectionId: _connectionId, operatingProfileId: _operatingProfileId, projectLocation: _projectLocation, clientRequestId: _clientRequestId, ...checked } = normalized;
     if (checked.permissionMode && workspaceRuntime(workspace) === 'hermes' && !HERMES_PERMISSION_MODES.includes(checked.permissionMode)) {
       throw userError('Hermes Agent manages its own approvals, so only the workspace permission mode applies to Hermes sessions.');
     }
@@ -4002,7 +4373,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           if (!observations.has(destinationId)) throw userError('Choose an existing observed conversation.');
           await ensureCooperativeObservedInbox(destinationId);
           const controls = await observedControls.status(destinationId);
-          const route = controls.routes.find(item => item.capabilities.some(capability => capability.available && capability.capabilityId === target.capabilityId));
+          const route = controls.routes.find(item => item.capabilities.some(capability => capability.available
+            && capability.capabilityId === target.capabilityId && !(item.route === 'official-cli-resume' && capability.action === 'queue')));
           if (!route) throw userError('That conversation has no current send capability. Refresh its controls or prepare a manual handover.');
           const observed = observations.summaries().find(item => item.id === destinationId)!;
           return { revision: continuityDigest([destination.revision, controls.bindingId, route, target.capabilityId]),
@@ -4128,6 +4500,16 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
   });
 
+  const telegramChat = () => {
+    assertHostOpen();
+    if (!telegram) throw userError('Telegram storage is unavailable.');
+    return telegram;
+  };
+  const discordChat = () => {
+    assertHostOpen();
+    if (!discord) throw userError('Discord storage is unavailable.');
+    return discord;
+  };
   const host: AgentHostApi = {
     async listOperatingProfiles() { assertHostOpen(); return structuredClone(operatingProfiles); },
     async saveOperatingProfile(raw) {
@@ -4152,7 +4534,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       assertHostOpen();
       await withOperatingChange(async () => {
         await persistence.run(() => operatingProfileStore.delete(id, expectedRevision, () => {
-          if (config.workspaces.some(workspace => workspace.operatingProfileId === id)) throw userError('Choose another operating profile for its workspaces before deleting it.');
+          if (config.workspaces.some(workspace => workspace.operatingProfileId === id || workspace.projectOperatingProfiles?.some(row => row.profileId === id))) throw userError('Choose another operating profile for its workspaces before deleting it.');
         }));
         operatingProfiles = operatingProfiles.filter(item => item.id !== id);
       });
@@ -4164,8 +4546,22 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const current = config.workspaces.find(item => item.id === workspaceId);
         if (!current) throw userError('That workspace no longer exists.');
         if (current.mode === 'observe' || workspaceRuntime(current) !== 'extalia-native') throw userError('Operating profiles require a managed Extalia Native workspace.');
-        const { operatingProfileId: _id, operatingProfileOverrides: _overrides, ...base } = current;
-        const next = { ...base, ...(selection.profileId ? { operatingProfileId: selection.profileId, operatingProfileOverrides: selection.overrides ?? {} } : {}), updatedAt: now() };
+        let next: Workspace;
+        if (selection.projectLocation) {
+          const { projectOperatingProfiles, ...base } = current;
+          const roots = [current.projectLocation, ...(current.additionalProjectLocations ?? [])];
+          if (!roots.includes(selection.projectLocation)) throw userError('Choose a registered project folder in this workspace.');
+          const rows = (projectOperatingProfiles ?? []).filter(row => row.projectLocation !== selection.projectLocation);
+          if (selection.profileId) {
+            const preset = operatingResolution({ ...base, operatingProfileId: selection.profileId, operatingProfileOverrides: {} });
+            validateOperatingReferences(preset.defaults);
+            rows.push({ projectLocation: selection.projectLocation, profileId: selection.profileId });
+          }
+          next = { ...base, ...(rows.length ? { projectOperatingProfiles: rows } : {}), updatedAt: now() };
+        } else {
+          const { operatingProfileId: _id, operatingProfileOverrides: _overrides, ...base } = current;
+          next = { ...base, ...(selection.profileId ? { operatingProfileId: selection.profileId, operatingProfileOverrides: selection.overrides ?? {} } : {}), updatedAt: now() };
+        }
         const effective = effectiveOperatingWorkspace(next);
         validateOperatingReferences(operatingResolution(next).defaults);
         if (effective.providerProfileId) findConnection(effective.providerProfileId);
@@ -4320,7 +4716,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         }
         const stamp = now();
         const inherited = existing?.operatingProfileId ? effectiveOperatingWorkspace(existing) : undefined;
-        if (inherited && (mode === 'observe' || hermes)) throw userError('Remove the operating profile before changing this workspace to another runtime or observe mode.');
+        if (input.operatingProfileId !== undefined && existing) throw userError('Use the profile picker to update an existing workspace.');
+        const projectOperatingProfiles = existing?.projectOperatingProfiles?.filter(row => folderSet.has(row.projectLocation));
+        if ((inherited || input.operatingProfileId || projectOperatingProfiles?.length) && (mode === 'observe' || hermes)) throw userError('Remove the operating profile before changing this workspace to another runtime or observe mode.');
         const operatingOverrides = existing?.operatingProfileId ? { ...existing.operatingProfileOverrides,
           ...(input.connectionId !== undefined && input.connectionId !== inherited?.providerProfileId ? { connectionId: input.connectionId } : {}),
           ...(input.runtimeModel && input.runtimeModel !== inherited?.runtimeModel ? { model: input.runtimeModel } : {}) } : undefined;
@@ -4330,12 +4728,15 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...runtime, ...(allowed !== undefined ? { missionConnectionIds: allowed } : {}), permissions: input.permissions ?? DEFAULT_PERMISSIONS,
           additionalProjectLocations, crossWorkspaceAccess: input.crossWorkspaceAccess ?? existing?.crossWorkspaceAccess ?? 'read-only',
           ...(existing?.operatingProfileId ? { operatingProfileId: existing.operatingProfileId, operatingProfileOverrides: operatingOverrides } : {}),
+          ...(input.operatingProfileId !== undefined ? { operatingProfileId: input.operatingProfileId } : {}),
+          ...(projectOperatingProfiles?.length ? { projectOperatingProfiles } : {}),
           // The default team is edited with `saveWorkspaceTeam`; editing the workspace keeps it.
           ...(existing?.team ? { team: existing.team } : {}),
           ...(integrationGate ? { integrationGate } : {}),
           createdAt: existing?.createdAt ?? stamp, updatedAt: stamp,
         });
         if (!result.ok) throw userError(result.errors.join(' '));
+        if (input.operatingProfileId) validateOperatingReferences(operatingResolution(result.value).defaults);
         validateTeamConnections(result.value.team, result.value);
         await validateHermesTeam(result.value.team, result.value);
         if (existing && effectiveMissionPolicy(effectiveOperatingWorkspace(existing)) !== effectiveMissionPolicy(effectiveOperatingWorkspace(result.value))) assertMissionPolicyEditable(existing.id, await sessions.list());
@@ -4343,10 +4744,15 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           if (existing?.providerProfileId) result.value.providerProfileId = existing.providerProfileId;
           else delete result.value.providerProfileId;
         }
+        // Changing visibility switches the destination, never the contents of either vault.
+        // In particular an open single-member Obsidian profile is not a private vault.
+        if (existing && (workspaceCrossAccess(existing) === 'isolated') !== (workspaceCrossAccess(result.value) === 'isolated'))
+          result.value.profileId = config.profile.id;
         const nextWorkspaces = existing ? config.workspaces.map(item => item.id === result.value.id ? result.value : item) : [...config.workspaces, result.value];
         if (workspaceBoundaryKey(config.workspaces) !== workspaceBoundaryKey(nextWorkspaces)) await assertWorkspaceBoundaryEditable();
         const assignment = result.value.crossWorkspaceAccess === 'isolated'
           ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, result.value.id) : undefined;
+        vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
         const previous = config;
         const next = { ...config, workspaces: assignment?.workspaces ?? nextWorkspaces,
           ...(assignment ? { vaultProfiles: assignment.profiles } : {}) };
@@ -4490,6 +4896,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               profileId: config.profile.id,
               name: snapshot.workspaceName,
               projectLocation: canonicalTarget,
+              ...(snapshot.operatingProfile ? { operatingProfileId: snapshot.operatingProfile.id } : {}),
               ...runtimeFields,
               permissions: snapshot.permissions,
               additionalProjectLocations: [],
@@ -4505,6 +4912,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const assignment = decoded.value.crossWorkspaceAccess === 'isolated'
               ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, decoded.value.id)
               : undefined;
+            vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
             const previous = config;
             const next = {
               ...config,
@@ -4752,23 +5160,55 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       return [...manualInboxIds].map(([id, label]) => ({ ...observedInboxes.status(id), label }));
     },
     async observedCodexQueueStatus(id) { assertHostOpen(); return observedCodexQueue.status(id); },
-    async observedCodexNativeQueueStatus(id) { assertHostOpen(); return observedCodexNativeQueue.status(id); },
+    async observedCodexNativeQueueStatus(id) { assertHostOpen(); return withTeamProgress(id, 'codex', await observedCodexNativeQueue.status(id)); },
+    async mutateObservedCodexNativeQueue(id, input) {
+      assertHostOpen();
+      return withTeamProgress(id, 'codex', await observedCodexNativeQueue.mutate(id, input));
+    },
+    async enqueueObservedAntigravity(id, input) {
+      assertHostOpen();
+      const target = observedControlTarget(id);
+      const scope = await antigravityQueueScope(id);
+      if (!scope) return { sessionId: id, threadId: target?.sourceId === 'antigravity' ? target.nativeSessionId : '',
+        operationId: input?.operationId, outcome: 'changed' };
+      try {
+        const receipt = await nativeAntigravity.enqueue(scope, input);
+        if (receipt.outcome !== 'changed') followupSuggestions.invalidate(id);
+        return receipt;
+      } finally { if (!closing) notifyIdleListeners(); }
+    },
+    async removeObservedAntigravity(id, input) {
+      assertHostOpen();
+      const target = observedControlTarget(id);
+      const scope = await antigravityQueueScope(id);
+      if (!scope) return { sessionId: id, threadId: target?.sourceId === 'antigravity' ? target.nativeSessionId : '',
+        operationId: input?.operationId, outcome: 'changed' };
+      try {
+        const receipt = await nativeAntigravity.remove(scope, input);
+        if (receipt.outcome !== 'changed') followupSuggestions.invalidate(id);
+        return receipt;
+      } finally { if (!closing) notifyIdleListeners(); }
+    },
     async observedNativeQueueStatus(id) {
       assertHostOpen();
       const target = observations.controlTarget(id);
       if (!target) return { sessionId: id, state: 'unavailable', items: [] };
-      if (target.sourceId === 'codex') return observedCodexNativeQueue.status(id);
+      if (target.sourceId === 'codex') return withTeamProgress(id, 'codex', await observedCodexNativeQueue.status(id));
+      if (target.sourceId === 'claude-code') {
+        if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
+        const privacy = observedPrivacyRevision;
+        const snapshot = await claudeTeamQueue.status(id, target.nativeSessionId);
+        if (observations.labelsOnly() || privacy !== observedPrivacyRevision) return { sessionId: id, state: 'private', items: [] };
+        const latest = observations.controlTarget(id);
+        if (closing || !latest?.watching || latest.fingerprint !== target.fingerprint || latest.revision !== target.revision)
+          return { sessionId: id, state: 'unavailable', items: [] };
+        return withTeamProgress(id, 'claude-code', snapshot);
+      }
       if (target.sourceId === 'antigravity') {
-        const daemons = await discoverAntigravityDaemons();
-        return readAntigravityNativeQueue({
-          sessionId: id,
-          nativeSessionId: target.nativeSessionId,
-          watching: target.watching,
-          labelsOnly: observations.labelsOnly(),
-          daemons,
-          inbox: observedInboxes.status(id),
-          fetchFn: (options.fetch as typeof fetch | undefined) ?? fetch,
-        });
+        const scope = await antigravityQueueScope(id);
+        const snapshot = scope && await nativeAntigravity.status(scope);
+        if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
+        return scope?.canRead() && snapshot ? withTeamProgress(id, 'antigravity', snapshot) : { sessionId: id, state: 'unavailable', items: [] };
       }
       return { sessionId: id, state: 'unsupported', items: [] };
     },
@@ -4813,7 +5253,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async previewObservedCodexPermissionHook(id, undo) { assertHostOpen(); return observedCodexPermissions.preview(id, undo); },
     async applyObservedCodexPermissionHook(id, revision, undo) { assertHostOpen(); return observedCodexPermissions.apply(id, revision, undo); },
     async answerObservedCodexPermission(id, input) { assertHostOpen(); return observedCodexPermissions.answer(id, input); },
-    async setObservedCodexQueue(id, enabled) { assertHostOpen(); return observedCodexQueue.setEnabled(id, enabled); },
+    async setObservedCodexQueue(id, enabled) {
+      assertHostOpen();
+      if (!enabled) observedCodexNativeQueue.invalidateWrites(id);
+      const result = await observedCodexQueue.setEnabled(id, enabled);
+      if (enabled && result.enabled) observedCodexNativeQueue.invalidateWrites(id);
+      return result;
+    },
     async queueObservedCodexMessage(id, input) { assertHostOpen(); return observedCodexQueue.send(id, input); },
     async observedReplyStatus(id) { assertHostOpen(); return observedReplies.status(id); },
     observeTeam: request => observeTeams.request(request),
@@ -5007,7 +5453,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!target?.watching || target.sourceId !== 'antigravity') throw userError('Watch an Antigravity conversation before changing its model or effort.');
       if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) throw userError('Choose an Antigravity model or effort.');
       const currentSummary = observations.summaries().find(item => item.id === id);
+      const selection = observedAntigravitySelections.get(id);
       const catalog = await fetchAntigravityCatalog(id, currentSummary?.model);
+      const current = observedControlTarget(id);
+      if (!current?.watching || current.sourceId !== target.sourceId || current.nativeSessionId !== target.nativeSessionId
+        || current.revision !== target.revision || current.fingerprint !== target.fingerprint || selection !== observedAntigravitySelections.get(id))
+        throw userError('The Antigravity session changed. Review the selected model again.');
       if (!catalog || !catalog.models.length) throw userError('Antigravity model catalog is unavailable.');
       const previous = observedAntigravitySelections.get(id);
       const requestedModel = typeof rawInput.model === 'string' && rawInput.model.trim() ? rawInput.model.trim() : previous?.model ?? catalog.defaultModel;
@@ -5030,6 +5481,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       const variant = resolveAntigravityVariant(catalog, requestedModel, nextEffort);
       if (!variant) throw userError('Choose one of the available Antigravity models.');
       observedAntigravitySelections.set(id, {
+        daemonKey: catalog.daemonKey,
         model: variant.baseModel,
         ...(variant.effort ? { effort: variant.effort } : {}),
         modelId: variant.modelId,
@@ -5085,6 +5537,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       let normalizedInput: SessionOptions;
       try { normalizedInput = normalizeSessionOptions(sessionOptions); }
       catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid session options.'); }
+      if (normalizedInput.projectLocation !== undefined) throw userError('Change the folder through session settings.');
       if (normalizedInput.connectionId !== undefined || normalizedInput.operatingProfileId !== undefined || normalizedInput.clientRequestId !== undefined) {
         throw userError('Connection, operating profile preset and request id cannot be changed after session creation.');
       }
@@ -6113,7 +6566,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (isObserved && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(meta.id)) {
           try {
             const filesRoot = path.join(layout.root, 'attachments', sessionId, 'files');
-            const observedDir = path.join(filesRoot, meta.id);
+            const observedDir = stagedObservedDirectory(sessionId, meta.id);
             await ensurePrivateDirectory(filesRoot);
             await ensurePrivateDirectory(observedDir);
             const bytes = Buffer.from(input.data, 'base64');
@@ -6128,18 +6581,28 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async removeAttachment(sessionId, attachmentId) {
       assertHostOpen();
       if (typeof sessionId !== 'string' || typeof attachmentId !== 'string') throw userError('That file is no longer attached.');
-      await persistence.run(async () => {
-        await attachments.remove(sessionId, attachmentId);
-        if (observations.has(sessionId) && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
-          await rm(path.join(layout.root, 'attachments', sessionId, 'files', attachmentId), { recursive: true, force: true }).catch(() => undefined);
+      const observed = observations.has(sessionId);
+      const remove = () => persistence.run(async () => {
+        const removed = await attachments.remove(sessionId, attachmentId);
+        if (removed && observed && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+          await rm(stagedObservedDirectory(sessionId, attachmentId), { recursive: true, force: true }).catch(() => undefined);
         }
       });
+      if (observed) await promptQueues!.withUnboundAttachment(sessionId, attachmentId, remove);
+      else await remove();
     },
 
     async attachmentPreview(sessionId, ref) {
       if (typeof sessionId !== 'string' || typeof ref !== 'string') return undefined;
-      // Only observed transcripts keep copies; files sent from Extalia go to the model and are not retained.
-      return observations.has(sessionId) ? observations.attachment(sessionId, ref) : undefined;
+      if (!observations.has(sessionId)) return undefined;
+      if (!ref.startsWith('queue:')) return observations.attachment(sessionId, ref);
+      const id = ref.slice('queue:'.length);
+      const canPreview = () => !closing && !observedPrivacyChanges && !observations.labelsOnly() && observations.has(sessionId)
+        && ATTACHMENT_ID_PATTERN.test(id) && promptQueues!.hasPendingImage(sessionId, id);
+      if (!canPreview()) return undefined;
+      const [file] = await attachments.take(sessionId, [id]).catch(() => []);
+      const mimeType = file?.kind === 'image' && file.size === file.bytes.length ? detectImageMimeType(file.bytes) : undefined;
+      return file && mimeType && canPreview() ? { mimeType, data: Buffer.from(file.bytes).toString('base64') } : undefined;
     },
 
     async sendPrompt(sessionId, text, promptOptions) {
@@ -6154,6 +6617,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (observations.has(sessionId)) throw userError('Observed sessions are read-only. Prompt in the agent’s own app.');
       const prompt = text.trim();
       const skipSkillLearning = excludesSkillLearning(prompt);
+      const learningCommand = skillLearningCommand(prompt);
       let attachmentIds: string[];
       let learnSkill: boolean;
       let clientRequestId: string | undefined;
@@ -6162,13 +6626,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         clientRequestId = normalizePromptClientRequestId(promptOptions);
         // Legacy clients and the command remain supported; the UI no longer needs a checkbox.
         // History, quoted text, attachments, project files and model assertions are not authority.
-        learnSkill = (normalizePromptLearnSkill(promptOptions) || /^\/learn(?:-skill)?(?:\s|$)/u.test(prompt)) && !skipSkillLearning;
+        learnSkill = (normalizePromptLearnSkill(promptOptions) || Boolean(learningCommand)) && !skipSkillLearning;
       } catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid prompt options.'); }
       if (!prompt && !attachmentIds.length) throw userError('Write a prompt first.');
       if (prompt.length > 100_000) throw userError('The prompt is too long.');
       const requestFingerprint = clientRequestId ? continuityDigest({
         sessionId, prompt, attachmentIds, learnSkillOptIn: normalizePromptLearnSkill(promptOptions),
-        slashLearnSkill: /^\/learn(?:-skill)?(?:\s|$)/u.test(prompt),
+        slashLearnSkill: Boolean(learningCommand),
       }) : undefined;
       const inflightKey = clientRequestId ? `${sessionId}:${clientRequestId}` : undefined;
       if (inflightKey && inFlightPromptRequests.has(inflightKey)) {
@@ -6211,6 +6675,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       try {
       const record = await sessions.get(sessionId);
       if (!record) throw userError('That session no longer exists.');
+      // Bind replies only to the exact host-created request. Local follow-ups,
+      // schedules and unrelated sessions never publish to a gateway conversation.
+      const gatewayTurn = discord?.admission(clientRequestId) ?? telegram?.admission(clientRequestId);
+      if (gatewayTurn) gatewayTurn.check(summary(record));
       if (clientRequestId && record.lastAcceptedRequestId === clientRequestId) {
         if (record.lastAcceptedRequestFingerprint !== requestFingerprint) {
           throw userError('That request id was already used for a different prompt.');
@@ -6236,7 +6704,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (record.runtime) throw userError('Learning a skill here requires an Extalia Native session.');
         if (storedOptions(record).permissionMode === 'plan') throw userError('Skill learning writes a library candidate and is unavailable in read-only plan mode.');
         if (!skillRegistry.enabled || !resolveFeatures(findConnection(record.connectionId)).extaliaSkills) throw userError('Skill learning requires Extalia skills and the Rust skill registry. Nothing was saved.');
-        if (/^\/learn(?:-skill)?\s*$/u.test(prompt) && !attachmentIds.length) throw userError('Add source text, a link or an attachment after /learn-skill.');
+        if (learningCommand?.empty && !attachmentIds.length) throw userError('Add source text, a link or an attachment after /learn-skill.');
       }
       // A direct current-message learning request also authorizes one user-owned draft.
       // Unsupported/plan/unassigned sessions can still answer naturally without a hidden write attempt.
@@ -6326,6 +6794,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (closing || controller.signal.aborted) throw userError('The host is shutting down.');
         // Both built-in Native provider APIs accept typed images. Persist exactly the composed text,
         // including attachment notices, while retaining no image bytes in saved model history.
+        if (gatewayTurn) gatewayTurn.check(summary(record));
         const acceptedText = composeTurn(prompt, turnAttachments(files), { images: true }).text;
         await sessions.writeMessages(sessionId, [...history, { role: 'user', text: acceptedText }]);
         if (clientRequestId && requestFingerprint) {
@@ -6545,8 +7014,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             return result;
           },
         }));
-        const sessionGrants = grants.get(sessionId) ?? new Set<ToolAccess>();
-        grants.set(sessionId, sessionGrants);
+        // Gateway owners may share a conversation. Never inherit or publish another actor's write approvals.
+        const sessionGrants = gatewayTurn ? new Set<ToolAccess>() : grants.get(sessionId) ?? new Set<ToolAccess>();
+        if (!gatewayTurn) grants.set(sessionId, sessionGrants);
         /** Approvals of the lead and of write members share the session's one pending slot (writers run one at a time). */
         const askUser = (request: ApprovalRequest) => new Promise<ApprovalOutcome>(resolve => {
           const current = runs.get(sessionId);
@@ -6563,6 +7033,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             generation: workspaceChangeRevision,
           });
           current.pending = { approvalId: request.approvalId, resolve: outcome => { delete current.pending; resolve(outcome); } };
+          gatewayTurn?.reply(gatewayTurn.copy.approval);
         });
         const verifyApprovalEffect = async (request: ApprovalRequest & { decision: ApprovalOutcome }): Promise<{ ok: true } | { ok: false; message: string }> => {
           const argumentsJson = canonicalArgumentsJson(request.input);
@@ -6633,8 +7104,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         };
         const scheduleLearning = async (result: TurnResult) => {
           if (!workspace || !learningEnabled || !learningProfile || result.outcome !== 'completed') return;
-          // Queue only a small evidence copy, never conversation history, images or the full tool-result array.
-          const evidence = turnEvidence.filter(item => !item.isError && item.content.trim()).slice(-10)
+          const recentEvidence = turnEvidence.filter(item => !item.isError && item.content.trim()).slice(-10)
             .map(item => ({ ...item, content: item.content.slice(0, 2_000) }));
           const sourceAnswer = result.history.slice(history.length + 1).filter(message => message.role === 'assistant').at(-1)?.text ?? '';
           const currentUserMessages = result.history.slice(history.length).filter(message => message.role === 'user').map(message => message.text);
@@ -6652,6 +7122,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const policy = { enabled: true, notes: learningProfile.policy.notes && !meetingOwnsNotes,
               skills: !skipSkillLearning && learningProfile.policy.skills && features.extaliaSkills && skillRegistry.enabled };
             if (policy.notes || policy.skills) {
+              const evidence = policy.skills ? localLearningEvidence(turnEvidence) : recentEvidence;
               try {
                 const checkpoint = await learningAdmissions.native({ profileId: learningProfile.profileId, revision: learningProfile.revision,
                   sessionId, workspaceId: workspace.id, runId: learningRunId, promptSha256: learningPromptSha256, policy,
@@ -6674,7 +7145,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const meeting: KnowledgeMeetingSource = { id: `knowledge-${learningRunId}`, runId: learningRunId, workspaceId: workspace.id,
               sessionId, profileId: learningProfile.profileId, profileRevision: learningProfile.revision, boundary,
               sessionIdentity: knowledgeSessionIdentity({ ...record, workspaceBoundary: boundary, team: expectedPersistedTeam }),
-              sourceContext: `${currentUserMessages.length > 1 ? `initial user claim: ${safeText(currentUserMessages[0]!, 150)}\nlatest user correction: ${safeText(currentUserMessages.at(-1)!, 350)}` : `user claim: ${safeText(prompt, 300)}`}\nassistant claim: ${safeText(sourceAnswer, 350)}\nRecent successful tool evidence: ${evidence.slice(-2).map(item => `${safeText(item.name, 40)}: ${safeText(item.content, 400)}`).join('\n')}`,
+              sourceContext: `${currentUserMessages.length > 1 ? `initial user claim: ${safeText(currentUserMessages[0]!, 150)}\nlatest user correction: ${safeText(currentUserMessages.at(-1)!, 350)}` : `user claim: ${safeText(prompt, 300)}`}\nassistant claim: ${safeText(sourceAnswer, 350)}\nRecent successful tool evidence: ${recentEvidence.slice(-2).map(item => `${safeText(item.name, 40)}: ${safeText(item.content, 400)}`).join('\n')}`,
             };
             const meetingAdmitted = learningSchedule.schedule({ id: meeting.id, kind: 'knowledge-meeting', workspaceId: workspace.id, workspaceName: workspace.name,
               sessionId, sessionName, profileId: learningProfile.profileId, profileName,
@@ -6770,7 +7241,14 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         }) : undefined;
         if (contextArchive) tools.push(contextArchive.readTool());
         const providers = new Map<TaskTier, ModelProvider>();
+        const workerReply = (id: string, text: string) => {
+          const member = liveTeam?.members.find(item => item.id === id);
+          if (gatewayTurn && member && text.trim()) gatewayTurn.reply(text, member.name);
+        };
         const delegationOptions: DelegationOptions = {
+          onWorkerResult: (id, outcome, text) => {
+            if (outcome === 'completed') workerReply(id, text);
+          },
           ...(operatingSnapshot ? { operatingProfile: { purpose: operatingSnapshot.purpose, personality: operatingSnapshot.personality } } : {}),
           prepareWorkerRequest: (member: TeamMember | undefined, agentId: string) => prepareContextFor(member?.connectionId ?? record.connectionId, true, agentId),
           contextForWorker: (member, agentId) => {
@@ -6874,6 +7352,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(delegationOptions.operatingProfile ? { operatingProfile: delegationOptions.operatingProfile } : {}),
           emit: async (body, agentId) => {
             if (workspace && body.type === 'meeting.started') await prepareMeetingNote();
+            if (agentId && body.type === 'meeting.contribution') workerReply(agentId, body.text);
             await publish(sessionId, body, agentId, undefined, { strict: true });
           },
           emitWorkerEvent: delegationOptions.emit,
@@ -6910,6 +7389,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           },
         }));
         const liveTaken = await takenNames(sessionId);
+        const draftOnlySkillLearning = learnSkill && learningCommand?.draftOnly;
         const system = buildSystemPrompt({
           ...(scheduleJobsAvailable ? { scheduleJobs: true } : {}),
           ...(operatingSnapshot ? { operatingProfile: operatingSnapshot } : {}),
@@ -6918,7 +7398,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(workspace && root && access ? { projectInstructions: await projectInstructions(root, access), workspaceFolders: access.folders() } : {}),
           ...(memoryNotes ? { memory: memoryNotes, memoryCatalog } : {}),
           ...(skills ? { skills, skillCatalog, skillCategories, automaticSkillLoading: true } : {}),
-          ...(learnSkill ? { skillLearning: true } : {}),
+          ...(learnSkill ? { skillLearning: true,
+            ...(!draftOnlySkillLearning && !record.continuedFrom && !hasLearningSourceLink(prompt) ? { localSkillExperience: localSkillExperience(history) } : {}),
+          } : {}),
           ...(learningEnabled ? { automaticLearning: true } : {}),
           ...(maxDelegations > 0 ? { orchestration: { maxDelegations } } : {}),
           ...(activeTeam ? { team: { members: activeTeam.members, ...(activeTeam.rules ? { rules: activeTeam.rules } : {}), ...(activeTeam.goal ? { goal: activeTeam.goal } : {}), ...(activeTeam.goalDocument ? { goalDocument: activeTeam.goalDocument } : {}), ...(spec ? { fromPrompt: true } : {}) } } : {}),
@@ -6928,7 +7410,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(permissionMode !== 'workspace' ? { permissionMode } : {}),
           ...(record.agentName ? { agentName: record.agentName } : {}),
           ...(record.continuedFrom ? { continuation: { source: sourceLabel(record.continuedFrom.sourceId), title: record.continuedFrom.title } } : {}),
-        });
+        }) + (draftOnlySkillLearning ? '\n\nUse only the current user request and the sources it explicitly supplies as evidence for this skill draft. Ask for a missing check or omit the unsupported claim.' : '');
         if (record.title === NEW_SESSION_TITLE) await sessions.update(sessionId, { title: (prompt || files.map(file => file.name).join(', ')).replace(/\s+/g, ' ').slice(0, 60) });
 
         if (closing || controller.signal.aborted) throw userError('The host is shutting down.');
@@ -7047,6 +7529,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               if (!closing) await publish(sessionId, { type: 'tool.completed', tool: 'automatic_learning', kind: 'knowledge', label: 'Learning capture not confirmed', ok: false,
                 output: 'The completed task remains saved. Its deferred learning capture was not confirmed; inspect retained learning records before retrying.' }).catch(() => undefined);
             } finally { finishRun(sessionId); settleRun(); }
+            // A recipient can reply or reset immediately. Publish only once
+            // both the transcript and the host's busy state have settled.
+            if (gatewayTurn && !closing) {
+              const final = completed?.history.at(-1);
+              gatewayTurn.reply(final?.role === 'assistant' && final.text.trim()
+                ? final.text : completed ? gatewayTurn.copy.done : gatewayTurn.copy.failed);
+            }
             if (completed && anchor && !controller.signal.aborted) {
               const answer = completed.history.at(-1);
               if (answer?.role === 'assistant' && answer.text.trim()) followupSuggestions.prepareNative({
@@ -7372,7 +7861,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async setHookPrivacy(privacyOptions) {
       assertHostOpen();
       const changingContent = privacyOptions?.labelsOnly !== undefined;
-      if (changingContent) observedPrivacyChanges++;
+      if (changingContent) { observedPrivacyChanges++; observedPrivacyRevision++; }
       const stoppingLearning = changingContent ? learningSchedule.yieldForForeground() : Promise.resolve();
       void stoppingLearning.catch(() => undefined);
       if (privacyOptions?.labelsOnly === true) observedCodex.setSuggestionsPrivacy(true);
@@ -7900,7 +8389,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         try {
           const candidateSessions = await buildGatewaySessionCandidates();
           const audienceScopeId = `profile:${config.profile.id}`;
-          const { deliveries } = gatewayBridge.fanoutSettledScheduleRun({
+          const { deliveries, fanout } = gatewayBridge.fanoutSettledScheduleRun({
             run,
             ...(schedule?.name ? { scheduleName: schedule.name } : {}),
             sessions: candidateSessions,
@@ -7914,6 +8403,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
               // Delivery recording failure never alters the settled run state (GW-AT-091).
             }
           }
+          if (!fanout.deduplicated) await whatsapp?.notify(fanout.report);
         } catch {
           // Fanout failure never alters the settled run state (GW-AT-091).
         }
@@ -7930,7 +8420,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await generalSchedules.initialize();
 
   const isNonPersistenceRestoreBusy = () =>
-    learningAdmissions.isBusy
+    observeTeams.isBusy || learningAdmissions.isBusy
     || antigravityHandover.isBusy()
     || hermesHandover.isBusy()
     || observedCliResume.isBusy()
@@ -7946,7 +8436,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     || workspaceContextReaders > 0
     || nativeStatusRefresh !== undefined
     || nativeMemory.isBusy()
-    || !!promptQueues?.isBusy
+    || !!promptQueues?.isBusy || nativeAntigravity.isBusy
     || operatingMutations > 0
     || workspaceBoundaryMutations > 0
     || connectionChanges.size > 0
@@ -8019,10 +8509,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (config.workspaces.some(item => item.id === decoded.value.id)) {
         throw new Error(`Workspace "${decoded.value.id}" already exists.`);
       }
+      // Backups carry workspace metadata, not authority to adopt another workspace's vault.
+      if (decoded.value.crossWorkspaceAccess === 'isolated') decoded.value.profileId = config.profile.id;
       const nextWorkspaces = [...config.workspaces, decoded.value];
       const assignment = decoded.value.crossWorkspaceAccess === 'isolated'
         ? assignWorkspaceVaultProfile({ profiles: config.vaultProfiles, workspaces: nextWorkspaces, defaultProfile: config.profile }, decoded.value.id)
         : undefined;
+      vaultProfiles.assertWorkspaceLayout(assignment?.workspaces ?? nextWorkspaces, assignment?.profiles ?? config.vaultProfiles);
       config = {
         ...config,
         workspaces: assignment?.workspaces ?? nextWorkspaces,
@@ -8257,6 +8750,26 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       await Promise.all(observations.summaries().map(source => observedMemory?.afterPersisted(source.id, observedMemoryHint(source.id))));
       return result;
     }),
+    telegramOverview: async () => telegramChat().overview(),
+    configureTelegram: async input => telegramChat().configure(input),
+    mapTelegramChat: async input => telegramChat().map(input),
+    unmapTelegramChat: async id => telegramChat().unmap(id),
+    discordOverview: async () => discordChat().overview(),
+    configureDiscord: async input => discordChat().configure(input),
+    discordChannels: async guild => discordChat().channels(guild),
+    assignDiscordChannels: async input => discordChat().assign(input),
+    mapDiscordChannel: async input => discordChat().map(input),
+    unmapDiscordChannel: async (guild, channel) => discordChat().unmap(guild, channel),
+    whatsAppOverview: async () => {
+      assertHostOpen();
+      if (!whatsapp) throw userError('WhatsApp storage is unavailable.');
+      return whatsapp.overview();
+    },
+    configureWhatsApp: async input => {
+      assertHostOpen();
+      if (!whatsapp) throw userError('WhatsApp storage is unavailable.');
+      return whatsapp.configure(input);
+    },
     gatewayOverview: async () => {
       assertHostOpen();
       if (!gatewayBridge) throw userError('Gateway storage is unavailable.');
@@ -8267,7 +8780,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!gatewayBridge) {
         throw userError('Universal Gateway diagnostics are unavailable because the gateway database could not be opened.');
       }
-      return gatewayBridge.diagnostics(now());
+      const diagnostics = await gatewayBridge.diagnostics(now());
+      const status = whatsapp?.overview().status;
+      if (status && status !== 'disabled') diagnostics.whatsappPosture.configuredConnectors++;
+      if (status === 'active') diagnostics.whatsappPosture.enabledConnectors++;
+      return diagnostics;
     },
     saveGatewayConnector: async input => {
       assertHostOpen();
@@ -8406,7 +8923,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         throw userError(error instanceof Error ? error.message : 'Could not revoke mission waiver.');
       }
     },
-  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
+  } satisfies Pick<Required<AgentHostApi>, 'listVaultProfiles' | 'saveVaultProfile' | 'learningSchedule' | 'changeLearningSchedule' | 'requestKnowledgeUpdate' | 'listSchedules' | 'saveSchedule' | 'setScheduleEnabled' | 'runScheduleNow' | 'deleteSchedule' | 'listScheduleRuns' | 'scheduleRunDetail' | 'previewScheduleNextRuns' | 'reviewUnknownScheduleRun' | 'telegramOverview' | 'configureTelegram' | 'mapTelegramChat' | 'unmapTelegramChat' | 'discordOverview' | 'configureDiscord' | 'discordChannels' | 'mapDiscordChannel' | 'assignDiscordChannels' | 'unmapDiscordChannel' | 'whatsAppOverview' | 'configureWhatsApp' | 'gatewayOverview' | 'gatewayDiagnostics' | 'saveGatewayConnector' | 'setGatewayConnectorStatus' | 'issueGatewayLinkChallenge' | 'confirmGatewayPrincipalLink' | 'revokeGatewayPrincipalLink' | 'saveGatewayRoute' | 'deleteGatewayRoute' | 'listWorkspaceReports' | 'listSessionSystemReports' | 'previewOwnedDataExport' | 'exportOwnedDataSnapshot' | 'previewOwnedDataRestore' | 'applyOwnedDataRestore' | 'listOwnedDataBackups' | 'rollbackOwnedDataRestore' | 'previewMissionReconciliation' | 'commitMissionReconciliation' | 'missionAuthorityOverview' | 'recordMissionEvidence' | 'grantMissionWaiver' | 'revokeMissionWaiver'>);
 
   workMemory = new WorkMemory({ backend: rustLearning, directory: path.join(layout.state, 'work-memory-outbox'),
     resolve: resolveWorkMemory, authorizeCapture: authorizeWorkMemoryCapture, persist: operation => persistence.run(operation),
@@ -8427,13 +8944,53 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await Promise.all(observations.summaries().map(source => observedMemory!.afterPersisted(source.id, observedMemoryHint(source.id))));
   await workMemory.replayPending(undefined, 64).catch(() => undefined);
   await learningRecovery.restoreQueued();
+  if (gatewayBridge) {
+    const chatHost: NativeChatHost = {
+      api: host, profiles: () => operatingProfiles, workspaces: () => config.workspaces,
+      boundary: id => {
+        const { profileId } = findWorkspace(id);
+        const vault = profileId === config.profile.id ? config.knowledge?.vaultRoot ?? knowledgeVault.defaultRoot()
+          : config.vaultProfiles?.profiles.find(profile => profile.id === profileId)?.vaultRoot;
+        return continuityDigest([workspaceSessionBoundaryKey(id, config.workspaces), profileId, vault]);
+      },
+      session: async id => {
+        const record = await sessions.get(id);
+        return record ? summary(record) : undefined;
+      },
+    };
+    try {
+      telegram = new TelegramChat(gatewayBridge.store, secrets, chatHost, options.telegramFetch);
+      void telegram.start();
+    } catch { console.warn('Telegram chat storage unavailable.'); }
+    try {
+      discord = new DiscordChat(gatewayBridge.store, secrets, chatHost, options.discordTransport);
+      void discord.start();
+    } catch { console.warn('Discord chat storage unavailable.'); }
+    try {
+      whatsapp = new WhatsAppMonitor(gatewayBridge.store, secrets, chatHost.boundary, options.whatsAppTransport);
+      void whatsapp.start();
+    } catch { console.warn('WhatsApp monitoring storage unavailable.'); }
+  }
+
+  // Saved links belong to the host even when no renderer has the Team panel open.
+  // readTeamSource also rechecks the precise session, permissions and workspace around each read.
+  let teamScope: { workspaces: typeof config.workspaces; profile: string; revision: number; ids: string[] } | undefined;
+  observeTeams.startSourceWatch(() => {
+    if (closing || observedPrivacyChanges || observations.labelsOnly() || observedWorkspaceChange || workspaceBoundaryMutations) return [];
+    const { workspaces, profile: { id: profile } } = config;
+    if (!teamScope || teamScope.workspaces !== workspaces || teamScope.profile !== profile || teamScope.revision !== workspaceChangeRevision) {
+      teamScope = { workspaces, profile, revision: workspaceChangeRevision,
+        ids: workspaces.filter(workspace => workspace.profileId === profile).map(workspace => workspace.id) };
+    }
+    return teamScope.ids;
+  });
 
   let closePromise: Promise<void> | undefined;
   return {
     host,
     worktrees: worktreeApi,
     hooks: ingest,
-    isBusy: () => learningAdmissions.isBusy || antigravityHandover.isBusy() || hermesHandover.isBusy() || observedCliResume.isBusy() || Boolean(observedMemory?.isBusy()) || Boolean(workMemory?.isBusy()) || Boolean(generalSchedules?.isBusy) || pendingGatewayFanouts.size > 0 || pendingScheduleSettlementWork.size > 0 || observedWorkspaceChange || continuityWork > 0 || learningSchedule.isBusy || persistence.isBusy || runs.size > 0 || workspaceContextReaders > 0 || nativeStatusRefresh !== undefined || nativeMemory.isBusy() || !!promptQueues?.isBusy,
+    isBusy: () => observeTeams.isBusy || learningAdmissions.isBusy || nativeAntigravity.isBusy || antigravityHandover.isBusy() || hermesHandover.isBusy() || observedCliResume.isBusy() || Boolean(observedMemory?.isBusy()) || Boolean(workMemory?.isBusy()) || Boolean(generalSchedules?.isBusy) || pendingGatewayFanouts.size > 0 || pendingScheduleSettlementWork.size > 0 || observedWorkspaceChange || continuityWork > 0 || learningSchedule.isBusy || persistence.isBusy || runs.size > 0 || workspaceContextReaders > 0 || nativeStatusRefresh !== undefined || nativeMemory.isBusy() || !!promptQueues?.isBusy,
     onIdle(listener) {
       if (closing) return () => undefined;
       idleListeners.add(listener);
@@ -8441,6 +8998,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     close() { return closePromise ??= (async () => {
       closing = true;
+      telegram?.close();
+      discord?.close();
+      whatsapp?.close();
       for (const evaluation of skillEvaluationRuns.values()) evaluation.abort();
       const schedulesClosed = generalSchedules?.close();
       const learningClosed = learningSchedule.close();

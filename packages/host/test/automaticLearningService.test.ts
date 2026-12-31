@@ -458,8 +458,8 @@ describe.skipIf(process.platform === 'win32')('saved profile automatic learning 
     expect(f.events.filter(event => event.body.type === 'subagent.spawned')).toHaveLength(1);
   });
 
-  it.skipIf(!HAS_DAEMON)('keeps the latest successful tool outcomes alongside both current-turn claims', async () => {
-    const f = await fixture({ sourceReadCount: 12 });
+  it.skipIf(!HAS_DAEMON).each([false, true])('preserves both claims and deduplicates repeated reads only for skill curation (skills=%s)', async skills => {
+    const f = await fixture({ sourceReadCount: 12, skills });
     await f.host.sendPrompt(f.session.id, 'Read the parser repeatedly before the final validation report.'); await idle(f.runtime);
     const sourceIds = f.events.flatMap(event => event.agentId === 'primary' && event.body.type === 'tool.completed'
       && event.body.tool === 'read_file' && event.body.ok ? [event.body.toolCallId] : []);
@@ -467,9 +467,9 @@ describe.skipIf(process.platform === 'win32')('saved profile automatic learning 
     await runNow(f); await settledLearning(f);
     const prompt = f.requests.find(curator)!.messages.find(message => message.role === 'user')!.content!;
     const evidence = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { id: string; name: string }[];
-    expect(evidence).toHaveLength(10);
+    expect(evidence).toHaveLength(skills ? 3 : 10);
     expect(evidence.slice(0, 2).map(item => item.name)).toEqual(['conversation_user', 'conversation_assistant']);
-    expect(evidence.slice(2).map(item => item.id)).toEqual(sourceIds.slice(-8));
+    expect(evidence.slice(2).map(item => item.id)).toEqual(sourceIds.slice(skills ? -1 : -8));
     expect((await f.host.learningSchedule!()).jobs[0]?.state).toBe('completed');
   });
 

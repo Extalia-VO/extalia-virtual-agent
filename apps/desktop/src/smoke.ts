@@ -64,6 +64,52 @@ async function officeRenderSnapshot(window: BrowserWindow): Promise<Record<strin
   })()`);
 }
 
+/** Exercise the real settings controls in the disposable profile. Never submit a provider form. */
+async function gatewayControls(window: BrowserWindow) {
+  const run = (script: string) => window.webContents.executeJavaScript(script);
+  // SettingsPage is lazy. The navigation action may settle before its chunk mounts.
+  const tab = `document.querySelector('.settings-tabs [id$="-gateway-tab"]')`;
+  const available = await waitFor(window, `Boolean(${tab})`, 30_000);
+  if (!available) return { gatewayTab: false };
+  await run(`${tab}.click()`);
+  const ready = await waitFor(window, "Boolean(document.querySelector('.discord-settings input[type=password]'))", 30_000);
+  if (!ready) return {
+    gatewayTab: available,
+    selectedTab: await run(`${tab}?.getAttribute('aria-selected') === 'true'`),
+    providerPanel: await run("Boolean(document.querySelector('.discord-settings'))"),
+    discord: false,
+  };
+  await run(`document.querySelector('.gateway-providers [data-service=telegram]')?.click()`);
+  const telegram = await waitFor(window, "Boolean(document.querySelector('.telegram-settings input[type=password]'))");
+  await run(`document.querySelector('.gateway-providers [data-service=whatsapp]')?.click()`);
+  const field = "document.querySelector('.wa-settings input[role=combobox]')";
+  const whatsapp = await waitFor(window, `Boolean(${field})`);
+  if (!whatsapp) return { discord: ready, telegram, whatsapp };
+  const compact = await run(`(() => {
+    const hub = document.querySelector('.gateway-hub');
+    hub.style.width = '340px';
+    const fits = ['.gateway-providers', '.wa-setup'].every(selector => {
+      const node = hub.querySelector(selector);
+      return node && node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1;
+    });
+    hub.style.removeProperty('width');
+    const input = ${field};
+    input.focus();
+    input.click();
+    return fits;
+  })()`);
+  const option = ".gateway-picker-menu [role=option]";
+  const opened = await waitFor(window, `Boolean(document.querySelector('${option}'))`);
+  if (!opened) return { discord: ready, telegram, whatsapp, compact, opened };
+  const label = await run(`document.querySelector('${option} strong').textContent`);
+  const key = (name: string) => run(`${field}.dispatchEvent(new KeyboardEvent('keydown', { key: '${name}', bubbles: true, cancelable: true }))`);
+  await key('Home');
+  const highlighted = await waitFor(window, `Boolean(${field}.getAttribute('aria-activedescendant'))`);
+  await key('Enter');
+  const selected = await waitFor(window, `${field}.value === ${JSON.stringify(label)} && ${field}.getAttribute('aria-expanded') === 'false'`);
+  return { discord: ready, telegram, whatsapp, compact, opened, highlighted, selected };
+}
+
 type Theme = 'light' | 'dark';
 type Material = 'standard' | 'liquid-glass';
 const SHOTS: [Page, Theme, Material, number, number][] = [
@@ -233,6 +279,7 @@ export async function runSmokeTest(window: BrowserWindow, screenshotDir = proces
   // Check Settings after the scene captures so navigation cannot remount the
   // Office and replace the verified scene with a fresh loading overlay.
   const settingsOpened = rendered && await open(window, 'settings');
+  const gateway = settingsOpened ? await gatewayControls(window) : { discord: false };
   // Probe retained failing blobs for bounded source hashes and original decoder errors.
   // The original model error still fails the gate even if a diagnostic decode now succeeds.
   const textureDiagnostics = modelErrors.length ? await window.webContents.executeJavaScript(textureProbeScript(modelErrors))
@@ -240,8 +287,8 @@ export async function runSmokeTest(window: BrowserWindow, screenshotDir = proces
 
   const ok = rendered && report.desktopBridge === true && report.nodeExposed === false && String(report.host).startsWith('Desktop')
     && String(report.splashVideo).startsWith('canplay') && String(report.splashRange).startsWith('206 video/mp4')
-    && officeRendered && sceneReady && modelErrors.length === 0 && office.route === 'page' && office.separateFrame === false && settingsOpened && floorViews.length === 3 && floorViews.every(Boolean)
+    && officeRendered && sceneReady && modelErrors.length === 0 && office.route === 'page' && office.separateFrame === false && settingsOpened && Object.values(gateway).every(Boolean) && floorViews.length === 3 && floorViews.every(Boolean)
     && knowledgeReady && knowledge.rootMatches === true && knowledge.boundRead === true && knowledge.staleBindingRejected === true && knowledge.connectionCount === 1 && knowledge.folderConfigurationCollapsed === true && knowledge.globalProfileManagerHidden === true;
-  console.log(JSON.stringify({ ok, rendered, ...report, office, sceneReady, officeRendering, knowledgeReady, knowledge, modelErrors, textureDiagnostics, rendererErrors, floorViews, settingsOpened, diagnostics, screenshots }, null, 2));
+  console.log(JSON.stringify({ ok, rendered, ...report, office, sceneReady, officeRendering, knowledgeReady, knowledge, modelErrors, textureDiagnostics, rendererErrors, floorViews, settingsOpened, gateway, diagnostics, screenshots }, null, 2));
   return ok ? 0 : 1;
 }

@@ -1,8 +1,11 @@
 import type { AgentHostApi, SessionSummary } from '@extalia/platform';
 
 export type ComposerDelivery = 'submitting' | 'accepted' | 'unknown' | 'failed';
-export interface ComposerDraftSnapshot { text: string; sending: boolean; delivery?: ComposerDelivery }
-export interface ComposerDraftLease { finish(outcome: Exclude<ComposerDelivery, 'submitting'>): void }
+export interface DraftDestination { kind: 'outbox' | 'team' | 'native' | 'claude'; scope: string; automatic?: boolean }
+export interface ComposerDraftSnapshot { destination?: DraftDestination; direct?: 'team' | 'native' | 'claude'; text: string; sending: boolean; delivery?: ComposerDelivery }
+export interface ComposerDraftLease {
+  finish(outcome: Exclude<ComposerDelivery, 'submitting'>, options?: { clearDestinationOnAccept?: boolean }): void;
+}
 
 /** Actual target identity, excluding hook-hydrated labels, status, model and project path. */
 export function composerDraftKey(session?: SessionSummary, workspaceId?: string | null): string {
@@ -30,16 +33,23 @@ class ComposerDraftEntry {
     this.revision++;
     this.update({ ...this.snapshot, text });
   };
-  beginSend = (): ComposerDraftLease | undefined => {
+  setDestination = (destination?: DraftDestination) => {
+    if (this.snapshot.sending || this.snapshot.delivery === 'unknown') return;
+    this.update({ ...this.snapshot, destination });
+  };
+  beginSend = (direct?: 'team' | 'native' | 'claude'): ComposerDraftLease | undefined => {
     if (this.snapshot.sending || this.snapshot.delivery === 'unknown') return undefined;
     const revision = this.revision, operation = ++this.operation;
-    this.update({ ...this.snapshot, sending: true, delivery: 'submitting' });
+    const { destination } = this.snapshot;
+    this.update({ text: this.snapshot.text, sending: true, delivery: 'submitting', ...(direct && { direct }), ...(destination && { destination }) });
     let settled = false;
-    return { finish: outcome => {
+    return { finish: (outcome, options) => {
       if (settled || operation !== this.operation) return;
       settled = true;
-      const text = outcome === 'accepted' && this.revision === revision ? '' : this.snapshot.text;
-      this.update({ text, sending: false, delivery: outcome });
+      const acceptedUnchangedDraft = outcome === 'accepted' && this.revision === revision;
+      const text = acceptedUnchangedDraft ? '' : this.snapshot.text;
+      const keepDestination = destination && !(acceptedUnchangedDraft && options?.clearDestinationOnAccept);
+      this.update({ text, sending: false, delivery: outcome, ...(direct && { direct }), ...(keepDestination && { destination }) });
     } };
   };
   /** Explicit user acknowledgement only; checking a source alone is not proof of non-delivery. */

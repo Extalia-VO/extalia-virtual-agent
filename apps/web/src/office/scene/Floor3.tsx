@@ -48,13 +48,6 @@ export function Floor3() {
       <StairLandingDecor floor={3} />
       <StairwellFloorPlate topFloor />
 
-      <SceneLabel position={[-17.5, 0.3, -11.7]} center={false} style={{ display: floorVisible ? "block" : "none" }}>
-        <div className="floor-label">
-          <strong>F3</strong>
-          <span>Intelligence &amp; Multi-Engine</span>
-        </div>
-      </SceneLabel>
-
       {/* Rooftop Lounge: North-West room (formerly Executive Studio), x in [-19.0, -8.5], width 10.5 */}
       <RoomShell
         roomId="sky-lounge"

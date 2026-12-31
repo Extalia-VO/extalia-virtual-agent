@@ -18,6 +18,7 @@ import { ChatSystemReportCard } from '../src/chat/ChatSystemReportCard';
 import { createMockPlatform } from '../src/host/mockHost';
 import { MESSAGES } from '../src/i18n';
 import { SettingsPage } from '../src/pages/SettingsPage';
+import { DiscordChannelEditor } from '../src/pages/settings/DiscordSettings';
 import { GatewaySettingsSection } from '../src/pages/settings/GatewaySettingsSection';
 import { availableSettingsSections, SETTINGS_SECTIONS } from '../src/pages/settings/settingsSections';
 import { DEFAULT_PREFERENCES } from '../src/preferences';
@@ -106,6 +107,111 @@ afterEach(() => {
 });
 
 describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mocks (GW-WP-17)', () => {
+  it('uses folder suggestions only after selection and clears the folder on workspace changes', async () => {
+    const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
+    const { workspaces } = await agents.getState();
+    const guildId = (await agents.discordOverview!()).guilds[0]!.id;
+    const channel = (await agents.discordChannels!(guildId)).find(item => item.name === 'demo-app')!;
+    const workspace = workspaces.find(item => item.name === channel.name)!;
+    const profile = { id: 'review', name: 'Review' };
+    const onApply = vi.fn();
+    const t = MESSAGES.id;
+    hooks.enabled = true;
+    const render = () => {
+      hooks.index = 0;
+      const form = DiscordChannelEditor({ t, guildId, channel, workspaces, profiles: [profile], busy: false, onApply });
+      const controls = elements(form);
+      return {
+        select: (label: string, value: string) => (controls.find(item => item.props.label === label)!.props.onChange as (value: string) => void)(value),
+        suggest: controls.find(item => String(item.props.className).includes('discord-suggestion'))?.props.onClick as (() => void) | undefined,
+        submit: () => form.props.onSubmit({ preventDefault: vi.fn() }),
+      };
+    };
+    render().submit();
+    expect(onApply).not.toHaveBeenCalled();
+    render().select(t.gatewaySettings.discord.profile, profile.id);
+    const base = { guildId, channelId: channel.id, operatingProfileId: profile.id };
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith(base);
+    render().suggest!();
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith({ ...base, workspaceId: workspace.id, projectLocation: workspace.projectLocation });
+    render().select(t.gatewaySettings.discord.workspace, '');
+    render().submit();
+    expect(onApply).toHaveBeenLastCalledWith(base);
+  });
+
+  async function advancedSettings() {
+    const agents = createMockPlatform({ seed: 'ready', host: 'bridge' }).capabilities.agents!;
+    const state = await agents.getState();
+    const initialOverview = await agents.gatewayOverview!();
+    const t = MESSAGES.en;
+    hooks.enabled = true;
+    const render = (area: 'linking' | 'routes', current = state) => {
+      hooks.index = 0;
+      const props = { t, agents, state: current, initialOverview };
+      const panel = elements(GatewaySettingsSection(props)).find(item => item.props.initialOverview === initialOverview)!;
+      const content = (panel.type as typeof GatewaySettingsSection)(props);
+      const section = elements(content).find(item => item.type === 'details' && String(item.props['aria-labelledby']).endsWith('-' + area));
+      const controls = elements(section);
+      const input = (id: string) => controls.find(item => String(item.props.id).endsWith('-' + id))?.props;
+      const select = (label: string) => controls.find(item => item.props.label === label)!.props;
+      const challenge = controls.find(item => item.type === 'button' && elements(item).some(child => child.props.name === 'key'));
+      return {
+        input,
+        select,
+        edit: (id: string, value: string) => (input(id)!.onChange as (event: unknown) => void)({ target: { value } }),
+        choose: (label: string, value: string) => (select(label).onChange as (value: string) => void)(value),
+        issue: () => (challenge!.props.onClick as () => void)(),
+        issuing: challenge?.props.disabled,
+        submit: () => (controls.find(item => item.type === 'form')!.props.onSubmit as (event: unknown) => void)({ preventDefault: vi.fn() }),
+      };
+    };
+    return { agents, state, render, initialOverview, g: t.gatewaySettings };
+  }
+
+  it('discards stale channel and thread IDs on connector changes and never redirects a route to a replacement workspace', async () => {
+    const { agents, state, render, initialOverview, g } = await advancedSettings();
+    const next = initialOverview.connectors[1]!;
+    const save = vi.spyOn(agents, 'saveGatewayRoute').mockResolvedValue(initialOverview);
+    const route = () => render('routes');
+    route().edit('route-channel', 'old-channel');
+    route().edit('route-thread', 'old-thread');
+    route().choose(g.routes.audience, 'public');
+    route().choose(g.routes.connector, next.id);
+    expect(route().input('route-account')?.value).toBe(next.providerAccountId);
+    expect(route().input('route-channel')?.value).toBe('');
+    expect(route().input('route-thread')?.value).toBe('');
+    expect(route().select(g.routes.audience).value).toBe('private');
+    route().edit('route-channel', 'new-channel');
+    const workspace = state.workspaces.find(item => item.mode !== 'observe')!;
+    const replaced = render('routes', { ...state, workspaces: [{ ...workspace, id: 'replacement' }] });
+    expect(replaced.select(g.routes.workspace).value).toBe('');
+    replaced.submit();
+    await flushMicrotasks();
+    expect(save).not.toHaveBeenCalled();
+    route().submit();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ connectorId: next.id, channelId: 'new-channel', workspaceId: workspace.id }));
+    await flushMicrotasks();
+  });
+
+  it('requires a new identity challenge when the connector or principal changes', async () => {
+    const { render, initialOverview, g } = await advancedSettings();
+    const next = initialOverview.connectors[1]!;
+    const linking = () => render('linking');
+    linking().issue();
+    await vi.waitFor(() => expect(linking().issuing).toBe(false));
+    linking().edit('confirm-actor', 'actor-demo');
+    linking().choose(g.linking.connectorLabel, next.id);
+    expect(linking().input('confirm-account')).toBeUndefined();
+    linking().issue();
+    await vi.waitFor(() => expect(linking().issuing).toBe(false));
+    expect(linking().input('confirm-account')?.value).toBe(next.providerAccountId);
+    expect(linking().input('confirm-actor')?.value).toBe('');
+    linking().edit('principal', 'new-principal');
+    expect(linking().input('confirm-account')).toBeUndefined();
+  });
+
   it('registers all GATEWAY_HOST_METHODS in AGENT_HOST_METHODS and mockHost', async () => {
     for (const method of GATEWAY_HOST_METHODS) {
       expect(AGENT_HOST_METHODS).toContain(method);
@@ -201,6 +307,7 @@ describe('Gateway Settings UI, Workspace Reports Inbox, Chat System Reports & Mo
         initialInbox: inbox,
       }));
       expect(html).toContain(t.gatewaySettings.title);
+      expect(html.match(/<summary class="gateway-disclosure-summary"/g)).toHaveLength(6);
       expect(html).toContain(t.gatewaySettings.connectors.title);
       expect(html).toContain(t.gatewaySettings.connectors.secretRefHint);
       expect(html).toContain(t.gatewaySettings.connectors.healthDimensions.transport);

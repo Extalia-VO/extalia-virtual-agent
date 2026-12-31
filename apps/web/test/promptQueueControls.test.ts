@@ -317,3 +317,84 @@ it('hides a genuinely empty queue while polling continues and shows new or unres
   api.promptQueueStatus.mockResolvedValue(status()); await model.refresh();
   expect(render()).toBe('');
 });
+
+it.each(['en', 'id'] as const)('keeps Observe compact and identifies the next waiting prompt in %s', async language => {
+  const { model } = setup(status([item('receipt', 'sent'), item('first'), item('second')], { paused: false }));
+  await settle();
+  const t = MESSAGES[language];
+  const html = renderToStaticMarkup(createElement(PromptQueueContent, { t, control: model, view: model.getSnapshot(), compact: true }));
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain('queue-count">2<');
+  expect(html).toContain('Prompt first');
+  expect(html).not.toContain('Prompt second');
+  expect(html).not.toContain('Prompt receipt');
+  expect(html).toContain(t.promptQueue.pause);
+  expect(html).toContain(t.promptQueue.refresh);
+  expect(html).not.toContain('queued-prompt-preview');
+});
+
+it('keeps uncertain deliveries actionable and completed records accessible without counting them as waiting', async () => {
+  const t = MESSAGES.en;
+  for (const state of ['sent', 'unknown'] as const) {
+    const { model } = setup(status([item('receipt', state)]));
+    await settle();
+    const html = renderToStaticMarkup(createElement(PromptQueueContent, { t, control: model, view: model.getSnapshot(), compact: true }));
+    expect(html).toContain(state === 'sent' ? t.promptQueue.receipts : t.promptQueue.states.unknown);
+    expect(html).toContain(`aria-expanded="${state === 'unknown'}"`);
+    if (state === 'unknown') expect(html).toContain(t.promptQueue.acknowledge);
+    expect(html).not.toContain(t.promptQueue.start);
+  }
+});
+
+it.each(['en', 'id'] as const)('uses a single-line Observe preview and a drag handle instead of reorder buttons in %s', async language => {
+  const t = MESSAGES[language];
+  const text = 'A'.repeat(179) + '🌱\n\n   Next paragraph';
+  const { model } = setup(status([{ ...item('long'), text }, item('second'), item('third'), item('receipt', 'unknown')]));
+  await settle();
+  const html = renderToStaticMarkup(createElement(PromptQueueContent, { t, control: model, view: model.getSnapshot(), compact: true }));
+  expect(html).toContain('🌱 Next paragraph');
+  expect(html).not.toContain('queue-up');
+  expect(html).not.toContain('queue-down');
+  expect(html.match(/draggable="true"/g)).toHaveLength(3);
+  expect(html.match(/aria-keyshortcuts="ArrowUp ArrowDown Home End"/g)).toHaveLength(3);
+  expect(html).toContain(t.promptQueue.reorderHint);
+  expect(html).toContain(t.promptQueue.acknowledge);
+  expect(html).not.toContain('queued-prompt-preview');
+  model.beginEdit(model.getSnapshot().status!.items[0]!);
+  expect(model.getSnapshot().edit?.text).toBe(text);
+});
+
+it('does not show a reorder grip for only one waiting prompt in Observe', async () => {
+  const { model } = setup(status([item('first'), item('receipt', 'unknown')]));
+  await settle();
+  const html = renderToStaticMarkup(createElement(PromptQueueContent, { t: MESSAGES.en, control: model, view: model.getSnapshot(), compact: true }));
+  expect(html).not.toContain('prompt-queue-drag');
+  expect(html).toContain('queue-prompt-line');
+});
+
+it('summarizes an image-only prompt, reveals all files for editing and never uses a filename as a URL', async () => {
+  const files = Array.from({ length: 5 }, (_, index) => ({
+    id: 'att_' + String(index).padStart(24, '0'), name: 'shot.png', kind: 'image' as const, size: 120, mimeType: 'image/png',
+  }));
+  const first = { ...item('a'), text: '', attachments: files };
+  const { model } = setup(status([first], { supportsAttachments: true }));
+  await settle();
+  const render = () => renderToStaticMarkup(createElement(PromptQueueContent, { t: MESSAGES.id, control: model, view: model.getSnapshot(), compact: true }));
+  const folded = render();
+  expect(folded).toContain('shot.png');
+  expect(folded).toContain('+4');
+  expect(folded).not.toContain('src="shot.png"');
+  model.beginEdit(first);
+  const editor = render();
+  expect(editor.match(/aria-label="Hapus shot.png"/g)).toHaveLength(5);
+  expect(editor).toContain('Lampirkan berkas');
+  expect(editor).not.toContain('[Attached file:');
+});
+
+it('identifies a missing attachment on the affected queue entry', async () => {
+  const { model } = setup(status([item('a'), item('b')], { supportsAttachments: true, missingAttachmentItemId: 'b' }));
+  await settle();
+  const html = renderToStaticMarkup(createElement(PromptQueueContent, { t: MESSAGES.id, control: model, view: model.getSnapshot(), compact: true }));
+  expect(html).toContain(MESSAGES.id.promptQueue.repairFile);
+  expect(html.indexOf(MESSAGES.id.promptQueue.repairFile)).toBeGreaterThan(html.indexOf('Prompt b'));
+});

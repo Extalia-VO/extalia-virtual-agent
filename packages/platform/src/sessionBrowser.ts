@@ -183,3 +183,44 @@ export function buildSessionBrowserSnapshot(input: SessionBrowserSnapshotInput, 
   for (const rows of sessionsByGroup.values()) rows.sort(compareSessionBrowserRows);
   return { groups: [...groups.values()].sort((a, b) => b.latestAt.localeCompare(a.latestAt) || a.id.localeCompare(b.id)), sessionsByGroup };
 }
+
+/** Keep continuously running siblings ahead of new starters. The input supplies
+ * the initial order and the newest-first order for all idle siblings. */
+export function stableRunningFirst<T>(
+  previous: readonly string[], newest: readonly T[], id: (item: T) => string, running: (item: T) => boolean,
+): T[] {
+  const active = new Map<string, T>();
+  const idle: T[] = [];
+  for (const item of newest) {
+    if (running(item)) active.set(id(item), item);
+    else idle.push(item);
+  }
+  const continuing: T[] = [];
+  for (const key of previous) {
+    const item = active.get(key);
+    if (item !== undefined) {
+      continuing.push(item);
+      active.delete(key);
+    }
+  }
+  return continuing.concat([...active.values()], idle);
+}
+
+export function sessionBrowserRunning(item: SessionBrowserGroup | SessionBrowserRow): boolean {
+  return 'section' in item ? Boolean(item.runningCount) : 'running' in item && item.running;
+}
+
+/** Only active identifiers survive a refresh. Never retain session contents. */
+export class SessionActivityOrder {
+  private readonly orders = new Map<string, string[]>();
+
+  arrange<T extends SessionBrowserGroup | SessionBrowserRow>(key: string, newest: T[]): T[] {
+    const prior = this.orders.get(key) ?? [];
+    this.orders.delete(key);
+    if (!newest.some(sessionBrowserRunning)) return newest;
+    const sorted = stableRunningFirst(prior, newest, item => item.id, sessionBrowserRunning);
+    this.orders.set(key, sorted.filter(sessionBrowserRunning).map(item => item.id));
+    if (this.orders.size > 128) this.orders.delete(this.orders.keys().next().value!);
+    return sorted;
+  }
+}

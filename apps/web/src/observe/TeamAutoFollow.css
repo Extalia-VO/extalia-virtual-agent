@@ -1,0 +1,65 @@
+.team-auto-follow {
+  overflow-wrap: anywhere;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.team-auto-follow summary {
+  cursor: pointer;
+}
+
+.team-auto-follow summary :is(svg, img) {
+  vertical-align: middle;
+  width: 14px;
+  height: 14px;
+  margin-inline-end: 5px;
+}
+
+.team-auto-follow summary .observe-team-pill {
+  margin-inline-start: 6px;
+}
+
+.team-auto-follow-body,
+.team-auto-follow-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  margin-block-start: 7px;
+}
+
+.team-auto-follow-body p { margin: 0; }
+.team-auto-follow-review { border-inline-start: 2px solid var(--accent); padding-inline-start: 8px; }
+.team-auto-follow-entry .observe-team-btn { flex: 0 0 auto; }
+.team-auto-follow-entry .observe-team-section-head span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.team-auto-follow-mirror,
+.team-auto-follow-match {
+  display: grid;
+  gap: 4px;
+}
+
+.team-auto-follow-mirroring,
+.team-auto-follow-matching {
+  color: var(--accent);
+}
+
+.team-auto-follow-mode {
+  margin-block: 4px;
+  margin-inline-end: 6px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+}
+
+.team-auto-follow-match .observe-team-toggle {
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.team-auto-follow-match .observe-team-toggle input {
+  margin-block-start: 2px;
+}

@@ -58,3 +58,14 @@ describe('bounded per-prompt routine', () => {
     expect(history).toEqual([{ role: 'user', text: 'Earlier  instruction\nunchanged.' }, { role: 'assistant', text: 'Recorded  exactly.', toolCalls: [] }]);
   });
 });
+
+it('only presents coarse local work hints on an admitted learning turn', () => {
+  const hint = 'command (error) → change (returned) → command (returned)';
+  const localSkillExperience = [hint];
+  expect(buildSystemPrompt({ ...plain, localSkillExperience })).not.toContain(hint);
+  expect(buildSystemPrompt({ ...plain, skillLearning: true, localSkillExperience: [] })).not.toContain('Recent local work patterns');
+  const prompt = buildSystemPrompt({ ...plain, skillLearning: true, localSkillExperience });
+  expect(prompt).toContain(hint);
+  expect(prompt).toContain('does not prove that a test passed');
+  expect(prompt).toContain('skill_candidate_read');
+});

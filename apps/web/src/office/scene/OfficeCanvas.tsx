@@ -1,6 +1,7 @@
 import { NaturalWalkingClearance } from './movement/NaturalWalkingClearance';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
+import { OfficeLabelLayer } from './OfficeLabel';
 import { officePointerEvents } from './officePointerEvents';
 import { useProgress } from '@react-three/drei';
 import type { OfficeAgent } from '../presence';
@@ -12,7 +13,7 @@ import { StaticCampusBatch } from './StaticCampusBatch';
 import { SceneEnvironment, type LightOverride } from './Environment';
 import { SceneLighting } from './environment/SceneLighting';
 import { AdaptiveRenderBudget, useBudgetPixelRatio } from './environment/AdaptiveRenderBudget';
-import { OfficeRenderStats } from './environment/OfficeRenderStats';
+import { OfficeFloorLabel, OfficeRenderStats } from './environment/OfficeRenderStats';
 import { OfficeContextLifecycle } from './environment/OfficeContextLifecycle';
 import { publishOfficeFps } from './environment/renderStats';
 import type { OfficeContextState } from '../contextRecovery';
@@ -43,6 +44,8 @@ import { publishLoad } from '../loadFeed';
 import type { CameraDirectorCommand } from '../cameraDirector';
 
 export interface OfficeCanvasProps {
+  /** DOM camera status, alongside the renderer controls and outside the WebGL scene. */
+  children?: ReactNode;
   automaticShot?: CameraDirectorCommand | null;
   agents: readonly OfficeAgent[];
   selectedId: string | null;
@@ -109,7 +112,7 @@ function SceneReadiness({ onScene, onReady }: Pick<OfficeCanvasProps, 'onScene' 
 }
 const initialCamera = { position: [-32, 22, -82] as [number, number, number], zoom: 9, near: 0.1, far: 600 };
 /** Shared Web/Desktop renderer: furnished geometry and characters consume the same host state. */
-export default function OfficeCanvas({ automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, onSwitchTo2D, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
+export default function OfficeCanvas({ children, automaticShot, view, viewRequest, language, dark, reducedMotion, agents, selectedId, onSelect, appearances, activities = [], onScene, onReady, onContextState, onRetryScene, onSwitchTo2D, focusRequest, onFocusFinished, follow, onFollowEnd, onFollowFloor, focusPoint, allocations: givenAllocations, positions, lightOverride, followSun, popoverId = null, onMiss }: OfficeCanvasProps) {
   const ownAllocations = useOfficeAllocations(agents);
   const allocations = givenAllocations ?? ownAllocations;
   const director = useMovementDirector();
@@ -132,7 +135,7 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
   }, [onContextState]);
   const dpr = useBudgetPixelRatio(canvas);
   const text = MESSAGES[language].officeUx;
-  return <div style={{ position: 'relative', width: '100%', height: '100%' }}><Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows="percentage" gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
+  const scene = <Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows="percentage" gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
     <OfficeContextLifecycle onState={contextChanged} />
     <CanvasContinuity />
     <HiddenSceneTransforms />
@@ -146,7 +149,7 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
       <OverviewDetail campus={view === 'campus'} stacked={view === 'stack'} />
       <CameraView automaticShot={automaticShot} automaticSeat={allocations.find(seat => seat.agentId === automaticShot?.targetId)?.position} view={view} viewRequest={viewRequest} focus={focus} focusId={selectedId} live={live} focusRequest={focusRequest} onFocusFinished={onFocusFinished} reducedMotion={reducedMotion} following={follow} focusPoint={focusPoint} onFollowEnd={onFollowEnd} onFollowFloor={onFollowFloor} />
       <group visible={view === 'campus'} name="campus-site" userData={{ officeSkipHiddenRenderTransforms: true }}>
-        <CampusNeighborhood /><CampusRoofSignage />
+        <CampusNeighborhood active={view === 'campus'} /><CampusRoofSignage />
         <StaticCampusBatch><CampusExterior frontContext={false} /></StaticCampusBatch>
         {/* The Blender building model when present locally; the three.js shell is its backup. */}
         <CampusBuilding />
@@ -172,7 +175,16 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
       <CharacterBubbles activities={activities} agents={agents} allocations={allocations} view={view} selectedId={selectedId} reducedMotion={reducedMotion} positions={director} language={language} />
       <PopoverAnchor characterId={popoverId} live={live} view={view} />
     </SceneEnvironment>
-  </Canvas><OfficeRenderStats language={language} />
+  </Canvas>;
+  return <OfficeLabelLayer>
+    {scene}
+    <div className="office-status-strip">
+      <div className="office-view-status">
+        <OfficeRenderStats language={language} />
+        {typeof view === 'number' && <OfficeFloorLabel language={language} floor={view} />}
+      </div>
+      {children}
+    </div>
     {context !== 'ready' && <div className="office-render-recovery" role="status" aria-live="polite">
       <div className="office-render-recovery-card">
         <h3>{context === 'restoring' ? text.restoringRenderer : text.rendererLost}</h3>
@@ -183,5 +195,5 @@ export default function OfficeCanvas({ automaticShot, view, viewRequest, languag
         </div>}
       </div>
     </div>}
-  </div>;
+  </OfficeLabelLayer>;
 }

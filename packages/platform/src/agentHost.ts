@@ -10,7 +10,7 @@ import { MODEL_SELECTION_GUIDE_METHODS, type ModelSelectionGuide, type ModelSele
 import type { NativeStatus } from './nativeStatus.js';
 import type { ObservedCodexStatus, ObservedCodexMessageInput, ObservedCodexAnswerInput, ObservedCodexApprovalAnswerInput, ObservedCodexSettingsInput } from './observedCodex.js';
 import type { ObservedCodexQueueStatus, ObservedCodexQueueMessageInput } from './observedCodexQueue.js';
-import type { ObservedCodexNativeQueueStatus } from './observedCodexNativeQueue.js';
+import type { AntigravityQueueRemoval, AntigravityQueueSubmission, AntigravityQueueReceipt, ObservedCodexNativeQueueStatus, ObservedCodexNativeQueueMutation } from './observedCodexNativeQueue.js';
 import type { PromptSuggestionsStatus } from './promptSuggestions.js';
 import type { CodexPermissionHookStatus, CodexPermissionHookAnswer, CodexPermissionSetupPlan } from './codexPermissionHook.js';
 import type { PromptQueueStatus, PromptQueueChange } from './promptQueue.js';
@@ -77,12 +77,21 @@ import { VAULT_PROFILE_HOST_METHODS, type VaultProfilesCatalog, type SaveVaultPr
 import {
   GATEWAY_HOST_METHODS,
   type ChatSystemReportsView,
+  type TelegramConfigInput,
+  type TelegramMapping,
+  type TelegramOverview,
+  type DiscordChannel,
+  type DiscordConfigInput,
+  type DiscordMapping,
+  type DiscordOverview,
   type GatewayConfirmLinkInput,
   type GatewayConnectorSaveInput,
   type GatewayConnectorState,
   type GatewayDiagnosticsView,
   type GatewayIssueChallengeInput,
   type GatewayLinkChallengeView,
+  type WhatsAppConfigInput,
+  type WhatsAppOverview,
   type GatewayOverview,
   type GatewayRouteSaveInput,
   type WorkspaceReportsInboxView,
@@ -124,7 +133,9 @@ export interface ConnectionView extends Connection {
 export interface SessionOptions {
   /** Saved Native connection id when creating an unassigned session (`workspaceId === null`). */
   connectionId?: string;
-  /** Saved operating profile id applied as defaults when creating an unassigned session. */
+  /** An exact registered Native workspace root, selected only at creation. */
+  projectLocation?: string;
+  /** Optional Native preset at creation. Takes precedence over project and workspace defaults. */
   operatingProfileId?: string;
   /** Client UUID for fail-closed idempotent `createSession` retries. */
   clientRequestId?: string;
@@ -232,6 +243,10 @@ export function normalizeSessionOptions(raw: unknown): SessionOptions {
     if (!trimmed || trimmed.length > 160 || /\p{Cc}/u.test(trimmed)) throw new Error('Invalid connection id.');
     options.connectionId = trimmed;
   }
+  if (value.projectLocation !== undefined) {
+    if (typeof value.projectLocation !== 'string' || !value.projectLocation.trim() || value.projectLocation.length > 4096 || /\p{Cc}/u.test(value.projectLocation)) throw new Error('Choose a registered project folder.');
+    options.projectLocation = value.projectLocation;
+  }
   if (value.operatingProfileId !== undefined && value.operatingProfileId !== null && value.operatingProfileId !== '') {
     if (typeof value.operatingProfileId !== 'string') throw new Error('Invalid operating profile id.');
     const trimmed = value.operatingProfileId.trim();
@@ -320,6 +335,10 @@ export interface SessionContextUsage {
 }
 
 export interface SessionSummary {
+  /** Host-verified Discord origin, independent of the editable session title. */
+  discordOrigin?: boolean;
+  /** Only set for a host-created Telegram session. */
+  telegramOrigin?: boolean;
   operatingProfile?: Pick<SessionOperatingProfile, 'id' | 'name' | 'revision'>;
   id: string;
   /** Owning workspace id, or `null` for an unassigned Extalia Native session. */
@@ -566,6 +585,8 @@ export interface ConnectionTestResult {
 
 export interface WorkspaceInput {
   id?: string;
+  /** Initial Native profile. Changes use setWorkspaceOperatingProfile. */
+  operatingProfileId?: string;
   /** Observe-only permits no connection. Omission preserves an existing mode; new workspaces are managed. */
   mode?: 'managed' | 'observe';
   name: string;
@@ -965,7 +986,12 @@ export interface AgentHostApi extends ObservedMemoryApi {
   observedCodexQueueStatus?(sessionId: string): Promise<ObservedCodexQueueStatus>;
   /** Snapshot only: never resumes a thread or edits Codex's queue. */
   observedCodexNativeQueueStatus?(sessionId: string): Promise<ObservedCodexNativeQueueStatus>;
-  /** Read-only source native queue snapshot across supported observed harnesses (Codex and Antigravity). */
+  /** Explicit, revision-bound operation on the verified Codex owner. Requires administrative bridge authority. */
+  mutateObservedCodexNativeQueue?(sessionId: string, input: ObservedCodexNativeQueueMutation): Promise<ObservedCodexNativeQueueStatus>;
+  /** Explicit text submission to the Antigravity daemon that supplied the queue. */
+  enqueueObservedAntigravity?(sessionId: string, input: AntigravityQueueSubmission): Promise<AntigravityQueueReceipt>;
+  removeObservedAntigravity?(sessionId: string, input: AntigravityQueueRemoval): Promise<AntigravityQueueReceipt>;
+  /** Read-only source native queue snapshot across supported observed harnesses. */
   observedNativeQueueStatus?(sessionId: string): Promise<ObservedCodexNativeQueueStatus>;
   /** Transient suggestions for the last completed task; never sends a message. */
   promptSuggestions?(sessionId: string): Promise<PromptSuggestionsStatus>;
@@ -1310,6 +1336,21 @@ export interface AgentHostApi extends ObservedMemoryApi {
   scheduleRunDetail?(runId: string): Promise<ScheduleRunDetail>;
   previewScheduleNextRuns?(trigger: ScheduleTrigger, count?: number): Promise<NextRunPreview>;
   reviewUnknownScheduleRun?(runId: string, expectedRevision: number, decision: ScheduleReviewDecision): Promise<ScheduleRunDetail>;
+  /** Telegram chat inventory and routing are local administrative operations. */
+  telegramOverview?(): Promise<TelegramOverview>;
+  configureTelegram?(input: TelegramConfigInput): Promise<TelegramOverview>;
+  mapTelegramChat?(input: TelegramMapping): Promise<TelegramOverview>;
+  unmapTelegramChat?(chatId: string): Promise<TelegramOverview>;
+  /** Discord management and server inventory are restricted to host administrators. */
+  discordOverview?(): Promise<DiscordOverview>;
+  configureDiscord?(input: DiscordConfigInput): Promise<DiscordOverview>;
+  discordChannels?(guildId: string): Promise<DiscordChannel[]>;
+  /** One server, unassigned channels only. Conflicts roll back the entire selection. */
+  assignDiscordChannels?(input: DiscordMapping[]): Promise<DiscordOverview>;
+  mapDiscordChannel?(input: DiscordMapping): Promise<DiscordOverview>;
+  unmapDiscordChannel?(guildId: string, channelId: string): Promise<DiscordOverview>;
+  whatsAppOverview?(): Promise<WhatsAppOverview>;
+  configureWhatsApp?(input: WhatsAppConfigInput): Promise<WhatsAppOverview>;
   gatewayOverview?(): Promise<GatewayOverview>;
   /** Evaluate Host Watchdog health, Adapter SDK 6-check conformance, and WhatsApp compliance posture. */
   gatewayDiagnostics?(): Promise<GatewayDiagnosticsView>;
@@ -1358,7 +1399,7 @@ export const AGENT_HOST_METHODS = [
   'observedUserInputStatus', 'answerObservedUserInput',
   'observedCodexStatus', 'connectObservedCodex', 'disconnectObservedCodex', 'sendObservedCodexMessage', 'updateObservedCodexSettings', 'updateObservedAntigravitySettings', 'answerObservedCodexInput',
   'answerObservedCodexApproval',
-  'observedCodexQueueStatus', 'observedCodexNativeQueueStatus', 'observedNativeQueueStatus', 'setObservedCodexQueue', 'queueObservedCodexMessage',
+  'observedCodexQueueStatus', 'observedCodexNativeQueueStatus', 'mutateObservedCodexNativeQueue', 'enqueueObservedAntigravity', 'removeObservedAntigravity', 'observedNativeQueueStatus', 'setObservedCodexQueue', 'queueObservedCodexMessage',
   'promptSuggestions', 'requestPromptSuggestions',
   'promptQueueStatus', 'changePromptQueue',
   'observedCodexPermissionStatus', 'previewObservedCodexPermissionHook', 'applyObservedCodexPermissionHook', 'answerObservedCodexPermission',

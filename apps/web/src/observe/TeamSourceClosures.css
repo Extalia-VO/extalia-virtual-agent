@@ -1,0 +1,103 @@
+.team-source-closures {
+  min-width: 0;
+  margin: 8px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  color: var(--text);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.team-source-closures-note {
+  margin: 3px 0 7px;
+  color: var(--muted);
+}
+
+.team-source-closures ol {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-source-closures details {
+  min-width: 0;
+}
+
+.team-source-closures summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 2px;
+  cursor: pointer;
+}
+
+.team-source-closures summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+
+.team-source-closures details[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.team-source-closures-count {
+  margin-inline-start: auto;
+  color: var(--muted);
+  text-align: end;
+}
+
+.team-source-closures summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.team-source-closures dl {
+  display: grid;
+  grid-template-columns: minmax(68px, auto) minmax(0, 1fr);
+  gap: 3px 9px;
+  margin: 0 0 8px 19px;
+}
+
+.team-source-closures li + li {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.team-source-closures dt {
+  color: var(--muted);
+}
+
+.team-source-closures dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+  .team-source-closures dl {
+    grid-template-columns: 1fr;
+    gap: 1px;
+    margin-left: 19px;
+  }
+  .team-source-closures dd + dt { margin-top: 5px; }
+}
+
+.team-held-prompt-text {
+  margin: 6px 0;
+  max-height: 8em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}

@@ -387,7 +387,7 @@ export interface NativeImportOptions {
 }
 
 export interface NativePreview {
-  sessions: { candidateId: string; session: PortableSession; steps?: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; runningTaskIds?: string[]; runningTaskCallIds?: string[] }[];
+  sessions: { candidateId: string; session: PortableSession; steps?: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; claudeQueue?: NativeParseResult['claudeQueue']; claudeGoal?: NativeParseResult['claudeGoal']; runningTaskIds?: string[]; runningTaskCallIds?: string[] }[];
   diagnostics: ImportDiagnostic[];
 }
 
@@ -429,7 +429,7 @@ export interface NativeHermesControlSource {
  */
 /** Host-only read evidence: internalEmpty requires supported input-only source steps;
  * internalSuggestion is revision-pinned Codex evidence. False includes inconclusive reads. */
-export interface ObservedRead { internalEmpty?: boolean; internalSuggestion?: boolean; session: PortableSession; steps: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; activeTaskAt?: string; activeTaskCallIds?: string[] }
+export interface ObservedRead { internalEmpty?: boolean; internalSuggestion?: boolean; session: PortableSession; steps: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; claudeQueue?: NativeParseResult['claudeQueue']; claudeGoal?: NativeParseResult['claudeGoal']; activeTaskAt?: string; activeTaskCallIds?: string[] }
 
 /** A session whose source changed after `since`, found by automatic discovery. */
 export interface DiscoveredSession { reference: NativeObservationRef; updatedAt: number; projectPath?: string }
@@ -1291,7 +1291,7 @@ export class NativeImportService {
           const length = Buffer.byteLength(JSON.stringify(parsed.session));
           if (bytes + length > MAX_PREVIEW_BYTES) { add('The preview is larger than 10 MB; select fewer sessions.'); continue; }
           bytes += length;
-          result.sessions.push({ candidateId: id, session: parsed.session, ...(withSteps && parsed.steps ? { steps: parsed.steps } : {}), ...(withSteps && parsed.model ? { model: parsed.model } : {}), ...(withSteps && parsed.modelAt ? { modelAt: parsed.modelAt } : {}), ...(withSteps && parsed.effort ? { effort: parsed.effort } : {}), ...(withSteps && parsed.effortAt ? { effortAt: parsed.effortAt } : {}), ...(withSteps && parsed.context ? { context: parsed.context } : {}), ...(withSteps && parsed.userInput ? { userInput: parsed.userInput } : {}), ...(withSteps && parsed.runningTaskIds?.length ? { runningTaskIds: parsed.runningTaskIds } : {}), ...(withSteps && parsed.runningTaskCallIds?.length ? { runningTaskCallIds: parsed.runningTaskCallIds } : {}) });
+          result.sessions.push({ candidateId: id, session: parsed.session, ...(withSteps && parsed.steps ? { steps: parsed.steps } : {}), ...(withSteps && parsed.model ? { model: parsed.model } : {}), ...(withSteps && parsed.modelAt ? { modelAt: parsed.modelAt } : {}), ...(withSteps && parsed.effort ? { effort: parsed.effort } : {}), ...(withSteps && parsed.effortAt ? { effortAt: parsed.effortAt } : {}), ...(withSteps && parsed.context ? { context: parsed.context } : {}), ...(withSteps && parsed.claudeGoal !== undefined ? { claudeGoal: parsed.claudeGoal } : {}), ...(withSteps && parsed.claudeQueue ? { claudeQueue: parsed.claudeQueue } : {}), ...(withSteps && parsed.userInput ? { userInput: parsed.userInput } : {}), ...(withSteps && parsed.runningTaskIds?.length ? { runningTaskIds: parsed.runningTaskIds } : {}), ...(withSteps && parsed.runningTaskCallIds?.length ? { runningTaskCallIds: parsed.runningTaskCallIds } : {}) });
         }
       } catch (error) {
         add(error instanceof Error ? error.message : 'Unable to read this session.');
@@ -1335,6 +1335,9 @@ export class NativeImportService {
     const parse = (text: string, extra: Partial<ParseContext> = {}) => location.kind === 'codex' ? parseCodex(text, { ...context, ...extra }) : location.kind === 'antigravity' ? parseAntigravity(hydrateAntigravityTranscript(location.path, path, text), { ...context, ...extra }) : parseClaude(text, { ...context, ...extra });
     const headTitle = titleFromHead && !context.title ? parse(head).session?.title : undefined;
     const parsed = parse(head + tail, headTitle ? { title: headTitle } : {});
+    // The gap may contain a dequeue or removal. Never infer pending work from a partial journal.
+    delete parsed.claudeQueue;
+    delete parsed.claudeGoal;
     for (const step of parsed.steps ?? []) step.pos = step.pos.replace(/^(L|A:\d+:)(\d+)/, (match, prefix: string, index: string) => numbers[Number(index)] !== undefined ? `${prefix}${numbers[Number(index)]}` : match);
     return { ...parsed, diagnostics: [...parsed.diagnostics, 'Only the beginning and the latest activity of this large transcript are read.'] };
   }
@@ -1357,7 +1360,7 @@ export class NativeImportService {
   }
 
   /** A live read: the lead's steps merged with its sub-agents' steps (a failing sub-agent read never hides the lead). */
-  private observedRead(ref: Ref, entry: { session: PortableSession; steps?: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; runningTaskIds?: string[]; runningTaskCallIds?: string[] }): ObservedRead {
+  private observedRead(ref: Ref, entry: { session: PortableSession; steps?: TranscriptStep[]; model?: string; modelAt?: string; effort?: NativeParseResult['effort']; effortAt?: string; context?: TranscriptContext; userInput?: NativeParseResult['userInput']; claudeQueue?: NativeParseResult['claudeQueue']; claudeGoal?: NativeParseResult['claudeGoal']; runningTaskIds?: string[]; runningTaskCallIds?: string[] }): ObservedRead {
     const steps = entry.steps ?? [];
     let subagents: SubagentTranscript[];
     try { subagents = this.subagents(ref, steps, entry.session.startedAt); } catch { subagents = []; }
@@ -1372,7 +1375,7 @@ export class NativeImportService {
         && !step.attachments?.length && (!step.text.trim() || isInjectedContext(step.text)));
     const activeTaskAt = this.antigravityActiveTaskAt(ref, entry.runningTaskIds);
     const activeTaskCallIds = entry.runningTaskCallIds?.length ? entry.runningTaskCallIds : undefined;
-    return { internalEmpty, ...(ref.location.kind === 'codex' ? { internalSuggestion: ref.suggestionOnly === true } : {}), session: entry.session, steps: observedSteps, ...(entry.model ? { model: entry.model } : {}), ...(entry.modelAt ? { modelAt: entry.modelAt } : {}), ...(entry.effort ? { effort: entry.effort } : {}), ...(entry.effortAt ? { effortAt: entry.effortAt } : {}), ...(entry.context ? { context: entry.context } : {}), ...(entry.userInput ? { userInput: entry.userInput } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) };
+    return { internalEmpty, ...(ref.location.kind === 'codex' ? { internalSuggestion: ref.suggestionOnly === true } : {}), session: entry.session, steps: observedSteps, ...(entry.model ? { model: entry.model } : {}), ...(entry.modelAt ? { modelAt: entry.modelAt } : {}), ...(entry.effort ? { effort: entry.effort } : {}), ...(entry.effortAt ? { effortAt: entry.effortAt } : {}), ...(entry.context ? { context: entry.context } : {}), ...(entry.claudeGoal !== undefined ? { claudeGoal: entry.claudeGoal } : {}), ...(entry.claudeQueue ? { claudeQueue: entry.claudeQueue } : {}), ...(entry.userInput ? { userInput: entry.userInput } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) };
   }
 
   private antigravityTasksFolder(transcriptPath: string): string | undefined {

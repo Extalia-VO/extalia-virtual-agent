@@ -13,6 +13,7 @@
  * `knowledge.history`, `knowledge.rollback`, `knowledge.importMemory`) forwarded unchanged. Every value a
  * client sends is validated here before the host acts on it.
  */
+import { utf8Bytes } from './utf8Bytes.js';
 import {
   DAEMON_KNOWLEDGE_LIMITS, KNOWLEDGE_CONFLICT_REASONS, KNOWLEDGE_HISTORY_KINDS, KNOWLEDGE_IMPORT_OUTCOMES, KNOWLEDGE_WRITE_OUTCOMES,
   type DaemonKnowledgeOperations, type KnowledgeConflictReason, type KnowledgeHistoryEntry, type KnowledgeHistoryKind, type KnowledgeImportCounts, type KnowledgeImportedNote,
@@ -73,15 +74,6 @@ const record = (value: unknown, message: string): Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(message);
   return value as Record<string, unknown>;
 };
-/** UTF-8 length without platform APIs (this module also runs where `TextEncoder` is not typed). Lone surrogates count 3. */
-function utf8Bytes(text: string): number {
-  let bytes = 0;
-  for (const character of text) {
-    const code = character.codePointAt(0)!;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-  }
-  return bytes;
-}
 const SHA256 = /^[0-9a-f]{64}$/;
 const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 

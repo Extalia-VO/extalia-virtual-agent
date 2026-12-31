@@ -234,10 +234,46 @@ provenance and revalidate the profile revision and workspace boundary immediatel
 before staging, including cancellation after the asynchronous check. This also
 covers proposals requested directly rather than through automatic learning.
 
-The curator's read catalog contains eligible active skills. An inactive or
-quarantined candidate is not necessarily discoverable in the next review, so
-same-name revision support does not establish complete autonomous improvement
-of all existing candidates. A bounded candidate discovery surface is future work.
+### Local work and candidate discovery
+
+Skills shows recent confirmed candidate receipts for the selected workspace
+and its bound learning profile. A receipt records a save. Current inspection,
+approval and activation still come from the registry. The recent list is
+bounded by the learning scheduler history and is not a complete registry.
+
+The draft builder offers an optional local pattern review. Select up to three
+saved, idle Native sessions in the same workspace and choose **Find patterns**.
+It skips temporary, observed, gateway, continued and moved sessions. The existing
+session reader supplies the event log on request. Only the last 4,000 events and
+at most 32 eligible completed turns per session contribute to six ranked patterns.
+The review groups matching action sequences across sessions, counts tool errors
+and identifies command returns after edits. Incomplete and delegated turns are
+excluded. The summary contains no prompts, commands, paths or tool output.
+
+**Use steps** fills an empty procedure with editable instructions. Describe when
+the procedure applies and verify the outcome. Copying prepares a local
+`/learn --draft-only` message. This skips the extra history summary and directs
+the lead to use only the supplied evidence. Normal conversation context remains
+available, so use a fresh Native conversation for an independent review.
+Only sending the prompt requests skill creation. Exclude URLs, private
+identifiers, paths and secrets from the draft. The skill library is shared.
+
+On explicit local creation requests, the Native lead receives a short sequence
+of inspection, change and command outcomes from at most three prior exchanges
+in the same admitted history. The summary includes no arguments, tool output
+or user text. It is omitted for continued conversations and source links.
+A tool returning successfully alone cannot establish which behavior was tested.
+
+The automatic curator uses its existing evidence and policy. Within the
+ten-record allowance it prioritizes the most recent change, an earlier read
+and command receipts on either side of the change. Repeated exploration
+cannot displace these records simply by arriving later. Clipped command
+output without a known host footer does not establish a zero exit. It distinguishes
+reported corrections from tool results and checks the order of changes and
+command outcomes. A successful scoped candidate listing naming the same
+package calls for a reviewed refinement or skipping that skill. An incomplete
+listing cannot establish that no other candidate exists. No new filesystem
+or provider access is granted by this feature.
 
 ## Scheduling, reporting and indexing
 

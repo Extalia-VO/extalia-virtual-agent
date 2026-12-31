@@ -6,8 +6,8 @@ import { createPromptSuggestionsControl, fillPromptSuggestion, promptSuggestions
 import { useComposerDraft } from './useComposerDraft';
 import './promptSuggestions.css';
 
-export interface PromptSuggestionsProps { t: Messages; agents: AgentHostApi; session?: SessionSummary; workspaceId?: string; disabled?: boolean; copyOnly?: boolean }
-export function PromptSuggestions({ t, agents, session, workspaceId, disabled = false, copyOnly = false }: PromptSuggestionsProps) {
+export interface PromptSuggestionsProps { t: Messages; agents: AgentHostApi; session?: SessionSummary; workspaceId?: string; disabled?: boolean; copyOnly?: boolean; onFilled?: () => void }
+export function PromptSuggestions({ t, agents, session, workspaceId, disabled = false, copyOnly = false, onFilled }: PromptSuggestionsProps) {
   const key = session ? promptSuggestionsKey(session) : '';
   const control = useMemo(() => createPromptSuggestionsControl(agents, session?.id ?? '', key),
     // Optional method replacement is also a host capability change.
@@ -24,6 +24,7 @@ export function PromptSuggestions({ t, agents, session, workspaceId, disabled = 
   return <PromptSuggestionsContent t={t} status={view.status} locked={locked} copyOnly={copyOnly}
     onChoose={(prompt, button) => {
       if (copyOnly || !fillPromptSuggestion(agents, session, prompt)) return;
+      onFilled?.();
       const composer = button?.closest('.prompt-suggestions')?.previousElementSibling;
       if (composer?.matches('form.composer')) composer.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')?.focus();
     }} />;

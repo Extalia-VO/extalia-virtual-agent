@@ -112,6 +112,17 @@ describe('ObserveClaude', () => {
       spy.mockRestore();
     }
   });
+  it('propagates a failed probe separately from CLI absence', async () => {
+    const spy = vi.spyOn(executableDiscovery, 'findExecutable')
+      .mockRejectedValueOnce(new Error('Temporary discovery failure')).mockResolvedValueOnce(undefined);
+    try {
+      const adapter = new ObserveClaude({ env: {}, homeDirectory: '' });
+      await expect(adapter.discover()).rejects.toThrow('Temporary discovery failure');
+      await expect(adapter.discover()).resolves.toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('ObserveClaude fake CLI (POSIX)', () => {

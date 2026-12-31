@@ -17,6 +17,9 @@ function deferred<T>() {
 const source = (index = 0, folder = 'docs'): ProjectKnowledgeSource => ({ sourceId: `source-${index}`, path: `${folder}/source-${index}.md`,
   sha256: 'a'.repeat(64), projectionSha256: 'b'.repeat(64), bytes: 80, truncated: false, status: 'draft',
   text: `# Source ${index}\nThe parser validates input before durable writes.\n` });
+const longContext = Array.from({ length: 24 }, (_, index) => (
+  `\n\nContext ${index + 1}. ${'This section documents the project handoff and its recording conventions. '.repeat(10)}`
+)).join('');
 const topic = (evidenceId = 's1-e1') => ({ key: 'parser-validation', title: 'Parser validation', citations: [{ evidenceId }] });
 const reply = (topics = [topic()]): ModelResult => ({ text: '', stop: 'tool_use',
   toolCalls: [{ id: 'submit-one', name: 'submit_project_topics', input: { topics } }], model: 'fixture-model' });
@@ -161,9 +164,9 @@ describe('source-grounded Native project Knowledge orchestration', () => {
 
   it('offers earlier selected concept keys to later batches without replaying earlier source quotations', async () => {
     const originals = [
-      { ...source(0), text: 'Definition: Validate before durable writes.\n' + 'Supporting context. '.repeat(1_000) },
-      { ...source(1), text: 'Decision: Reject malformed input.\n' + 'Supporting context. '.repeat(1_000) },
-      { ...source(2), text: 'Procedure: Check the parsed input before saving.\n' + 'Supporting context. '.repeat(1_000) },
+      { ...source(0), text: 'Definition: Validate before durable writes.' + longContext },
+      { ...source(1), text: 'Decision: Reject malformed input.' + longContext },
+      { ...source(2), text: 'Procedure: Check the parsed input before saving.' + longContext },
     ];
     const h = harness({ sources: originals, complete: async request => {
       const body = request.messages[0]!;
@@ -199,11 +202,14 @@ describe('source-grounded Native project Knowledge orchestration', () => {
     expect(result.synthesizedSources).toBe(6); expect(result.omittedCitations).toBeGreaterThan(0);
   });
 
-  it.skipIf(!HAS_DAEMON || process.platform === 'win32')('reads real Markdown in Rust, publishes validated Native quotes, and reuses the stable manifest without another model request', async () => {
+  it.skipIf(!HAS_DAEMON || process.platform === 'win32')('publishes validated quotes from across real Markdown in Rust and reuses the stable manifest', async () => {
     const root = await temp('extalia-project-knowledge-');
     const project = path.join(root, 'project'), vault = path.join(root, 'vault'), data = path.join(root, 'data');
     await Promise.all([project, vault, data].map(folder => mkdir(folder)));
-    const markdown = '---\nstatus: draft\n---\n# Input validation\nRule: Reject malformed input before writing durable state.\n';
+    const decision = 'Ralat: Pemeriksaan ulang wajib menyimpan ID percobaan pertama.';
+    const markdown = '---\nstatus: draft\n---\n# Input validation\nRule: Reject malformed input before writing durable state.\n\n'
+      + '- [Input validation](#input-validation)\n'.repeat(250) + '\n' + decision + '\n';
+    expect(markdown.indexOf(decision)).toBeGreaterThan(8_000);
     await writeFile(path.join(project, 'validation.md'), markdown);
     await writeFile(path.join(project, 'duplicate.md'), markdown);
     const backend = await rustBackend(data);
@@ -213,8 +219,13 @@ describe('source-grounded Native project Knowledge orchestration', () => {
       const body = request.messages[0]!;
       const receipts = JSON.parse(body.role === 'user' ? body.text.slice(body.text.indexOf('\n') + 1) : '[]') as ProjectKnowledgeModelSource[];
       const selected = receipts[0]!;
-      expect(selected.evidence.map(evidence => evidence.text).join('')).toContain('Rule: Reject malformed input before writing durable state.');
-      return reply([{ key: 'input-validation', title: 'Input validation', citations: [{ evidenceId: selected.evidence.find(evidence => evidence.text.includes('Rule:'))!.evidenceId }] }]);
+      const excerpts = selected.evidence.map(evidence => evidence.text);
+      expect(excerpts.join('')).toContain('Rule: Reject malformed input before writing durable state.');
+      expect(excerpts).toContain(`${decision}\n`);
+      expect(excerpts.every(excerpt => markdown.includes(excerpt))).toBe(true);
+      return reply([{ key: 'input-validation', title: 'Input validation', citations: ['Rule:', decision].map(text => ({
+        evidenceId: selected.evidence.find(evidence => evidence.text.includes(text))!.evidenceId,
+      })) }]);
     } });
     h.options.backend = backend; h.options.workspaceRoot = project;
     h.options.destination = { root: vault, revision: 'revision-one' };
@@ -227,7 +238,9 @@ describe('source-grounded Native project Knowledge orchestration', () => {
     expect(first.created).toBeGreaterThan(0);
     expect(await readFile(path.join(vault, first.overviewPath), 'utf8')).toContain('[[');
     const topicPath = first.paths.find(note => note.includes('/Topics/'))!;
-    expect(await readFile(path.join(vault, topicPath), 'utf8')).toContain('Rule: Reject malformed input before writing durable state.');
+    const topicNote = await readFile(path.join(vault, topicPath), 'utf8');
+    expect(topicNote).toContain('Rule: Reject malformed input before writing durable state.');
+    expect(topicNote).toContain(decision);
     const second = await runProjectKnowledgeBuild(h.options);
     expect(second).toMatchObject({ created: 0, updated: 0, conflicts: 0, modelRequests: 0 });
     expect(requests).toHaveLength(1);
@@ -255,7 +268,7 @@ describe('source-grounded Native project Knowledge orchestration', () => {
   });
 
   it('rejects evidence IDs from an earlier batch even when that evidence was previously valid', async () => {
-    const originals = Array.from({ length: 3 }, (_, index) => ({ ...source(index), text: source(index).text + 'Long source context. '.repeat(1_000) }));
+    const originals = Array.from({ length: 3 }, (_, index) => ({ ...source(index), text: source(index).text + longContext }));
     let earlier = '';
     const h = harness({ sources: originals, complete: async request => {
       const body = request.messages[0]!;
@@ -305,6 +318,53 @@ describe('source-grounded Native project Knowledge orchestration', () => {
     expect(special.text).toContain(quote);
   });
 
+  it('selects diverse English and Indonesian facts over navigation, code, and repeated decisions', async () => {
+    const repeatedDecision = '- Keputusan: Kebijakan cadangan berlaku untuk `reports/summary.md`.\r\n';
+    const correction = '> [!important] Correction: `cache.revision` must preserve the run ID.\r\n';
+    const verification = '- Pengujian integrasi 2026-12-30: 18 lulus dan satu gagal pada percobaan ulang.\r\n';
+    const constraint = '- Pemulihan wajib berhenti setelah 30 detik tanpa tanda terima.\r\n';
+    const original = { ...source(0), path: 'Notes/Project Handoff.md', text: [
+      '---\r\ntags: [handoff]\r\n---\r\n# Daftar isi\r\n',
+      Array.from({ length: 12 }, (_, index) => `- [[Topic ${index}#Heading|TOC item ${index}]]\r\n`).join(''),
+      '%%\r\nDecision: Obsidian comment marker must never enter evidence.\r\n%%\r\n',
+      '# Keputusan\r\n\r\n', repeatedDecision.repeat(4),
+      Array.from({ length: 25 }, (_, index) => `- Keputusan ${index}: Simpan revisi untuk \`policy-${index}.md\`.\r\n`).join(''),
+      '\r\n```dataview\r\n', 'Verification: fenced-data-marker and 500 tests passed.\r\n'.repeat(30), '```\r\n\r\n',
+      correction, '\r\n# Pemeriksaan\r\n\r\n', verification, '\r\n# Batasan\r\n\r\n', constraint,
+    ].join('') };
+    const h = harness({ sources: [original], complete: async request => {
+      const message = request.messages[0]!;
+      const [receipt] = JSON.parse(message.role === 'user' ? message.text.split('\n')[1]! : '[]') as ProjectKnowledgeModelSource[];
+      const evidence = receipt!.evidence;
+      const excerpts = evidence.map(item => item.text);
+      expect(excerpts).toEqual(expect.arrayContaining([correction, verification, constraint]));
+      expect(excerpts.filter(excerpt => excerpt === repeatedDecision)).toHaveLength(1);
+      expect(excerpts.every(excerpt => original.text.includes(excerpt))).toBe(true);
+      expect(excerpts.join('')).not.toMatch(/TOC item|fenced-data-marker|Obsidian comment marker/u);
+      expect(receipt!.truncated).toBe(true);
+      return reply([{ ...topic(), citations: [correction, verification, constraint].map(text => ({ evidenceId: evidence.find(item => item.text === text)!.evidenceId })) }]);
+    } });
+    expect(await runProjectKnowledgeBuild(h.options)).toMatchObject({ modelRequests: 1, synthesizedSources: 1 });
+    expect(h.calls.find(call => call.action === 'project.publish')?.input.topics).toMatchObject([{ citations: [correction, verification, constraint].map(quote => ({ sourceId: original.sourceId, quote })) }]);
+  });
+
+  it('keeps citations within original contiguous spans when sampled previews contain gaps', async () => {
+    const first = 'Decision: Preserve original references.';
+    const later = 'Verification: Save passed on the fixture revision.\r\nReopening the saved note also passed.\r\n';
+    const projection = `${first}\n\n\n\`\`\`text\nunclosed-sample-marker\n\n\n${later}`;
+    const original = `${first}\r\n\r\nOther source paragraphs omitted from the capture.\r\n\r\n${later}`;
+    const h = harness({ sources: [{ ...source(0), text: projection, truncated: true }], complete: async request => {
+      const message = request.messages[0]!;
+      const [receipt] = JSON.parse(message.role === 'user' ? message.text.split('\n')[1]! : '[]') as ProjectKnowledgeModelSource[];
+      const evidence = receipt!.evidence;
+      expect(evidence.map(item => item.text)).toEqual([first, later]);
+      expect(evidence.every(item => original.includes(item.text))).toBe(true);
+      return reply([topic(evidence[1]!.evidenceId)]);
+    } });
+    expect(await runProjectKnowledgeBuild(h.options)).toMatchObject({ modelRequests: 1, truncatedSources: 1 });
+    expect(h.calls.find(call => call.action === 'project.publish')?.input.topics).toMatchObject([{ citations: [{ sourceId: 'source-0', quote: later }] }]);
+  });
+
   it.each([true, false])('deduplicates identical-byte alias evidence while retaining different raw versions (same bytes: %s)', async identical => {
     const statement = '# Validation\nDefinition: Check the source bytes before publishing.\n';
     const originals = [
@@ -319,7 +379,24 @@ describe('source-grounded Native project Knowledge orchestration', () => {
     const result = await runProjectKnowledgeBuild(h.options);
     const published = h.calls.find(call => call.action === 'project.publish')!.input.topics as ProjectKnowledgeTopic[];
     expect(published[0]!.citations).toHaveLength(identical ? 1 : 2);
-    expect(result.synthesizedSources).toBe(identical ? 1 : 2); expect(result.modelSources).toBe(2);
+    expect(result.read).toBe(2);
+    expect(result.synthesizedSources).toBe(identical ? 1 : 2);
+    expect(result.modelSources).toBe(identical ? 1 : 2);
+  });
+
+  it('offers one evidence copy per raw source while retaining authorization for every alias path', async () => {
+    const original = { ...source(0), path: 'Docs/Decisions.md' };
+    const aliases = Array.from({ length: 70 }, (_, index) => ({ ...original, sourceId: `alias-${index}`, path: `Archive/Copy-${index}.md` }));
+    const h = harness({ sources: [...aliases, original] });
+    const result = await runProjectKnowledgeBuild(h.options);
+    expect(result).toMatchObject({ read: 71, modelSources: 1, synthesizedSources: 1, modelRequests: 1 });
+    expect(h.options.authorizeSource).toHaveBeenCalledWith('Archive/Copy-69.md');
+    expect(h.events).toContainEqual({ type: 'file.read', path: 'Archive/Copy-69.md' });
+    expect(h.requests[0]?.messages[0]).toMatchObject({ text: expect.stringContaining('Docs/Decisions.md') });
+    expect(h.requests[0]?.messages[0]).toMatchObject({ text: expect.not.stringContaining('Archive/Copy-') });
+    expect(h.calls.find(call => call.action === 'project.publish')?.input.topics).toMatchObject([
+      { citations: [{ sourceId: original.sourceId, quote: original.text }] },
+    ]);
   });
 
   it('represents whitespace-only sources without inventing selectable factual evidence for them', async () => {
@@ -330,6 +407,19 @@ describe('source-grounded Native project Knowledge orchestration', () => {
       return reply([topic(receipts.find(source => source.sourceId === 'source-0')!.evidence[0]!.evidenceId)]);
     } });
     expect(await runProjectKnowledgeBuild(h.options)).toMatchObject({ read: 2, modelSources: 2, synthesizedSources: 1 });
+  });
+
+  it('publishes the captured graph without starting extraction for navigation-only notes', async () => {
+    const h = harness({ sources: [{ ...source(), text: '---\ntags: [map]\n---\n# Daftar isi\n\n- [[Guide#Start|Guide]]\n- [Details](details.md)\n' }] });
+    expect(await runProjectKnowledgeBuild(h.options)).toMatchObject({ read: 1, modelRequests: 0, modelSources: 0, synthesizedSources: 0 });
+    expect(h.calls.find(call => call.action === 'project.publish')?.input.topics).toEqual([]);
+    expect(h.requests).toEqual([]);
+  });
+
+  it('requires a source-grounded topic when extraction sends substantive evidence', async () => {
+    const h = harness({ complete: async () => reply([]) });
+    await expect(runProjectKnowledgeBuild(h.options)).rejects.toThrow('Native extraction returned no source-grounded project topics.');
+    expect(h.calls.some(call => call.action === 'project.publish')).toBe(false);
   });
 
   it('requests compact topic output without expanding Native evidence or publication authority', async () => {

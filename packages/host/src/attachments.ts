@@ -48,6 +48,12 @@ export class AttachmentStore {
     private readonly persistent: (sessionId: string) => boolean,
   ) {}
 
+  /** Reindex the host-validated metadata of a saved queue. Bytes stay on disk until needed. */
+  restoreQueued(sessionId: string, files: readonly PromptAttachment[]): void {
+    const entries = this.entriesOf(sessionId);
+    for (const meta of files) entries.set(meta.id, { meta: { ...meta } });
+  }
+
   private entriesOf(sessionId: string): Map<string, Entry> {
     if (!this.memory.has(sessionId)) this.memory.set(sessionId, new Map());
     return this.memory.get(sessionId)!;
@@ -122,15 +128,16 @@ export class AttachmentStore {
   }
 
   /** Discard one waiting file. Unknown ids do nothing. */
-  async remove(sessionId: string, id: string): Promise<void> {
-    if (!ATTACHMENT_ID_PATTERN.test(id)) return;
+  async remove(sessionId: string, id: string): Promise<boolean> {
+    if (!ATTACHMENT_ID_PATTERN.test(id)) return false;
     const entries = this.entriesOf(sessionId);
-    if (!entries.delete(id)) return;
+    if (!entries.delete(id)) return false;
     if (this.persistent(sessionId)) {
       const directory = this.directory(sessionId);
       await rm(path.join(directory, `${id}.bin`), { force: true }).catch(() => undefined);
       await rm(path.join(directory, `${id}.json`), { force: true }).catch(() => undefined);
     }
+    return true;
   }
 
   /** Forget everything a session has waiting (the session is being deleted). */

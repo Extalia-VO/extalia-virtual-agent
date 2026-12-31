@@ -1,4 +1,4 @@
-import type { Workspace } from '@extalia/core';
+import type { OperatingProfile, Workspace } from '@extalia/core';
 import type { AgentHostApi, AgentTeam, HostState, ModelChoices, SessionSummary } from '@extalia/platform';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../host/remote';
@@ -20,7 +20,8 @@ export function chatTeamEnableBlock(team: AgentTeam | undefined, hermes: boolean
   return undefined;
 }
 
-export function useChatTeam({ agents, state, workspace, session, connectionId, onState }: {
+export function useChatTeam({ agents, state, workspace, session, connectionId, draftProfile, profilePending, draftKey, onState }: {
+  draftProfile?: OperatingProfile; profilePending?: boolean; draftKey?: string;
   agents: AgentHostApi; state: HostState; workspace?: Workspace; session?: SessionSummary; connectionId?: string; onState(state: HostState): void;
 }) {
   const workspaceId = workspace?.id ?? null;
@@ -29,7 +30,9 @@ export function useChatTeam({ agents, state, workspace, session, connectionId, o
   const supported = !readOnly && teamSupported(agents) && (sessionId
     ? typeof agents.getSessionTeam === 'function'
     : workspace ? workspaceTeamSupported(agents) : Boolean(connectionId || state.connections.length === 1));
-  const catalogKey = modelChoicesKey(state, workspace, session, connectionId);
+  const catalogKey = JSON.stringify([modelChoicesKey(state, workspace, session, connectionId), draftKey]);
+  const draftOnly = !session && (!workspace || !!draftProfile || !!profilePending);
+  const initialTeam = draftProfile?.defaults.team === undefined ? workspace?.team : draftProfile.defaults.team ?? undefined;
   const scope = useMemo(() => ({ agents, workspaceId, sessionId, catalogKey, readOnly }), [agents, workspaceId, sessionId, catalogKey, readOnly]);
   const current = useRef<typeof scope | undefined>(scope);
   const sequence = useRef(0);
@@ -46,8 +49,9 @@ export function useChatTeam({ agents, state, workspace, session, connectionId, o
   const busy = pending === scope;
   const open = dialog === scope;
   const result = loaded?.scope === scope && loaded.summaryKey === summaryKey ? loaded : undefined;
-  const team = sessionId ? result?.team : savedDefault?.scope === scope && savedDefault.base === workspace?.team ? savedDefault.team : workspace?.team;
-  const loading = Boolean(supported && sessionId && !result);
+  const editedDraft = draftOnly && savedDefault?.scope === scope && savedDefault.base === initialTeam;
+  const team = sessionId ? result?.team : savedDefault?.scope === scope && savedDefault.base === initialTeam ? savedDefault.team : initialTeam;
+  const loading = Boolean(supported && (profilePending || (sessionId && !result)));
   const error = failure?.scope === scope ? failure.message : result?.error;
   const choices = catalog?.scope === scope ? catalog.choices : undefined;
   const enableBlock = chatTeamEnableBlock(team, hermes, choices);
@@ -80,8 +84,8 @@ export function useChatTeam({ agents, state, workspace, session, connectionId, o
     if (current.current !== scope || !supported || mutation.current === scope || loading || error || (enabled && enableBlock)) return;
     const next = toggleChatTeam(team, enabled);
     if (!next) return;
-    if (!sessionId && workspaceId === null) {
-      setSavedDefault({ scope, base: undefined, team: next });
+    if (draftOnly) {
+      setSavedDefault({ scope, base: initialTeam, team: next });
       return;
     }
     if (!workspaceId && !sessionId) return;
@@ -110,7 +114,7 @@ export function useChatTeam({ agents, state, workspace, session, connectionId, o
   }
 
   return {
-    team, supported, readOnly, hermes, loading, busy, open, error, enableBlock, choices,
+    team, supported, readOnly, hermes, loading, busy, open, error, enableBlock, choices, draftOnly, editedDraft,
     isUpdating: () => mutation.current === scope,
     openSetup: () => { if (current.current === scope && !busy && !loading) { setFailure(undefined); setDialog(scope); } },
     closeSetup: () => { if (current.current === scope) setDialog(undefined); },
@@ -121,7 +125,7 @@ export function useChatTeam({ agents, state, workspace, session, connectionId, o
       if (sessionId) {
         setLoaded({ scope, summaryKey, ...(team ? { team } : {}) });
         void agents.getState().then(refreshed => { if (current.current === scope) onState(refreshed); }).catch(() => undefined);
-      } else setSavedDefault({ scope, base: workspace?.team, ...(team ? { team } : {}) });
+      } else setSavedDefault({ scope, base: initialTeam, ...(team ? { team } : {}) });
     },
     onDialogState: (next: HostState) => { if (current.current === scope) onState(next); },
     retry: () => { setFailure(undefined); setLoaded(undefined); setCatalog(undefined); setRevision(value => value + 1); },

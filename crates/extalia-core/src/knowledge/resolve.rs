@@ -216,41 +216,72 @@ impl Resolver {
     }
 
     pub fn resolve(&self, target: &Target) -> Outcome {
-        let mut tiers: Vec<(Resolution, &HashMap<String, Vec<Candidate>>)> =
-            vec![(Resolution::Path, &self.path)];
-        if !target.path_only {
-            if target.key.contains('/') {
-                tiers.push((Resolution::PathSuffix, &self.suffix));
-            }
-            tiers.push((Resolution::Title, &self.title));
-            tiers.push((Resolution::Alias, &self.alias));
+        let Some((resolution, candidates)) = self.best_tier(target) else {
+            return Outcome::Missing;
+        };
+        if let [only] = candidates {
+            return Outcome::Resolved(resolution, only.node_id.clone());
         }
-        for (resolution, table) in tiers {
-            let Some(candidates) = table.get(&target.key).filter(|list| !list.is_empty()) else {
-                continue;
-            };
-            if let [only] = candidates.as_slice() {
-                return Outcome::Resolved(resolution, only.node_id.clone());
-            }
-            let exact: Vec<&Candidate> = candidates
-                .iter()
-                .filter(|candidate| candidate.exact == target.target)
-                .collect();
-            if let [only] = exact.as_slice() {
-                return Outcome::Resolved(resolution, only.node_id.clone());
-            }
-            let mut sorted: Vec<&Candidate> = candidates.iter().collect();
-            sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-            return Outcome::Ambiguous(
-                sorted
-                    .into_iter()
-                    .take(MAX_CANDIDATES)
-                    .map(|candidate| candidate.node_id.clone())
-                    .collect(),
-            );
+        let mut exact = candidates
+            .iter()
+            .filter(|candidate| candidate.exact == target.target);
+        if let Some(only) = exact.next()
+            && exact.next().is_none()
+        {
+            return Outcome::Resolved(resolution, only.node_id.clone());
         }
-        Outcome::Missing
+        let mut sorted: Vec<&Candidate> = candidates.iter().collect();
+        sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        Outcome::Ambiguous(
+            sorted
+                .into_iter()
+                .take(MAX_CANDIDATES)
+                .map(|candidate| candidate.node_id.clone())
+                .collect(),
+        )
     }
+
+    /// Resolve a catalog where multiple paths can intentionally share a node ID.
+    /// Compare all candidates in the winning tier before reporting a single identity.
+    pub fn resolve_unique_id(&self, target: &Target) -> Result<&str, Resolution> {
+        let (_, candidates) = self.best_tier(target).ok_or(Resolution::Missing)?;
+        let exact = candidates
+            .iter()
+            .filter(|candidate| candidate.exact == target.target);
+        unique_id(exact)
+            .or_else(|| unique_id(candidates.iter()))
+            .ok_or(Resolution::Ambiguous)
+    }
+
+    fn best_tier(&self, target: &Target) -> Option<(Resolution, &[Candidate])> {
+        [
+            (Resolution::Path, Some(&self.path)),
+            (
+                Resolution::PathSuffix,
+                (!target.path_only && target.key.contains('/')).then_some(&self.suffix),
+            ),
+            (
+                Resolution::Title,
+                (!target.path_only).then_some(&self.title),
+            ),
+            (
+                Resolution::Alias,
+                (!target.path_only).then_some(&self.alias),
+            ),
+        ]
+        .into_iter()
+        .find_map(|(resolution, table)| {
+            let candidates = table?.get(&target.key)?;
+            (!candidates.is_empty()).then_some((resolution, candidates.as_slice()))
+        })
+    }
+}
+
+fn unique_id<'a>(mut candidates: impl Iterator<Item = &'a Candidate>) -> Option<&'a str> {
+    let first = candidates.next()?.node_id.as_str();
+    candidates
+        .all(|candidate| candidate.node_id == first)
+        .then_some(first)
 }
 
 /// `path` without its `.md` extension (notes always have one).

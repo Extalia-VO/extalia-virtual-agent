@@ -512,7 +512,7 @@ export function ScheduleRunHistoryPanel({
           )}
 
           {selectedRunId && (
-            <ScheduleRunDetailCard
+            <ScheduleRunDetailCard key={selectedRunId}
               text={text}
               detail={effectiveDetail}
               schedule={effectiveDetail ? scheduleById.get(effectiveDetail.run.scheduleId) : undefined}

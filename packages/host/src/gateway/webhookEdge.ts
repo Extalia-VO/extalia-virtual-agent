@@ -68,7 +68,7 @@ interface RateLimitBucket {
   count: number;
 }
 
-class PayloadTooLargeError extends Error {
+export class PayloadTooLargeError extends Error {
   constructor(limitBytes: number) {
     super(`Request body exceeded ${limitBytes} bytes.`);
     this.name = 'PayloadTooLargeError';
@@ -99,7 +99,7 @@ function normalizeHeaders(
   return normalized;
 }
 
-async function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+export async function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const contentLengthHeader = req.headers['content-length'];
   if (typeof contentLengthHeader === 'string') {
     const declaredLength = Number(contentLengthHeader);

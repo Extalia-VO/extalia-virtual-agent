@@ -1,5 +1,5 @@
 /**
- * Level of detail for a character, from how tall it appears on screen. Every
+ * Pose cadence within the detailed rig. OverviewAvatar handles the distant mesh. Every
  * tier draws the same mesh (no swap, no change of shape): smaller figures pose
  * less often and, when tiny, stop casting shadows. Pure apart from the camera
  * read; allocation-free per frame.

@@ -4,6 +4,7 @@
  *
  * Browser-safe: zero Node built-ins or runtime/provider imports.
  */
+import type { Workspace } from '@extalia/core';
 import type { GatewayConformanceReport, HostWatchdogStatus } from './gatewayAdapter.js';
 
 export type GatewayProvider = 'discord' | 'telegram' | 'whatsapp' | (string & {});
@@ -894,6 +895,43 @@ export interface GatewayAuditEntryView {
   at: string;
 }
 
+export type WhatsAppConfigInput = { enabled: false } | {
+  enabled: true;
+  workspaceId: string;
+  businessAccountId: string;
+  phoneNumberId: string;
+  recipient: string;
+  appSecret: string;
+  verifyToken: string;
+  accessToken: string;
+  port: number;
+  complianceSignOffId: string;
+  consent: true;
+  estimatedCost: number;
+  monthlyBudgetLimit: number;
+  workspaceBudgetLimit: number;
+  template?: { name: string; language: string };
+};
+
+export interface WhatsAppOverview {
+  status: 'disabled' | 'starting' | 'error' | 'pending' | 'revoked' | 'active' | 'stale';
+  workspaceId?: string;
+  recipientSuffix?: string;
+  callback?: string;
+  challenge?: string;
+  windowOpen?: boolean;
+  template?: string;
+  monthlyReserved?: number;
+  monthlyLimit?: number;
+  workspaceReserved?: number;
+  workspaceLimit?: number;
+  receipts: {
+    at: string;
+    state: 'blocked' | 'accepted' | 'sent' | 'delivered' | 'read' | 'unknown' | 'failed';
+    reason?: 'window' | 'template' | 'budget' | 'provider';
+  }[];
+}
+
 export interface GatewayOverview {
   connectors: GatewayConnectorView[];
   routes: GatewayRouteView[];
@@ -936,7 +974,107 @@ export interface GatewayDiagnosticsView {
   whatsappPosture: GatewayWhatsAppPosture;
 }
 
+/** The credential is write-only. Omitting it preserves the configured bot. */
+export interface TelegramConfigInput {
+  enabled: boolean;
+  /** Write only. Omit to keep the previously verified bot. */
+  botToken?: string;
+  allowedUserIds: string[];
+}
+
+export interface TelegramMapping {
+  chatId: string;
+  operatingProfileId: string;
+  workspaceId?: string;
+  projectLocation?: string;
+}
+
+/** Only chats seen in addressed messages from trusted owners can be assigned. */
+export interface TelegramOverview {
+  configured: boolean;
+  enabled: boolean;
+  status: 'disabled' | 'connecting' | 'connected' | 'retrying' | 'conflict' | 'error';
+  botName?: string;
+  allowedUserIds: string[];
+  chats: {
+    id: string;
+    title: string;
+    kind: 'private' | 'group' | 'forum';
+    mapping?: TelegramMapping;
+    needsReview?: boolean;
+  }[];
+}
+
+export interface DiscordConfigInput {
+  enabled: boolean;
+  botToken?: string;
+  /** Opt in to the privileged Message Content intent. Defaults to mentions only. */
+  readAllMessages?: boolean;
+  allowedUserIds: string[];
+}
+
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  category?: string;
+  categoryId?: string;
+}
+
+/** The channel owns the mapping. Threads inherit it, with independent histories. */
+export interface DiscordMapping {
+  guildId: string;
+  channelId: string;
+  operatingProfileId: string;
+  workspaceId?: string;
+  projectLocation?: string;
+}
+
+export interface DiscordOverview {
+  configured: boolean;
+  enabled: boolean;
+  readAllMessages?: boolean;
+  status: 'disabled' | 'connecting' | 'connected' | 'error';
+  botName?: string;
+  allowedUserIds: string[];
+  guilds: { id: string; name: string }[];
+  mappings: DiscordMapping[];
+  /** Includes stale grants and mappings with removed profiles. */
+  reviewChannelIds?: string[];
+}
+
+function projectSlug(name: string): string {
+  return name.normalize('NFC').toLowerCase().replace(/^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s_-]+/u, '').replace(/[\s_-]+/g, '-');
+}
+
+/** A name match is only a suggestion. It never grants access or creates a binding. */
+export function suggestDiscordProject(channelName: string, workspaces: readonly Workspace[]) {
+  const slug = projectSlug(channelName);
+  if (!slug) return undefined;
+  let match: Pick<Required<DiscordMapping>, 'workspaceId' | 'projectLocation'> | undefined;
+  for (const workspace of workspaces) {
+    if (workspace.mode === 'observe' || workspace.runtimeId === 'hermes') continue;
+    for (const location of [workspace.projectLocation, ...(workspace.additionalProjectLocations ?? [])]) {
+      if (!location || projectSlug(location.split(/[\\/]/).filter(Boolean).at(-1) ?? '') !== slug) continue;
+      if (match) return undefined;
+      match = { workspaceId: workspace.id, projectLocation: location };
+    }
+  }
+  return match;
+}
+
 export const GATEWAY_HOST_METHODS = [
+  'telegramOverview',
+  'configureTelegram',
+  'mapTelegramChat',
+  'unmapTelegramChat',
+  'discordOverview',
+  'configureDiscord',
+  'discordChannels',
+  'mapDiscordChannel',
+  'assignDiscordChannels',
+  'unmapDiscordChannel',
+  'whatsAppOverview',
+  'configureWhatsApp',
   'gatewayOverview',
   'gatewayDiagnostics',
   'saveGatewayConnector',
