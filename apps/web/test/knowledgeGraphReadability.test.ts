@@ -65,6 +65,18 @@ describe('readable graph screen-space presentation', () => {
     for (const [index, box] of placed.entries()) for (const other of placed.slice(index + 1)) expect(overlaps(box, other)).toBe(false);
   });
 
+  it('keeps the origin and the receiving nodes visible through the pulse on small screens', () => {
+    const candidates = [label(0, 185, 230, { priority: 'focus' }), label(1, 185, 255, { priority: 'neighbor' }),
+      label(2, 140, 255, { priority: 'neighbor' }), label(3, 180, 229)];
+    const boxes = placeGraphLabels(candidates, { width: 360, height: 500 }, 4, graphViewportInsets(360));
+    expect(boxes[0]?.index).toBe(0);
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const box of boxes) for (const node of candidates.slice(0, 3)) {
+      expect(box.left > node.x + node.radius || box.left + box.width < node.x - node.radius
+        || box.top > node.y + node.radius || box.top + box.height < node.y - node.radius).toBe(true);
+    }
+  });
+
   it('keeps labels outside top and bottom graph controls even at phone width', () => {
     const placed = placeGraphLabels([label(0, 3, 3, { priority: 'focus', width: 260 }), label(1, 380, 485)],
       { width: 390, height: 500 }, 16, graphViewportInsets(390));

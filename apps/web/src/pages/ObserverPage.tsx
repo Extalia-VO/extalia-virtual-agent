@@ -1,10 +1,13 @@
+import { AntigravityGoalReview } from '../observe/AntigravityGoalReview';
+import type { NativeDestination } from '../observe/observeDelivery';
+import { queuedSourceSession } from '../observe/observeTeamGoals';
 import { ObserveTeam } from '../observe/ObserveTeam';
 import { DelegationViews } from '../observe/DelegationViews';
 import { sourceLabel, type PortableSession } from '@extalia/core';
 import { useObservedInputs } from '../observe/ObservedInputProvider';
 import { useObservedRead } from '../observe/useObservedRead';
 import { useObserveScroll } from '../observe/useObserveScroll';
-import type { AgentHostApi, HostState, SessionSummary, TeamPolicy } from '@extalia/platform';
+import type { AgentHostApi, HostState, ObservedCodexNativeQueueStatus, SessionSummary, TeamActivity, TeamPolicy, TeamSourceLink } from '@extalia/platform';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { SessionList } from '../chat/SessionList';
 import { SessionBrowser } from '../sessions/SessionBrowser';
@@ -97,28 +100,58 @@ function AddObservedSessions({ t, language, agents, onWatched }: {
   </div>;
 }
 
-function useSupervisorLink(agents: AgentHostApi, teamKey: string, teamWorkspaceId?: string) {
-  const [policy, setPolicy] = useState<{ key: string; value: TeamPolicy }>();
+function useSupervisorLink(agents: AgentHostApi, teamKey: string, refreshKey: number, teamWorkspaceId?: string) {
+  const [sourceView, setSourceView] = useState<{ key: string; value: ObservedCodexNativeQueueStatus }>();
+  const onSourceSnapshot = useCallback((value?: ObservedCodexNativeQueueStatus) => {
+    setSourceView(value ? { key: teamKey, value } : undefined);
+  }, [teamKey]);
+  const [nativeTarget, setNativeTarget] = useState<{ key: string; target: NativeDestination }>();
+  const onNativeTarget = useCallback((target?: NativeDestination) => {
+    setNativeTarget(target ? { key: teamKey, target } : undefined);
+  }, [teamKey]);
+  const [policy, setPolicy] = useState<{ key: string; value: TeamPolicy; revision?: number; routeKey?: string; activity?: TeamActivity; sourceLinks?: boolean }>();
   const policyEpoch = useRef(0);
-  const policyReady = useCallback((value: TeamPolicy) => {
+  const policyReady = useCallback((value: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks = false, revision?: number) => {
     policyEpoch.current++;
-    setPolicy({ key: teamKey, value });
+    setPolicy(previous => previous?.key === teamKey && previous.revision !== undefined && revision !== undefined && previous.revision > revision
+      ? previous : { key: teamKey, value, revision, routeKey, activity, sourceLinks });
   }, [teamKey]);
   useEffect(() => {
     if (!teamWorkspaceId || !agents.observeTeam) return;
-    let live = true;
-    const epoch = ++policyEpoch.current;
-    void agents.observeTeam({ action: 'policy', workspaceId: teamWorkspaceId }).then(result => {
-      if (live && epoch === policyEpoch.current && result.workspaceId === teamWorkspaceId && result.supervisor) {
-        setPolicy({ key: teamKey, value: { supervisor: result.supervisor, workers: result.workers } });
+    let live = true, pending = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      clearTimeout(timer);
+      if (!live || pending || document.hidden || !agents.observeTeam) return;
+      pending = true;
+      const epoch = ++policyEpoch.current;
+      let delay = 15_000;
+      try {
+        const result = await agents.observeTeam({ action: 'policy', workspaceId: teamWorkspaceId });
+        if (!live || epoch !== policyEpoch.current || result.workspaceId !== teamWorkspaceId) return;
+        const { supervisor, workers, defaultForObserve, routeKey, activity } = result;
+        if (activity?.latest === 'running' || activity?.queued) delay = 2000;
+        const next = { key: teamKey, value: { supervisor, workers, defaultForObserve }, revision: result.revision, routeKey, activity, sourceLinks: result.sourceLinks === true };
+        setPolicy(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+      } catch { /* The saved recipients stay visible. A changed host grant cannot accept their drafts. */ }
+      finally {
+        pending = false;
+        if (live && !document.hidden) timer = setTimeout(refresh, delay);
       }
-    }, () => { /* Older hosts can still open the regular inspector. */ });
-    return () => { live = false; };
-  }, [agents, teamKey, teamWorkspaceId]);
-  const supervisor = policy?.key === teamKey ? policy.value.supervisor : undefined;
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [agents, teamKey, teamWorkspaceId, refreshKey]);
+  const selectedPolicy = policy?.key === teamKey ? policy : undefined;
+  const supervisor = selectedPolicy?.value.supervisor;
   const [sourceAccess, setSourceAccess] = useState<string>();
   const onGoalAccess = useCallback((ready: boolean) => setSourceAccess(ready ? teamKey : undefined), [teamKey]);
-  return { supervisor, policyReady, sourceAccess, onGoalAccess };
+  return { onSourceSnapshot, sourceSnapshot: sourceView?.key === teamKey ? sourceView.value : undefined,
+    teamRevision: selectedPolicy?.revision, sourceLinks: selectedPolicy?.sourceLinks === true, supervisor, policyReady, sourceAccess, onGoalAccess, nativeTarget, onNativeTarget, policy: selectedPolicy?.value, routeKey: selectedPolicy?.routeKey, activity: selectedPolicy?.activity };
 }
 
 export function ObserverPage({ t, language, agents, state, initialSessionId, onState, onContinued, onOpenSettings, onOpenAgentSettings, onOpenWorkspaces, onOpenImport }: ContinueHandlers & {
@@ -160,10 +193,11 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   const selectedId = selected ? String(selected.id) : undefined;
   const inspectorState = inspector?.scope === scope && inspector.sessionId === (selectedId ?? '') ? inspector : undefined;
   const toolsOpen = inspectorState?.open ?? false;
-  const teamContext = JSON.stringify([
+  const contextFor = (session?: SessionSummary) => JSON.stringify([
     state.host?.kind, state.host?.instanceId, state.profile?.id, state.dataDirectory ?? state.storage?.dataDirectory,
-    selectedId, selected?.workspaceId, selected?.observation?.sourceId, selected?.observation?.nativeSessionId,
+    session?.id, session?.workspaceId, session?.observation?.sourceId, session?.observation?.nativeSessionId,
   ]);
+  const teamContext = contextFor(selected);
   const [openedTeam, setOpenedTeam] = useState<{ scope: typeof scope; context: string; workspaceId?: string }>();
   const currentTeam = agents.observeTeam && openedTeam?.scope === scope && openedTeam.context === teamContext ? openedTeam : undefined;
   if (openedTeam && !currentTeam) setOpenedTeam(undefined);
@@ -175,13 +209,20 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   // retargets the normal composer, pinned conversations, attachments or an existing draft.
   const teamKey = JSON.stringify([teamContext, teamProject?.id, teamProject?.projectLocation, teamProject?.additionalProjectLocations]);
   const teamWorkspaceId = teamProject?.id;
-  const { supervisor, policyReady, sourceAccess, onGoalAccess } = useSupervisorLink(agents, teamKey, teamWorkspaceId);
-  const [goalTransfer, setGoalTransfer] = useState<{ scope: string; to: 'team' | 'source'; key: string; text: string }>();
+  const [teamRefresh, setTeamRefresh] = useState(0);
+  const [sourceRefresh, setSourceRefresh] = useState(0);
+  const { sourceLinks, teamRevision, onSourceSnapshot, sourceSnapshot, supervisor, policy, routeKey, activity, policyReady, sourceAccess, onGoalAccess, nativeTarget, onNativeTarget } = useSupervisorLink(agents, teamKey, teamRefresh, teamWorkspaceId);
+  const [goalTransfer, setGoalTransfer] = useState<{ scope: string; to: 'team' | 'source'; key: string; text: string; source?: TeamSourceLink; attachMatchingDraft?: true; clear?: boolean; cascade?: Extract<NativeDestination, { sourceId: 'antigravity' }> }>();
   const transfer = goalTransfer?.scope === teamKey ? goalTransfer : undefined;
   if (goalTransfer && !transfer) setGoalTransfer(undefined);
   const linked = !!agents.observeTeam && !!selected?.workspaceId && selected.workspaceId === teamWorkspaceId
     && !!selected.observation?.watching && selected.observation.status === 'watching';
-  const canTransfer = linked && selected.observation?.sourceId === 'codex';
+  const claudeTransfer = linked && selected.observation?.sourceId === 'claude-code' && !!agents.observedCliResumeStatus
+    && !!agents.observedControlStatus && !!agents.dispatchObservedControl;
+  const antigravityTransfer = linked && selected.observation?.sourceId === 'antigravity';
+  const cascade = antigravityTransfer && !selected.pendingApprovalId
+    && nativeTarget?.key === teamKey && nativeTarget.target.sourceId === 'antigravity' ? nativeTarget.target : undefined;
+  const canTransfer = linked && (selected.observation?.sourceId === 'codex' || claudeTransfer);
   const teamVisible = !!currentTeam && inspectorState?.view === 'team';
   const teamActive = teamVisible && (inspectorWide || toolsOpen) && section === 'sessions' && !mobileList;
   const openTeam = () => {
@@ -348,15 +389,41 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
               {observation?.error && <p role="alert" className="form-error">{observation.error}</p>}
               {supervisor && <button type="button" className="observe-supervisor-shortcut" onClick={openTeam}>
                 <Icon name="users" /><span>{t.observedCodexNativeQueue.supervisor} · {supervisor.model}</span>
-                <small>{teamProject?.name}</small><Icon name="chevron" />
+                <small title={teamProject?.name}>{activity?.latest || activity?.queued || activity?.paused
+                  ? [activity.latest && t.observeTeam.statuses[activity.latest], activity.queued ? t.observeTeam.waitingCount(activity.queued) : '',
+                    activity.paused ? t.observeTeam.queuePaused : ''].filter(Boolean).join(' · ')
+                  : teamProject?.name}</small><Icon name="chevron" />
               </button>}
-              <ObservedCodexNativeQueue key={teamKey} t={t} agents={agents} session={selected}
-                onGoalAccess={onGoalAccess} incomingGoal={canTransfer && transfer?.to === 'source' ? transfer : undefined}
+              <ObservedCodexNativeQueue key={teamKey} refreshKey={sourceRefresh} t={t} agents={agents} session={selected}
+                onNativeTarget={onNativeTarget} onGoalAccess={onGoalAccess}
+                onDismissGoal={() => setGoalTransfer(undefined)}
+                onClearClaudeGoal={claudeTransfer ? text => setGoalTransfer({ scope: teamKey, to: 'source', key: crypto.randomUUID(), text, clear: true }) : undefined}
+                incomingGoal={canTransfer && transfer?.to === 'source' ? transfer : undefined}
+                onSourceSnapshot={linked ? onSourceSnapshot : undefined}
+                onFollowSource={linked && sourceLinks && !selected.pendingApprovalId ? (text, source) => {
+                  setGoalTransfer({ scope: teamKey, to: 'team', key: crypto.randomUUID(), text, source });
+                  openTeam();
+                } : undefined}
                 onTeamGoal={linked ? text => {
                   setGoalTransfer({ scope: teamKey, to: 'team', key: crypto.randomUUID(), text });
                   openTeam();
                 } : undefined} />
+              {antigravityTransfer && transfer?.to === 'source' && <AntigravityGoalReview key={transfer.key} t={t} text={transfer.text}
+                sessionId={selected.id} threadId={selected.observation?.nativeSessionId}
+                snapshot={selected.pendingApprovalId ? undefined : sourceSnapshot}
+                onFollow={sourceLinks && !selected.pendingApprovalId && !busy ? source => {
+                  setGoalTransfer({ scope: teamKey, to: 'team', key: crypto.randomUUID(), text: transfer.text, source, attachMatchingDraft: true });
+                  openTeam();
+                } : undefined}
+                target={transfer.cascade} current={busy ? undefined : cascade} close={() => setGoalTransfer(undefined)} />}
               <ObservedPromptDestination
+                destinations={{
+                  scope: teamKey,
+                  native: nativeTarget?.key === teamKey ? nativeTarget.target : undefined,
+                  team: linked && teamWorkspaceId && policy?.supervisor ? {
+                    policy, routeKey, workspaceId: teamWorkspaceId, onInspect: () => { setTeamRefresh(value => value + 1); openTeam(); },
+                  } : undefined,
+                }}
                 t={t}
                 agents={agents}
                 state={state}
@@ -387,11 +454,27 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
                 onChange={workspaceId => setOpenedTeam({ ...currentTeam, workspaceId })} />}
               {!teamProjects.length && onOpenWorkspaces && <button type="button" className="button small" onClick={onOpenWorkspaces}>{t.diagnostics.manageWorkspaces}</button>}
               {teamProject ? <ObserveTeam key={JSON.stringify([teamProject.id, teamProject.projectLocation, teamProject.additionalProjectLocations])}
-                agents={agents} t={t} workspaceId={teamProject.id} active={teamActive} onPolicyReady={policyReady}
+                agents={agents} t={t} workspaceId={teamProject.id} active={teamActive} refreshKey={teamRefresh} teamRevision={teamRevision} onPolicyReady={policyReady}
+                onSourceEdit={() => setSourceRefresh(value => value + 1)}
+                sourceSnapshot={linked && !selected.pendingApprovalId ? sourceSnapshot : undefined}
+                openSource={source => {
+                  if (busy || source.sessionId === selectedId) return;
+                  const original = queuedSourceSession(sessions, teamProject.id, source);
+                  if (!original) return;
+                  // Keep the workspace's Team editor mounted while the native reader changes session.
+                  return () => {
+                    setChosen(original.id);
+                    setMobileList(false);
+                    setJumpSession(undefined);
+                    setOpenedTeam({ scope, context: contextFor(original), workspaceId: teamProject.id });
+                    setInspector({ scope, sessionId: original.id, open: true, view: 'team' });
+                  };
+                }}
                 goalDraft={linked && transfer?.to === 'team' ? transfer : undefined}
-                copySourceGoal={linked && sourceAccess !== teamKey && ['codex', 'antigravity', 'claude-code'].includes(selected.observation?.sourceId ?? '')}
-                onSendGoalToSource={canTransfer && sourceAccess === teamKey ? text => {
-                  setGoalTransfer({ scope: teamKey, to: 'source', key: crypto.randomUUID(), text });
+                copySourceGoal={antigravityTransfer ? !cascade && 'text'
+                  : linked && !claudeTransfer && sourceAccess !== teamKey && ['codex', 'claude-code'].includes(selected.observation?.sourceId ?? '')}
+                onSendGoalToSource={antigravityTransfer || canTransfer && (claudeTransfer || sourceAccess === teamKey) ? text => {
+                  setGoalTransfer({ scope: teamKey, to: 'source', key: crypto.randomUUID(), text, cascade });
                   if (!inspectorWide) closeInspector();
                 } : undefined} /> : <p className="muted small">{t.observeTeam.noWorkspace}</p>}
             </div>}

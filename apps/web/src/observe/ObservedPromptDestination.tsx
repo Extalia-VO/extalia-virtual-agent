@@ -1,3 +1,4 @@
+import type { ObserveDestinations } from './observeDelivery';
 import { sourceLabel } from '@extalia/core';
 import type { AgentHostApi, HostState, SessionSummary } from '@extalia/platform';
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
@@ -22,7 +23,9 @@ function useObservedPromptPin(agents: AgentHostApi, state: HostState, session: S
   return { promptPins, promptPin, activePin, promptTarget, pinnedDifferent };
 }
 
+
 export interface ObservedPromptDestinationProps {
+  destinations?: ObserveDestinations;
   t: Messages;
   agents: AgentHostApi;
   state: HostState;
@@ -49,6 +52,7 @@ export function ObservedPromptDestination({
   onJump,
   showNativeQueue = false,
   showCopySuggestions = false,
+  destinations,
   renderFreeFallback,
 }: ObservedPromptDestinationProps) {
   const { promptPins, promptPin, activePin, promptTarget, pinnedDifferent } = useObservedPromptPin(agents, state, session);
@@ -104,7 +108,8 @@ export function ObservedPromptDestination({
     )}
     {showNativeQueue && <ObservedCodexNativeQueue t={t} agents={agents} session={session} disabled={disabled} />}
     {promptQueueTarget ? (
-      <ObservedCodexPromptComposer key={`codex-prompt:${promptQueueTarget.id}`} t={t} agents={agents} session={promptQueueTarget} profileId={state.profile.id} disabled={disabled} onPin={inlinePin} showNativeQueue={false} />
+      <ObservedCodexPromptComposer key={`codex-prompt:${promptQueueTarget.id}`} t={t} agents={agents} session={promptQueueTarget} profileId={state.profile.id} disabled={disabled} onPin={inlinePin} showNativeQueue={false}
+        destinations={promptPin.status === 'free' && session.id === promptQueueTarget.id ? destinations : undefined} />
     ) : promptPin.status === 'free' && (
       <>
         {renderFreeFallback?.()}

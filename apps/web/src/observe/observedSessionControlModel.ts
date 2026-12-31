@@ -24,9 +24,21 @@ export function validObservedControlStatus(value: ObservedControlStatus, id: str
         && (!cap.available || typeof cap.capabilityId === 'string' && !!cap.capabilityId))
       && Array.isArray(route.relatedControls));
 }
+export function isGenericObservedControlCapability(route: ObservedControlRouteStatus, capability: ObservedControlCapability): boolean {
+  return route.route !== 'official-cli-resume' || capability.action !== 'queue';
+}
 export function observedControlChoices(status?: ObservedControlStatus): { route: ObservedControlRouteStatus; capability: ObservedControlCapability }[] {
   return status?.state === 'ready' ? status.routes.flatMap(route => route.state === 'ready'
-    ? route.capabilities.filter(capability => capability.available && !!capability.capabilityId).map(capability => ({ route, capability })) : []) : [];
+    ? route.capabilities.filter(capability => capability.available && !!capability.capabilityId && isGenericObservedControlCapability(route, capability))
+      .map(capability => ({ route, capability })) : []) : [];
+}
+function genericObservedStatus(status: ObservedControlStatus): ObservedControlStatus {
+  const routes = status.routes.flatMap(route => {
+    const capabilities = route.capabilities.filter(capability => isGenericObservedControlCapability(route, capability));
+    if (capabilities.length === route.capabilities.length) return [route];
+    return capabilities.length ? [{ ...route, capabilities }] : [];
+  });
+  return { ...status, routes };
 }
 function sourceBinding(status?: ObservedControlStatus) {
   return JSON.stringify([status?.bindingId, status?.sourceId, status?.nativeSessionId]);
@@ -47,7 +59,7 @@ export function createObservedSessionControl(api: AgentHostApi, sessionId: strin
     if (!validObservedControlStatus(status, sessionId)) throw new Error('Invalid observed status');
     const changedDraftSource = !!view.status && !!view.draft && sourceBinding(status) !== sourceBinding(view.status);
     const selected = !changedDraftSource && observedControlChoices(status).some(choice => choice.capability.capabilityId === view.selected) ? view.selected : '';
-    update({ ...view, status, selected, phase: 'ready', ...(changedDraftSource || view.selected && !selected ? { notice: 'stale' as const } : {}) });
+    update({ ...view, status: genericObservedStatus(status), selected, phase: 'ready', ...(changedDraftSource || view.selected && !selected ? { notice: 'stale' as const } : {}) });
   };
   function refresh(): Promise<void> {
     if (!mounts || !supported || view.busy) return Promise.resolve();

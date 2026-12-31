@@ -111,7 +111,9 @@ export function projectCodexNativeGoal(value: unknown, threadId: string): Observ
   if (status !== 'active' && status !== 'paused' && status !== 'blocked' && status !== 'usageLimited' && status !== 'budgetLimited' && status !== 'complete') return undefined;
   const truncated = goal.objective.length > CODEX_NATIVE_GOAL_LIMIT;
   const objective = goal.objective.slice(0, CODEX_NATIVE_GOAL_LIMIT).replace(/[\uD800-\uDBFF]$/, '');
-  return { objective, status, ...(truncated ? { truncated: true } : {}) };
+  const stamp = goal.createdAt;
+  return { objective, status, ...(truncated ? { truncated: true } : {}),
+    ...(typeof stamp === 'number' && Number.isSafeInteger(stamp) && stamp > 0 ? { codexCreatedAt: stamp } : {}) };
 }
 
 /** A disposable, read-only stdio client with bounded actual child cleanup. */

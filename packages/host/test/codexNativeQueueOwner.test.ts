@@ -30,7 +30,10 @@ async function fixture() {
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
   await chmod(socket, 0o600);
   const options = { bin: process.execPath, env: { HOME: home }, codexHome: home, transcriptPath, threadId, cwd: home };
-  const state = { loaded: true, active: true, source: transcriptPath, queue: [row('a', 'Alpha'), row('b', 'Beta')], goal: null as { threadId: string; objective: string; status: string } | null,
+  const state = { loaded: true, active: true, source: transcriptPath, queue: [row('a', 'Alpha'), row('b', 'Beta')], goal: null as ({
+    threadId: string; objective: string; status: string; createdAt?: number; updatedAt?: number;
+    tokenBudget?: number; tokensUsed?: number; timeUsedSeconds?: number;
+  }) | null,
     unknownAdd: false, nextCursor: null as string | null };
   const request = vi.fn(async (method: string, params: Record<string, unknown>): Promise<unknown> => {
     if (method === 'initialize') return {};
@@ -60,6 +63,10 @@ async function fixture() {
     if (method === 'thread/goal/set') {
       state.goal = { threadId, objective: (params.objective as string | undefined) ?? state.goal!.objective, status: params.status as string };
       return { goal: state.goal };
+    }
+    if (method === 'thread/goal/clear') {
+      state.goal = null;
+      return { cleared: true };
     }
     throw new Error(`Unexpected ${method}`);
   });
@@ -95,6 +102,42 @@ unixTest('saves a paused goal and only activates it on explicit resume', async (
   ]);
 });
 
+unixTest('clears a reviewed non-active goal on the owning server and verifies it without changing the queue', async () => {
+  const f = await fixture();
+  f.state.goal = { threadId, objective: 'Retire this objective', status: 'paused' };
+  const before = await f.read();
+  const result = await f.mutate({ revision, action: 'clearGoal' }, before.ownerRevision);
+  expect(result.goal).toBeNull();
+  expect(result.items.map(item => item.id)).toEqual(['a', 'b']);
+  expect(f.rpc.request).toHaveBeenCalledWith('thread/goal/clear', { threadId, origin: 'user' });
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/queue/delete', expect.anything());
+});
+
+unixTest('refuses unknown, truncated, active, or stale goals before clearing', async () => {
+  const f = await fixture();
+  const noGoal = await f.read();
+  await expect(f.mutate({ revision, action: 'clearGoal' }, noGoal.ownerRevision)).rejects.toMatchObject({ reason: 'unavailable' });
+  f.state.goal = { threadId, objective: 'Active work', status: 'active' };
+  const active = await f.read();
+  await expect(f.mutate({ revision, action: 'clearGoal' }, active.ownerRevision)).rejects.toMatchObject({ reason: 'unavailable' });
+  f.state.goal = { threadId, objective: 'x'.repeat(5000), status: 'paused' };
+  const long = await f.read();
+  await expect(f.mutate({ revision, action: 'clearGoal' }, long.ownerRevision)).rejects.toMatchObject({ reason: 'unavailable' });
+  f.state.goal = { threadId, objective: 'Changed after review', status: 'paused' };
+  await expect(f.mutate({ revision, action: 'clearGoal' }, long.ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/goal/clear', expect.anything());
+});
+
+unixTest('requires clear acknowledgement and same-owner null goal readback', async () => {
+  const f = await fixture();
+  f.state.goal = { threadId, objective: 'Clear me', status: 'paused' };
+  const handler = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation(async (method, params) => method === 'thread/goal/clear'
+    ? { cleared: true } : handler(method, params));
+  await expect(f.mutate({ revision, action: 'clearGoal' })).rejects.toMatchObject({ reason: 'unknown' });
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/clear')).toHaveLength(1);
+});
+
 unixTest('rejects a disconnected owner and a same-UUID rollout from another profile', async () => {
   const f = await fixture();
   f.state.loaded = false;
@@ -104,6 +147,21 @@ unixTest('rejects a disconnected owner and a same-UUID rollout from another prof
   f.state.source = path.join(f.options.codexHome, 'copy.jsonl'); await writeFile(f.state.source, '');
   await expect(f.read()).rejects.toBeInstanceOf(Error);
   expect(f.rpc.request).not.toHaveBeenCalledWith('thread/queue/list', expect.anything());
+});
+
+unixTest('finds a loaded thread on a later page and rejects a cyclic inventory', async () => {
+  const f = await fixture();
+  const handler = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation((method, params) => {
+    if (method !== 'thread/loaded/list') return handler(method, params);
+    return Promise.resolve(params.cursor ? { data: [threadId] } : { data: ['other-thread'], nextCursor: 'next' });
+  });
+  expect((await f.read()).items).toHaveLength(2);
+  expect(f.rpc.request).toHaveBeenCalledWith('thread/loaded/list', { limit: 100, cursor: 'next' });
+  f.rpc.request.mockClear().mockImplementation(async () => ({ data: ['other-thread'], nextCursor: 'loop' }));
+  await expect(f.read()).rejects.toBeInstanceOf(Error);
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/loaded/list')).toHaveLength(2);
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/read', expect.anything());
 });
 
 unixTest('rejects untrusted socket aliases before opening a connection', async () => {
@@ -146,4 +204,45 @@ unixTest('does not retry a mutation after a lost acknowledgement', async () => {
   await expect(f.mutate({ revision, action: 'add', text: 'Once only' })).rejects.toMatchObject({ reason: 'unknown', message: expect.not.stringContaining('Private') });
   expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/queue/add')).toHaveLength(1);
   expect((await f.read()).items.filter(item => item.text === 'Once only')).toHaveLength(1);
+});
+
+unixTest('allows accounting changes but rejects a changed goal budget before a queue edit', async () => {
+  const f = await fixture();
+  f.state.goal = { threadId, objective: 'Same goal', status: 'active', createdAt: 1, updatedAt: 1, tokenBudget: 100, tokensUsed: 2, timeUsedSeconds: 3 };
+  const before = await f.read();
+  f.state.goal = { ...f.state.goal, updatedAt: 2, tokensUsed: 4, timeUsedSeconds: 5 };
+  const edited = await f.mutate({ revision, action: 'update', itemId: 'a', text: 'Edited' }, before.ownerRevision);
+  expect(edited.items[0]?.text).toBe('Edited');
+  f.state.goal.tokenBudget = 200;
+  await expect(f.mutate({ revision, action: 'update', itemId: 'a', text: 'Stale' }, edited.ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+});
+
+unixTest('rejects a mismatched goal mutation reply or fresh goal objective', async () => {
+  const f = await fixture();
+  const handler = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation(async (method, params) => method === 'thread/goal/set'
+    ? { goal: { threadId, status: 'paused', objective: 'Unexpected reply' } }
+    : handler(method, params));
+  await expect(f.mutate({ revision, action: 'saveGoal', objective: 'Expected objective' })).rejects.toMatchObject({ reason: 'unknown' });
+  f.rpc.request.mockImplementation(async (method, params) => {
+    const reply = await handler(method, params);
+    if (method === 'thread/goal/set') f.state.goal = { threadId, status: 'paused', objective: 'Changed in Codex' };
+    return reply;
+  });
+  await expect(f.mutate({ revision, action: 'saveGoal', objective: 'Expected objective' })).rejects.toMatchObject({ reason: 'unknown' });
+});
+
+unixTest('checks queue identity and readback order and accepts a confirmed immediately consumed add', async () => {
+  const f = await fixture();
+  const handler = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation(async (method, params) => {
+    if (method === 'thread/queue/reorder') return {};
+    if (method === 'thread/queue/update') return { queuedSubmission: { ...row('a', 'Edited'), clientUserMessageId: 'wrong-id' } };
+    const reply = await handler(method, params);
+    if (method === 'thread/queue/add') f.state.queue.pop();
+    return reply;
+  });
+  await expect(f.mutate({ revision, action: 'update', itemId: 'a', text: 'Edited' })).rejects.toMatchObject({ reason: 'unknown' });
+  await expect(f.mutate({ revision, action: 'reorder', itemIds: ['b', 'a'] })).rejects.toMatchObject({ reason: 'unknown' });
+  expect((await f.mutate({ revision, action: 'add', text: 'Consumed' })).items).toHaveLength(2);
 });

@@ -23,17 +23,22 @@ import {
   type ObservedAttachmentSendLease,
 } from './observedAttachmentDrafts';
 import { CODEX_PROMPT_LIMIT, createObservedCodexPromptControl, supportsObservedPromptQueue, type ObservedCodexPromptControl, type ObservedCodexPromptView } from './observedCodexPromptModel';
+import { defaultToSupervisor, nativeDraftScope, nativeSubmissionReady, plainNativeText, submitNativeText, submitSupervisorGoal, supervisorIdentity, type ObserveDestinations } from './observeDelivery';
+import { validAntigravityQueueText } from './observedCodexNativeQueueModel';
+import { validTeamGoal, MAX_TEAM_GOAL_LENGTH } from './observeTeamGoals';
+import { canUseClaudeQueue, submitClaudeQueue, useClaudeQueueGrant, validClaudeQueueText } from './claudePromptQueue';
+import { ObservedCliResumeSetup, observedCliResumeSupported } from './ObservedCliResumeSetup';
 import './observedCodex.css';
 
-export interface ObservedCodexPromptComposerProps { t: Messages; agents: AgentHostApi; session: SessionSummary; profileId?: string; disabled?: boolean; showNativeQueue?: boolean; onPin?: () => void }
+export interface ObservedCodexPromptComposerProps { destinations?: ObserveDestinations; t: Messages; agents: AgentHostApi; session: SessionSummary; profileId?: string; disabled?: boolean; showNativeQueue?: boolean; onPin?: () => void }
 export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerProps) {
   if (props.session.control !== 'observed' || !supportsObservedPromptQueue(props.session.observation?.sourceId)) return null;
   const key = `${props.session.id}:${props.session.observation.sourceId}:${props.session.observation.nativeSessionId}`;
   const supportsNativeQueue = props.session.observation.sourceId === 'codex' || props.session.observation.sourceId === 'antigravity';
   return <>{props.showNativeQueue !== false && supportsNativeQueue && <ObservedCodexNativeQueue key={`native:${key}`} {...props} />}
     {props.agents.promptQueueStatus && props.agents.changePromptQueue
-      ? <QueuedPromptSession key={key} {...props} /> : <PromptSession key={key} {...props} />}
-    <PromptSuggestions t={props.t} agents={props.agents} session={props.session} disabled={props.disabled} />
+      ? <QueuedPromptSession key={key} {...props} /> : <><PromptSession key={key} {...props} />
+        <PromptSuggestions t={props.t} agents={props.agents} session={props.session} disabled={props.disabled} /></>}
   </>;
 }
 
@@ -66,7 +71,7 @@ export async function buildObservedQueueSubmission(host: AttachmentHostApi, sess
 }
 
 /** One host-owned input keeps waiting prompts editable until their actual handoff. */
-function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }: ObservedCodexPromptComposerProps) {
+function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin, destinations }: ObservedCodexPromptComposerProps) {
   const queue = usePromptQueue(agents, session, disabled);
   const draftState = useComposerDraft(agents, session);
   const { text: draft, setText: setDraft, sending } = draftState;
@@ -115,13 +120,45 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
   const hasQueue = !!queue.view.status?.items.length || !!queue.view.edit;
   const showDelivery = (!hasQueue && !queue.view.deliveryItemId) || blocked || queue.view.status?.items.some(item => item.state === 'sending')
     || [draftState.delivery, queue.view.delivery].some(phase => phase === 'unknown' || phase === 'failed' || phase === 'submitting');
-  const canAttach = !locked && !sending;
+  const c = t.observedCodexNativeQueue;
+  const native = destinations?.native;
+  const team = destinations?.team?.workspaceId === session.workspaceId ? destinations?.team : undefined;
+  const supervisor = team?.policy.supervisor;
+  const nativeReady = queue.view.phase === 'ready' && nativeSubmissionReady(session, queue.view.status, native) && !queue.view.edit;
+  const choice = draftState.destination?.automatic && !draft && !sending && !chips.length
+    && draftState.delivery !== 'unknown' ? undefined : draftState.destination;
+  const scope = destinations?.scope ?? '';
+  const teamKey = JSON.stringify([scope, team && supervisorIdentity(team)]);
+  const nativeScope = nativeDraftScope(scope, native);
+  const autoNative = sourceId === 'codex' && nativeReady && !chips.length && (!draft || plainNativeText(draft));
+  const route = choice?.kind ?? (defaultToSupervisor(team, draft, chips.length) ? 'team' : autoNative ? 'native' : 'outbox');
+  const toAntigravityQueue = route === 'native' && isAntigravity;
+  const toTeam = route === 'team';
+  const claudeOption = !!scope && sourceId === 'claude-code' && observedCliResumeSupported(agents)
+    && !!agents.observedControlStatus && !!agents.dispatchObservedControl;
+  const toClaude = route === 'claude';
+  const claude = useClaudeQueueGrant(agents, session, toClaude && claudeOption && choice?.scope === scope && !locked && !queue.locked ? scope : undefined);
+  const claudeReady = !!claude.grant && queue.view.phase === 'ready' && !queue.view.edit && canUseClaudeQueue(session, queue.view.status);
+  const changed = (toClaude && (!claudeOption || choice?.scope !== scope)) || (toTeam && (!supervisor || !!choice && (choice.scope !== teamKey || !!choice.automatic && !team?.policy.defaultForObserve)))
+    || (route === 'native' && (!nativeReady || (choice && choice.scope !== nativeScope)));
+  const [pausedGoal, setPausedGoal] = useState(false);
+  const authority = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!locked && !queue.locked && (toTeam || toClaude) && !changed) authority.current = Symbol();
+    return () => { authority.current = undefined; };
+  }, [agents, teamKey, locked, queue.locked, toTeam, toClaude, changed]);
+  const canAttach = !locked && !sending && !toTeam && !toClaude && !toAntigravityQueue && draftState.delivery !== 'unknown';
   const maxTextLength = queue.view.status?.maxTextLength ?? CODEX_PROMPT_LIMIT;
   const hasContent = !!draft.trim() || chips.length > 0;
-  const canSend = !settingsBusy && !locked && !queue.locked && !sending && !queue.view.busy && !blocked && draftState.delivery !== 'unknown'
-    && queue.view.delivery !== 'unknown' && queue.view.phase === 'ready' && !!queue.view.status?.supported
+  const ready = !settingsBusy && !locked && !queue.locked && !sending && draftState.delivery !== 'unknown'
+    && (toTeam || !queue.view.busy && !blocked && queue.view.delivery !== 'unknown') && !changed;
+  const validNativeText = toAntigravityQueue ? validAntigravityQueueText(draft) : plainNativeText(draft);
+  const canSend = ready && (toTeam ? !!team && !chips.length && validTeamGoal(draft) && !hasQueuedFileTag(draft)
+    : toClaude ? claudeReady && !chips.length && validClaudeQueueText(draft)
+    : route === 'native' ? nativeReady && !chips.length && validNativeText
+    : queue.view.phase === 'ready' && !!queue.view.status?.supported
     && hasContent && !draft.includes('\0') && draft.length <= maxTextLength
-    && !chips.some(chip => chip.status === 'uploading');
+    && !chips.some(chip => chip.status === 'uploading'));
   useUnsavedDraft(id, !!draft.trim() || chips.length > 0);
   useLayoutEffect(() => {
     if (!area.current) return;
@@ -129,9 +166,14 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
     area.current.style.height = `${Math.min(area.current.scrollHeight, 240)}px`;
   }, [draft]);
 
+  function bindNewText() {
+    if (!choice && destinations) draftState.setDestination({ kind: route, scope: toTeam ? teamKey : route === 'native' ? nativeScope : scope, automatic: true });
+  }
+
   function addFiles(incoming: File[]) {
     if (!canAttach || incoming.length === 0) return;
     const plan = attachments.addFiles(incoming);
+    if (route === 'native' && plan.rejected.length < incoming.length) draftState.setDestination({ kind: 'outbox', scope });
     const messages = new Set<string>();
     for (const rejected of plan.rejected) {
       messages.add(rejected.rejection.reason === 'count'
@@ -202,6 +244,25 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
     if (!canSend) return;
     const targetSessionId = session.id;
     const text = draft;
+    if (route !== 'outbox') {
+      const ticket = authority.current;
+      if (toTeam && (!team || !ticket)) return;
+      if (toClaude && (!claude.grant || !ticket || !queue.view.status)) return;
+      if (route === 'native' && (!native || document.hidden || !nativeSubmissionReady(session, queue.control.getSnapshot().status, native))) return;
+      const direct = draftState.beginSend(route);
+      if (!direct) return;
+      setNotice(null);
+      const result = toTeam
+        ? await submitSupervisorGoal(agents, team!, text, () => authority.current === ticket)
+        : toClaude ? await submitClaudeQueue(agents, session, claude.grant!, text, queue.view.status!.revision,
+          () => authority.current === ticket && !document.hidden)
+          : await submitNativeText(native!, text);
+      if (toClaude) claude.refresh();
+      setPausedGoal(result === 'paused');
+      direct.finish(result === 'paused' ? 'accepted' : result, { clearDestinationOnAccept: toAntigravityQueue });
+      if (toTeam && authority.current === ticket) team!.onInspect();
+      return;
+    }
     const lease = draftState.beginSend();
     if (!lease) return;
     const attachmentLease = attachments.beginSend();
@@ -250,19 +311,51 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
 
   const originLabel = observedSource(session.observation?.sourceId).label || 'Codex';
   const isCodex = session.observation?.sourceId === 'codex';
-  const inputLabel = isCodex ? t.observedCodexPrompt.label : t.observedControl.message;
-  const inputPlaceholder = busySession ? t.promptQueue.placeholder : (isCodex ? t.observedCodexPrompt.placeholder : t.observedControl.placeholder);
-  const sendLabel = sending ? t.observedCodexPrompt.sending : busySession ? t.promptQueue.queueLabel : (isCodex ? t.observedCodexPrompt.send : t.observedControl.send);
+  const addNativeLabel = toAntigravityQueue ? c.antigravityQueueSend : c.addNative;
+  const inputLabel = toAntigravityQueue ? addNativeLabel : toClaude ? c.claudeQueueSend : toTeam ? c.sendTeam : isCodex ? t.observedCodexPrompt.label : t.observedControl.message;
+  const inputPlaceholder = toClaude ? c.claudeQueueSend : toTeam ? c.sendTeam : busySession ? t.promptQueue.placeholder : (isCodex ? t.observedCodexPrompt.placeholder : t.observedControl.placeholder);
+  const sendLabel = sending ? t.observedCodexPrompt.sending : toClaude ? c.claudeQueueSend : toTeam ? c.sendTeam : route === 'native' ? addNativeLabel : busySession ? t.promptQueue.queueLabel : (isCodex ? t.observedCodexPrompt.send : t.observedControl.send);
+  const chooseAntigravityModel = isAntigravity && !!scope && !!agents.enqueueObservedAntigravity && canSetSourceSettings
+    && activeChoices?.observedSelection?.settingsRevision === 0;
+  const confirmAntigravity = isAntigravity && draftState.direct === 'native';
+  const showDirectStatus = draftState.direct && draftState.delivery
+    && (draftState.delivery !== 'accepted' || !draft && (draftState.direct === route || confirmAntigravity));
   return <>
     {hasQueue && <PromptQueueContent compact t={t} control={queue.control} view={queue.view} disabled={locked} />}
-    {showDelivery && <PromptDeliveryStatus t={t} queueView={queue.view} phase={draftState.delivery} observed sourceLabel={originLabel}
+    {showDirectStatus && <div className="observed-direct-status" role="status">
+      {draftState.delivery === 'unknown' ? <>{c.directUnknown} <button type="button" className="button small" onClick={draftState.allowRetry}>{c.retryDirect}</button></>
+        : draftState.delivery === 'failed' ? c.directFailed : draftState.delivery === 'submitting' ? t.observedCodexPrompt.sending
+          : draftState.direct === 'claude' ? c.claudeQueueAdmitted : draftState.direct === 'native' ? (isAntigravity ? c.antigravityQueueConfirmed : c.acceptedNative) : pausedGoal ? c.pausedTeam : c.acceptedTeam}
+    </div>}
+    {!draftState.direct && showDelivery && <PromptDeliveryStatus t={t} queueView={queue.view} phase={draftState.delivery} observed sourceLabel={originLabel}
       onRecheck={() => { void queue.control.refresh(); }} rechecking={queue.view.busy}
       onRetryConfirmed={draftState.delivery === 'unknown' && queue.control.canAllowRetry() ? () => {
         if (queue.control.allowRetry()) draftState.allowRetry();
       } : undefined} />}
+    {toClaude && !changed && !claude.checking && !claude.grant && !locked &&
+      <div className="observed-codex-native-queue claude-goal-review">
+        <ObservedCliResumeSetup agents={agents} sessionId={session.id} sourceKey={scope} t={t.observedCliResume} onChanged={claude.refresh} />
+      </div>}
     <form className={`composer observed-codex-prompt has-toolbar ${dragging ? 'dragging' : ''}`} data-dragging={dragging || undefined}
       onSubmit={event => { event.preventDefault(); void send(); }}
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+      {(nativeReady || claudeOption || supervisor || choice && choice.kind !== 'outbox') && <div className="observed-delivery-route">
+        <Select<'outbox' | 'native' | 'team' | 'claude' | ''> aria-label={c.destination} disabled={locked || sending || draftState.delivery === 'unknown'}
+          value={changed ? '' : route} placeholder={c.destination}
+          options={[
+            { value: 'outbox', label: c.outbox },
+            ...claudeOption ? [{ value: 'claude' as const, label: c.claudeQueue }] : [],
+            ...nativeReady ? [{ value: 'native' as const, label: native?.sourceId === 'antigravity' ? `${c.antigravityQueue} · ${native.model}` : c.native }] : [],
+            ...supervisor ? [{ value: 'team' as const, label: `${c.supervisor} · ${supervisor.id} · ${supervisor.model}` }] : [],
+          ]}
+          onChange={kind => { if (kind) draftState.setDestination({ kind, scope: kind === 'team' ? teamKey : kind === 'native' ? nativeScope : scope }); }} />
+        {changed ? (!toAntigravityQueue || !sending && draftState.delivery !== 'unknown') && <small role="alert">{c.changedTarget}</small> : route !== 'outbox' && (chips.length || hasQueuedFileTag(draft))
+          ? <small>{c.nativeText}</small> : toTeam ? <small>{draft.length > MAX_TEAM_GOAL_LENGTH ? t.promptQueue.tooLong : c.shareGoal}</small>
+            : toClaude ? <small>{claude.checking ? c.refreshing : !claudeReady ? c.claudeQueueBlocked
+              : draft.trim() && !validClaudeQueueText(draft) ? c.claudeQueueInvalid : claude.grant?.running ? c.claudeQueueBusy : c.claudeQueueIdle}</small>
+            : toAntigravityQueue ? <small>{draft.trim() && !validNativeText ? c.antigravityQueueInvalid : c.antigravityQueueHint}</small>
+              : route === 'native' && <small>{c.addHint}</small>}
+      </div>}
       <label className="visually-hidden" htmlFor={`${id}-input`}>{inputLabel}</label>
       {chips.length > 0 && <ul className="composer-chips">
         {chips.map(chip => {
@@ -288,11 +381,15 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
           );
         })}
       </ul>}
+      {!toTeam && !toClaude && chooseAntigravityModel && <p className="observed-source-settings-notice">{c.antigravityChooseModelHint}</p>}
       {settingsNotice && <p className="observed-source-settings-notice" role="status">{settingsNotice === 'unknown' ? t.observedCodexPrompt.settingsUnknown : settingsNotice === 'updated' ? t.observedCodexPrompt.settingsUpdated : t.observedCodexPrompt.settingsFailed}</p>}
       {notice && <p className="composer-notice" role="alert"><Icon name="alert" />{notice}</p>}
       <textarea ref={area} id={`${id}-input`} rows={1} value={draft} disabled={locked}
         placeholder={inputPlaceholder} autoComplete="off"
-        onChange={event => setDraft(event.target.value)} onPaste={onPaste} onKeyDown={event => {
+        onChange={event => {
+          if (event.target.value) bindNewText();
+          setDraft(event.target.value);
+        }} onPaste={onPaste} onKeyDown={event => {
           if (!codexPromptEnterSends({ key: event.key, shiftKey: event.shiftKey, isComposing: composing.current || event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) return;
           event.preventDefault(); void send();
         }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
@@ -303,20 +400,20 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
             onClick={() => files.current?.click()}>
             <Icon name="paperclip" />
           </button>
-          {onPin && <button type="button" className="composer-attach" aria-label={t.observer.pinPrompt}
+          {!toTeam && !toClaude && onPin && <button type="button" className="composer-attach" aria-label={t.observer.pinPrompt}
             title={t.observer.pinPrompt} disabled={disabled} onClick={onPin}><Icon name="pin" /></button>}
           <input ref={files} type="file" multiple hidden tabIndex={-1} aria-hidden="true"
             onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         </div>
         <div className="composer-controls">
-          {modelOptions.length > 0 && (
+          {!toTeam && !toClaude && modelOptions.length > 0 && (
             <Select className="composer-picker composer-model" aria-label={t.composer.model}
-              value={choiceValue(sourceModel)} options={modelOptions} disabled={locked || sending || settingsBusy || !canSetSourceSettings}
-              placeholder={t.composer.defaultModel(activeChoices?.defaultModel ?? session.model)}
+              value={chooseAntigravityModel ? '' : choiceValue(sourceModel)} options={modelOptions} disabled={locked || sending || settingsBusy || !canSetSourceSettings}
+              placeholder={chooseAntigravityModel ? c.antigravityChooseModel : t.composer.defaultModel(activeChoices?.defaultModel ?? session.model)}
               title={canSetSourceSettings ? t.observedCodexPrompt.settingsNative : t.observedCodexPrompt.settingsReadOnly}
               onChange={value => { const model = choiceFromValue(value); if (model) void changeSourceSettings({ model }); }} />
           )}
-          {effortOptions.length > 0 && (
+          {!toTeam && !toClaude && effortOptions.length > 0 && (
             <Select className="composer-picker composer-effort" aria-label={t.composer.effort}
               value={choiceValue(sourceEffort)} options={effortOptions} disabled={locked || sending || settingsBusy || !canSetSourceSettings}
               placeholder={t.composer.defaultEffort(activeChoices?.defaultEffort ? t.composer.effortLabel[activeChoices.defaultEffort] : undefined)}
@@ -333,6 +430,7 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
       <ObservedQueuedPromptFeedback t={t} view={queue.view} locked={locked} draftLength={draft.length} sourceLabel={originLabel}
         onRefresh={() => { void queue.control.refresh(); }} />
     </form>
+    <PromptSuggestions t={t} agents={agents} session={session} disabled={disabled} onFilled={bindNewText} />
   </>;
 }
 /** The actionable retry row owns queue failures; independent input hints remain visible. */

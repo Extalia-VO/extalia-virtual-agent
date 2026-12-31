@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import type { ObservedCodexNativeQueueMutation, ObservedCodexNativeQueueStatus } from '@extalia/platform';
+import { editableTeamCodexSource, validTeamSourceLink, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { CodexNativeQueueError, readCodexNativeQueue, type CodexNativeQueueResult } from './codexNativeQueue.js';
 import { canReorderNativeQueue, checkedNativeMutation, CodexNativeMutationError, mutateCodexNativeQueue, readCodexNativeQueueOwner } from './codexNativeQueueOwner.js';
 import { environmentValue, findExecutable } from './executableDiscovery.js';
@@ -93,7 +93,7 @@ export class ObservedCodexNativeQueueService {
         reorderEnabled: canReorderNativeQueue(cached.result) } : {}) };
   }
 
-  async status(id: string): Promise<ObservedCodexNativeQueueStatus> {
+  async status(id: string, { fresh = false } = {}): Promise<ObservedCodexNativeQueueStatus> {
     if (!text(id, 200)) throw new Error('Choose an observed Codex session.');
     if (this.closed || this.blocked.has(id) || this.cleanupFailed) return this.unavailable(id);
     const source = this.target(id), key = identity(source);
@@ -105,7 +105,7 @@ export class ObservedCodexNativeQueueService {
     if (this.isPrivate()) { this.invalidatePrivacy(); return this.unavailable(id, 'private'); }
     if (!this.current(id, key, generation, privacy) || this.writes.has(key)) return this.unavailable(id);
     const cached = this.cache.get(key);
-    if (cached && cached.expires > this.now() && (!authorized || cached.checkedOwner)) return this.project(id, key, source, cached, authorized);
+    if (!fresh && cached && cached.expires > this.now() && (!authorized || cached.checkedOwner)) return this.project(id, key, source, cached, authorized);
     let reading = this.reads.get(key);
     if (!reading) {
       // A stale operation retains its slot until actual process cleanup settles.
@@ -137,7 +137,28 @@ export class ObservedCodexNativeQueueService {
     return this.project(id, key, source, next, authorized);
   }
 
-  async mutate(id: string, value: ObservedCodexNativeQueueMutation): Promise<ObservedCodexNativeQueueStatus> {
+  /** The original queue entry chooses the operation. A caller cannot substitute an arbitrary native action. */
+  async editLinked(source: TeamSourceLink, original: string, goal: string, revision: string,
+    current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || !current()
+      || typeof goal !== 'string' || !goal || goal !== goal.trim() || goal === original || /\0|\[Attached file:/iu.test(goal)) return 'changed';
+    const before = await this.status(source.sessionId, { fresh: true });
+    const grant = editableTeamCodexSource({ source, goal: original }, before);
+    if (!current() || !grant || grant.revision !== revision || goal.length > grant.maxLength) return 'changed';
+    const input: ObservedCodexNativeQueueMutation = source.itemId !== undefined
+      ? { action: 'update', itemId: source.itemId, revision, text: goal }
+      : { action: 'saveGoal', revision, objective: goal };
+    try {
+      // mutate checks the owning socket, native revision, and exact changed row on readback.
+      const after = await this.mutate(source.sessionId, input, current);
+      const receipt = editableTeamCodexSource({ source, goal }, after);
+      return current() && receipt && receipt.kind === grant.kind && receipt.revision !== revision ? 'confirmed' : 'unknown';
+    } catch (error) {
+      return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
+    }
+  }
+
+  async mutate(id: string, value: ObservedCodexNativeQueueMutation, stillLinked?: () => boolean): Promise<ObservedCodexNativeQueueStatus> {
     if (!text(id, 200)) throw new CodexNativeMutationError('input');
     const input = checkedNativeMutation(value), source = this.target(id), key = identity(source);
     const generation = this.generation(id), privacy = this.privacyGeneration;
@@ -147,7 +168,7 @@ export class ObservedCodexNativeQueueService {
     if (!cached || !ownerRevision || input.revision !== this.revision(id, key, cached)) throw new CodexNativeMutationError('stale');
     if (this.writes.has(key) || this.reads.has(key) || this.reads.size + this.writes.size >= 2) throw new CodexNativeMutationError('unavailable');
     const abort = new AbortController();
-    const current = () => !abort.signal.aborted && this.current(id, key, generation, privacy);
+    const current = () => !abort.signal.aborted && this.current(id, key, generation, privacy) && (!stillLinked || stillLinked());
     const authorize = async () => current() && await this.authorized(id) && current();
     // Consume the renderer revision before any write can leave the host, including uncertain outcomes.
     this.cache.delete(key);
@@ -160,7 +181,11 @@ export class ObservedCodexNativeQueueService {
     }) };
     this.writes.set(key, operation);
     let result: CodexNativeQueueResult, stillAuthorized: boolean;
-    try { result = await operation.done; stillAuthorized = await authorize(); }
+    try {
+      result = await operation.done;
+      if (stillLinked && (!result.ownerRevision || result.ownerRevision === ownerRevision)) throw new CodexNativeMutationError('unknown');
+      stillAuthorized = await authorize();
+    }
     catch (error) {
       this.trackFailure(error);
       if (error instanceof CodexNativeMutationError && error.reason === 'unknown') this.uncertain.add(key);

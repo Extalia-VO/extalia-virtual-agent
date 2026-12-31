@@ -135,6 +135,10 @@ export class CodexPermissionBroker {
     pending.check = this.timers.setTimeout(() => this.recheck(pending), 250);
   }
 
+  hasPending(id: string): boolean {
+    return [...this.pending.values()].some(pending => pending.sessionId === id);
+  }
+
   status(id: string): CodexPermissionHookStatus {
     if (!this.target(id)) {
       for (const pending of [...this.pending.values()]) if (pending.sessionId === id) this.settle(pending);

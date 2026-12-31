@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { ObservedAntigravityRecovery, type AntigravityRecoveryMessages } from '../observe/ObservedAntigravityRecovery';
 import { ObservedCliResumeSetup, type CliResumeMessages } from '../observe/ObservedCliResumeSetup';
 import { ObservedWorkspaceLinkDialog } from '../observe/ObservedWorkspaceLinkDialog';
+import { isGenericObservedControlCapability } from '../observe/observedSessionControlModel';
 import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
@@ -200,7 +201,8 @@ export interface HandoverRouteOption { value: string; label: string; target: Ext
 export function handoverRouteOptions(status: ObservedControlStatus | undefined, sessionId: string, cliResumeLabel?: string): HandoverRouteOption[] {
   if (!status || status.sessionId !== sessionId || status.state !== 'ready') return [];
   const priority = (route: ObservedControlStatus['routes'][number]) => ['codex-native', 'hermes-native', 'antigravity-native'].includes(route.route) ? 0 : route.route === 'official-cli-resume' ? 1 : 2;
-  return [...status.routes].sort((a, b) => priority(a) - priority(b)).flatMap(route => route.state === 'ready' ? route.capabilities.filter(capability => capability.available && capability.capabilityId)
+  return [...status.routes].sort((a, b) => priority(a) - priority(b)).flatMap(route => route.state === 'ready' ? route.capabilities
+    .filter(capability => capability.available && capability.capabilityId && isGenericObservedControlCapability(route, capability))
     .map(capability => ({ value: capability.capabilityId!, label: route.route === 'official-cli-resume' && cliResumeLabel ? cliResumeLabel : `${route.route} · ${capability.action}`,
       target: { kind: 'observed' as const, sessionId, capabilityId: capability.capabilityId! } })) : []);
 }

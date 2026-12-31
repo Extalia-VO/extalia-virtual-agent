@@ -57,6 +57,21 @@ interface Owner {
   changed(): boolean;
 }
 
+async function requireLoadedThread(rpc: CodexObservedRpc, threadId: string): Promise<void> {
+  const limit = 100;
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const loaded = object(await rpc.request('thread/loaded/list', { limit, ...(cursor ? { cursor } : {}) }));
+    if (!Array.isArray(loaded?.data) || loaded.data.length > limit || !loaded.data.every(id => text(id, 256))) break;
+    if (loaded.data.includes(threadId)) return;
+    if (!text(loaded.nextCursor, 4096) || cursors.has(loaded.nextCursor)) break;
+    cursor = loaded.nextCursor;
+    cursors.add(cursor);
+  }
+  throw new CodexNativeQueueError();
+}
+
 async function activeOwnerThread(rpc: CodexObservedRpc, options: CodexNativeOwnerOptions): Promise<boolean> {
   const thread = object(object(await rpc.request('thread/read', { threadId: options.threadId, includeTurns: false }))?.thread);
   // UUID ownership alone is insufficient when a Codex profile was copied.
@@ -86,8 +101,7 @@ async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner
     check();
     await rpc.request('initialize', { clientInfo: { name: 'extalia_native_queue', version: '1' }, capabilities: { experimentalApi: true } });
     await rpc.notify('initialized', {});
-    const loaded = object(await rpc.request('thread/loaded/list', { limit: 100 }));
-    if (!Array.isArray(loaded?.data) || loaded.data.length > 100 || !loaded.data.includes(options.threadId)) throw new CodexNativeQueueError();
+    await requireLoadedThread(rpc, options.threadId);
     const active = await activeOwnerThread(rpc, options);
     if ((await ownerSocket(options.codexHome)).identity !== pin.identity) throw new CodexNativeQueueError();
     check();
@@ -100,21 +114,29 @@ async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner
   }
 }
 
-async function readOwner(owner: Owner, threadId: string): Promise<CodexNativeQueueResult> {
+interface OwnerSnapshot {
+  result: CodexNativeQueueResult;
+  rows: ObjectValue[];
+}
+
+async function readOwner(owner: Owner, threadId: string, active = owner.active): Promise<OwnerSnapshot> {
   const queue = await owner.rpc.request('thread/queue/list', { threadId, limit: 50 });
   const result = projectCodexNativeQueue(queue, true);
   const goal = await owner.rpc.request('thread/goal/get', { threadId }).catch(() => undefined);
   const projected = projectCodexNativeGoal(goal, threadId);
   if (projected !== undefined) result.goal = projected;
-  result.addEnabled = owner.active;
-  // Hash raw source rows too, so changes in media, rich text, or metadata cannot retain a revision.
-  result.ownerRevision = createHash('sha256').update(JSON.stringify([owner.pin.identity, queue, projected === undefined ? undefined : goal])).digest('hex');
-  return result;
+  result.addEnabled = active;
+  const rawGoal = object(object(goal)?.goal);
+  // Accounting can advance during the same goal. Bind edits to its identity, objective, status and budget.
+  const goalRevision = rawGoal && projected ? [rawGoal.threadId, rawGoal.createdAt, rawGoal.objective, rawGoal.status, rawGoal.tokenBudget] : projected;
+  // Keep raw queue rows in the revision so changes to rich text, media or item metadata are detected.
+  result.ownerRevision = createHash('sha256').update(JSON.stringify([owner.pin.identity, queue, goalRevision])).digest('hex');
+  return { result, rows: (queue as { data: ObjectValue[] }).data };
 }
 
 export function readCodexNativeQueueOwner(options: CodexNativeOwnerOptions): Promise<CodexNativeQueueResult> {
   return withOwner(options, async owner => {
-    const result = await readOwner(owner, options.threadId);
+    const { result } = await readOwner(owner, options.threadId);
     if (owner.changed()) throw new CodexNativeQueueError();
     return result;
   });
@@ -131,6 +153,7 @@ export function checkedNativeMutation(value: unknown): ObservedCodexNativeQueueM
   if (action === 'reorder' && Array.isArray(input.itemIds) && input.itemIds.length > 0 && input.itemIds.length <= 50
     && input.itemIds.every(id => text(id, 256)) && new Set(input.itemIds).size === input.itemIds.length) return { action, revision, itemIds: [...input.itemIds] };
   if (action === 'saveGoal' && text(input.objective, CODEX_NATIVE_GOAL_LIMIT)) return { action, revision, objective: input.objective.trim() };
+  if (action === 'clearGoal' && Object.keys(input).sort().join(',') === 'action,revision') return { action, revision };
   if (action === 'pauseGoal' || action === 'resumeGoal') return { action, revision };
   throw new CodexNativeMutationError('input');
 }
@@ -163,9 +186,57 @@ function nativeRequest(threadId: string, state: CodexNativeQueueResult, input: O
     if (state.goal && state.goal.status !== 'paused') throw new CodexNativeMutationError('input', 'Pause the Codex goal before editing it.');
     return { method: 'thread/goal/set', params: { ...params, objective: input.objective, status: 'paused' } };
   }
+  if (action === 'clearGoal') {
+    if (!state.goal || state.goal.truncated || state.goal.status === 'active') throw new CodexNativeMutationError('unavailable');
+    return { method: 'thread/goal/clear', params };
+  }
   if (action === 'pauseGoal' && state.goal?.status === 'active') return { method: 'thread/goal/set', params: { ...params, status: 'paused' } };
   if (action === 'resumeGoal' && state.goal?.status === 'paused') return { method: 'thread/goal/set', params: { ...params, status: 'active' } };
   throw new CodexNativeMutationError('stale');
+}
+
+function exactText(row: ObjectValue, expected: unknown): boolean {
+  if (!Array.isArray(row.input) || row.input.length !== 1) return false;
+  const item = object(row.input[0]);
+  return item?.type === 'text' && item.text === expected
+    && (item.text_elements === undefined || Array.isArray(item.text_elements) && item.text_elements.length === 0);
+}
+
+function verifyMutationReply(input: ObservedCodexNativeQueueMutation, params: ObjectValue, reply: ObjectValue,
+  before: OwnerSnapshot): (after: OwnerSnapshot) => boolean {
+  if (input.action === 'add' || input.action === 'update') {
+    const row = object(reply.queuedSubmission);
+    const clientId = input.action === 'add' ? params.clientUserMessageId : before.rows.find(item => item.id === input.itemId)?.clientUserMessageId;
+    if (!row || !text(row.id, 256) || row.clientUserMessageId !== clientId || !exactText(row, input.text)
+      || input.action === 'update' && row.id !== input.itemId
+      || input.action === 'add' && before.rows.some(item => item.id === row.id)) throw new CodexNativeMutationError('unknown');
+    // A confirmed item may already have been taken by Codex. If it is still present,
+    // require the complete identity and text, including when only one of its IDs matches.
+    return after => after.rows.filter(item => item.id === row.id || (typeof clientId === 'string' && item.clientUserMessageId === clientId))
+      .every(item => item.id === row.id && item.clientUserMessageId === clientId && exactText(item, input.text));
+  }
+  if (input.action === 'delete') {
+    if (reply.deleted !== true) throw new CodexNativeMutationError('unknown');
+    return after => !after.rows.some(item => item.id === input.itemId);
+  }
+  if (input.action === 'reorder') {
+    return after => {
+      const expected = new Set(input.itemIds);
+      const remaining = after.rows.filter(item => typeof item.id === 'string' && expected.has(item.id)).map(item => item.id);
+      const visible = new Set(remaining);
+      return input.itemIds.filter(id => visible.has(id)).every((id, index) => id === remaining[index]);
+    };
+  }
+  if (input.action === 'clearGoal') {
+    if (reply.cleared !== true) throw new CodexNativeMutationError('unknown');
+    const beforeQueue = JSON.stringify(before.rows);
+    return after => after.result.goal === null && JSON.stringify(after.rows) === beforeQueue;
+  }
+  const expectedObjective = input.action === 'saveGoal' ? input.objective : before.result.goal?.objective;
+  const expectedStatus = params.status;
+  const matches = (goal: CodexNativeQueueResult['goal']) => !!goal && !goal.truncated && goal.objective === expectedObjective && goal.status === expectedStatus;
+  if (!matches(projectCodexNativeGoal(reply, params.threadId as string))) throw new CodexNativeMutationError('unknown');
+  return after => matches(after.result.goal);
 }
 
 export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions, input: ObservedCodexNativeQueueMutation,
@@ -174,19 +245,19 @@ export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions, i
   try {
     return await withOwner(options, async owner => {
       const current = await readOwner(owner, options.threadId);
-      if (current.ownerRevision !== expectedRevision || owner.changed()) throw new CodexNativeMutationError('stale');
-      const { method, params } = nativeRequest(options.threadId, current, input);
+      if (current.result.ownerRevision !== expectedRevision || owner.changed()) throw new CodexNativeMutationError('stale');
+      const { method, params } = nativeRequest(options.threadId, current.result, input);
       if (input.action === 'add' && !await activeOwnerThread(owner.rpc, options)) throw new CodexNativeMutationError('stale');
       if ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || !(await authorize())) throw new CodexNativeMutationError('unavailable');
       if (owner.changed()) throw new CodexNativeMutationError('stale');
       sent = true;
       const reply = object(await owner.rpc.request(method, params));
       if (input.action === 'delete' && reply?.deleted === false) { sent = false; throw new CodexNativeMutationError('stale'); }
-      if (!reply || input.action === 'delete' && reply.deleted !== true
-        || input.action === 'add' && object(reply.queuedSubmission)?.clientUserMessageId !== params.clientUserMessageId
-        || input.action === 'update' && object(reply.queuedSubmission)?.id !== input.itemId
-        || method === 'thread/goal/set' && projectCodexNativeGoal(reply, options.threadId)?.status !== params.status) throw new CodexNativeMutationError('unknown');
-      return readOwner(owner, options.threadId);
+      if (!reply) throw new CodexNativeMutationError('unknown');
+      const verifyReadback = verifyMutationReply(input, params, reply, current);
+      const after = await readOwner(owner, options.threadId, await activeOwnerThread(owner.rpc, options));
+      if (!verifyReadback(after)) throw new CodexNativeMutationError('unknown');
+      return after.result;
     });
   } catch (error) {
     if (error instanceof CodexNativeQueueError && error.cleanupUnconfirmed) throw error;

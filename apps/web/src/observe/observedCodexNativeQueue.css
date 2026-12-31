@@ -37,3 +37,13 @@
 .observed-codex-native-queue summary .native-goal-state .icon { transform: none; }
 .observed-codex-native-queue-body > ol > li:has(.native-item-actions) { display: flow-root; }
 .observed-codex-native-queue-body .native-item-actions + .observed-queue-item summary { min-height: 24px; }
+
+.observed-queue-removal-action, .observed-queue-removal-review { margin-top: 6px; }
+.observed-queue-removal-review { display: grid; min-width: 0; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.observed-queue-removal-review blockquote { min-width: 0; margin: 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--line); white-space: break-spaces; overflow-wrap: anywhere; }
+.observed-queue-removal-review [tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.observed-queue-removal-status:empty { height: 0; margin-block-start: -8px; }
+
+.claude-goal-review { display: grid; gap: 6px; padding: 10px; max-height: min(250px, 36vh); overflow: auto; overflow-wrap: anywhere; }
+.claude-goal-review .claude-goal-text { white-space: pre-wrap; }
+.claude-goal-review [role="status"] { color: var(--muted); }

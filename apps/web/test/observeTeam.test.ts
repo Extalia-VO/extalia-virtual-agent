@@ -1,5 +1,5 @@
-import type { ObserveTeamSnapshot, TeamRuntime } from '@extalia/platform';
-import { createElement } from 'react';
+import type { ObservedCodexNativeQueueStatus, ObserveTeamSnapshot, TeamRuntime, TeamSourceLink } from '@extalia/platform';
+import { Children, createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { MESSAGES } from '../src/i18n';
@@ -8,10 +8,13 @@ import {
   buildStartRequest,
   buildTeamGoalRequest,
   buildUndoRequest,
+  canRecoverTeamGoal,
   canSaveTeamPolicy,
   canStartTeamRun,
   canSubmitTeamGoal,
   canUndoTeamRun,
+  confirmsTeamGoalRecovery,
+  confirmsQueuedSourceReview,
   goalDuration,
   groupStepsChronologically,
   hasRunningRun,
@@ -25,10 +28,13 @@ import {
   readyRuntimes,
   quotaRows,
   removeInvalidTarget,
+  savedTeamPolicy,
   staleTargets,
   swapTeamRoles,
+  toggleTeamPolicyWorker,
   toggleWorkerModel,
 } from '../src/observe/ObserveTeam';
+import { TeamGoalSourceActions } from '../src/observe/ObserveTeamGoalQueue';
 import { emptyTeamGoalDraft, importTeamGoal, moveQueuedGoal, resolveImportedGoal } from '../src/observe/observeTeamGoals';
 
 const t = MESSAGES.en;
@@ -100,6 +106,7 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
     hasWorkspace: true,
     onRefresh: vi.fn(),
     onSupervisorChange: vi.fn(),
+    onDefaultForObserveChange: vi.fn(),
     onToggleWorkerModel: vi.fn(),
     onSwapRoles: vi.fn(),
     onToggleExpand: vi.fn(),
@@ -180,6 +187,49 @@ describe('ObserveTeam helpers', () => {
     expect(canSaveTeamPolicy({ snapshot: BASE_SNAPSHOT, draft: staleDraft, running: false, busy: false })).toBe(false);
   });
 
+  it('treats the default as a saved setting without changing recipient comparisons or manual goal admission', () => {
+    const snapshot = BASE_SNAPSHOT;
+    const draft = { ...savedTeamPolicy(snapshot), defaultForObserve: true };
+    const options = { snapshot, draft, running: false, busy: false };
+    expect(policiesEqual(snapshot, draft)).toBe(true);
+    expect(canSaveTeamPolicy(options)).toBe(true);
+    expect(canStartTeamRun({ ...options, goal: 'Current saved team' })).toBe(true);
+    expect(savedTeamPolicy(snapshot)).not.toHaveProperty('defaultForObserve');
+    expect(savedTeamPolicy({ ...snapshot, ...draft })).toEqual(draft);
+    expect(canSaveTeamPolicy({ ...options, draft: { ...draft, defaultForObserve: false } })).toBe(false);
+    expect(canSaveTeamPolicy({ ...options, snapshot: { ...snapshot, ...draft }, draft: { ...draft, defaultForObserve: false } })).toBe(true);
+    expect(canSaveTeamPolicy({ ...options, draft: { supervisor: null, workers: [], defaultForObserve: true } })).toBe(false);
+  });
+
+  it('requires new default consent after changing, removing or swapping any recipient', () => {
+    const saved = { ...savedTeamPolicy(BASE_SNAPSHOT), defaultForObserve: true };
+    const supervisor = saved.supervisor!, worker = saved.workers[0]!;
+    expect(applySupervisorChange(saved, supervisor).defaultForObserve).toBe(true);
+    const changed = [
+      applySupervisorChange(saved, { ...supervisor, model: 'alpha-2' }),
+      applySupervisorChange(saved, null),
+      toggleTeamPolicyWorker(saved, worker),
+      toggleTeamPolicyWorker(saved, { ...worker, model: 'beta-2' }),
+      removeInvalidTarget(saved, { role: 'worker', target: worker }),
+      removeInvalidTarget(saved, { role: 'supervisor', target: supervisor }),
+      swapTeamRoles(saved, worker),
+    ];
+    for (const next of changed) expect(next.defaultForObserve).toBeUndefined();
+    expect(toggleTeamPolicyWorker(changed[2]!, worker).defaultForObserve).toBeUndefined();
+  });
+
+  it.each(['en', 'id'] as const)('shows separately reviewed, unchecked Observe default consent for a selected supervisor (%s)', language => {
+    const t = MESSAGES[language];
+    const markup = (overrides: Partial<ObserveTeamViewProps> = {}) => renderView({ t, ...overrides })
+      .match(/<div class="observe-team-default">[\s\S]*?<\/div>/)?.[0];
+    const unchecked = markup();
+    expect(unchecked).toContain(t.observeTeam.defaultForObserve);
+    expect(unchecked).toContain(t.observeTeam.defaultForObserveHint);
+    expect(unchecked).not.toContain('checked=""');
+    expect(markup({ draft: { ...savedTeamPolicy(BASE_SNAPSHOT), defaultForObserve: true } })).toContain('checked=""');
+    expect(markup({ draft: { supervisor: null, workers: [] } })).toBeUndefined();
+  });
+
   it('groups task tree steps chronologically with workers under each supervisor', () => {
     const groups = groupStepsChronologically([
       { id: 'rt-alpha', model: 'alpha-1', name: 'Alpha', role: 'supervisor', task: 'Plan', status: 'completed' },
@@ -218,7 +268,7 @@ describe('ObserveTeamView rendering', () => {
     expect(html).toContain('role="combobox"');
     expect(html).toContain(t.observeTeam.expandRuntime('Alpha'));
     expect(html).not.toContain('aria-checked="mixed"');
-    expect(html.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(html.match(/type="checkbox"/g)).toHaveLength(4);
     expect(html).toContain('observe-team-runtime selected');
     expect(html).toContain('beta-1');
     expect(html).toContain('beta-2');
@@ -563,12 +613,15 @@ describe('saved supervisor goal queue', () => {
     expect(canSubmitTeamGoal({ ...options, running: false, editMode: true, editPaths: input.editPaths })).toBe(false);
   });
 
-  it('keeps a running goal and queue publicly distinct and shows both handoff buttons only when authorized', () => {
+  it('offers source review or copy for each waiting and historical goal only when authorized', () => {
     const second = { ...waiting, id: 'second', goal: 'Next review' };
-    const overrides = { snapshot: { ...snapshot, queue: [waiting, second] }, draft: snapshot, goal: options.goal, onQueueChange: vi.fn() };
+    const historic = BASE_SNAPSHOT.runs[1]!;
+    const overrides = { snapshot: { ...snapshot, runs: [running, historic], queue: [waiting, second] }, draft: snapshot, goal: options.goal, onQueueChange: vi.fn() };
     expect(renderView(overrides)).not.toContain(t.observeTeam.reviewInSource);
+    expect(renderView(overrides)).not.toContain(t.observeTeam.copyGoal);
     for (const copy of [MESSAGES.en, MESSAGES.id]) {
-      const html = renderView({ ...overrides, t: copy, onSendGoalToSource: vi.fn() });
+      const review = vi.fn();
+      const html = renderView({ ...overrides, t: copy, onSendGoalToSource: review });
       expect(html).toContain(copy.observeTeam.queueGoal);
       expect(html).toContain(copy.observeTeam.resumeQueue);
       expect(html).toContain(copy.observeTeam.queueReorder);
@@ -576,8 +629,52 @@ describe('saved supervisor goal queue', () => {
       expect(html).toContain('Waiting report');
       expect(html).toContain('Alpha · alpha-1');
       expect(html).toContain('Beta · beta-1');
-      expect(html.split(copy.observeTeam.reviewInSource)).toHaveLength(3);
+      expect(html.split(copy.observeTeam.reviewInSource)).toHaveLength(6);
+      expect(html).toContain(`data-run-id="${historic.id}"`);
+      expect(html).toContain(`data-team-queue-id="${waiting.id}"`);
+      expect(html).toContain(`data-team-queue-id="${second.id}"`);
+      expect(renderView({ ...overrides, t: copy, copySourceGoal: true }).split(copy.observeTeam.copyGoal)).toHaveLength(6);
+      expect(review).not.toHaveBeenCalled();
       expect(html.indexOf(copy.observeTeam.supervisorGoal)).toBeLessThan(html.indexOf(copy.observeTeam.savePolicy));
+    }
+  });
+
+  it('passes only the selected literal goal to its source reviewer and blocks the action while editing', () => {
+    const first = vi.fn(), second = vi.fn(), history = BASE_SNAPSHOT.runs[1]!;
+    const action = (text: string, onSendGoalToSource: (text: string) => void, disabled = false) => {
+      const element = TeamGoalSourceActions({ t, text, disabled, onSendGoalToSource });
+      expect(element?.props.disabled).toBe(disabled);
+      const button = Children.toArray(element?.props.children).find(child => isValidElement(child) && child.type === 'button');
+      if (!isValidElement<{ onClick: () => void }>(button)) throw new Error('Missing source review button');
+      return button.props.onClick;
+    };
+    const literal = `${waiting.goal}
+Preserve the line break.`;
+    action(literal, first)();
+    action(history.goal, second, true)();
+    expect(first).toHaveBeenCalledExactlyOnceWith(literal);
+    expect(second).not.toHaveBeenCalled();
+    action(history.goal, second)();
+    expect(second).toHaveBeenCalledExactlyOnceWith(history.goal);
+
+    const copy = TeamGoalSourceActions({ t, text: literal, copySourceGoal: true });
+    const group = Children.toArray(copy?.props.children)[0];
+    if (!isValidElement<{ children: ReactNode }>(group)) throw new Error('Missing source copy group');
+    const button = Children.toArray(group.props.children)[1];
+    expect(isValidElement<{ text: string }>(button) && button.props.text).toBe(`/goal ${literal}`);
+  });
+
+  it('offers recipient review only for obsolete grants in a paused queue with a saved supervisor', () => {
+    const current = { ...snapshot, supervisor: { id: 'rt-alpha', model: 'alpha-2' }, workers: [] };
+    const matching = { ...waiting, id: 'matching', supervisor: current.supervisor, workers: [] };
+    const withQueue = { ...current, queue: [waiting, matching] };
+    for (const copy of [MESSAGES.en, MESSAGES.id]) {
+      const props = { t: copy, snapshot: withQueue, draft: withQueue, onQueueChange: vi.fn() };
+      const html = renderView(props);
+      expect(html.split(copy.observeTeam.queueRebind)).toHaveLength(2);
+      expect(html).not.toContain(copy.observeTeam.queueRebindHeading);
+      expect(renderView({ ...props, snapshot: { ...withQueue, queuePaused: false } })).not.toContain(copy.observeTeam.queueRebind);
+      expect(renderView({ ...props, snapshot: { ...withQueue, supervisor: null } })).not.toContain(copy.observeTeam.queueRebind);
     }
   });
 
@@ -603,6 +700,156 @@ describe('saved supervisor goal queue', () => {
     expect(resolveImportedGoal(pending, second.key, true).text).toBe(`${first.text}\n\n${second.text}`);
     expect(resolveImportedGoal(pending, second.key, false).text).toBe(first.text);
     expect(importTeamGoal(blank, first, false)).toMatchObject({ text: '', incoming: [first] });
+  });
+});
+
+describe('supervisor goal recovery', () => {
+  const recipients = { supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const failed = { ...BASE_SNAPSHOT.runs[1]!, status: 'failed' as const, recipients };
+  const interrupted = { ...failed, id: 'run-interrupted', goal: 'Continue review', status: 'interrupted' as const };
+  const first = { id: 'new-head', goal: failed.goal, ...recipients };
+  const waiting = { id: 'waiting', goal: 'Later goal', ...recipients };
+  const current = { ...BASE_SNAPSHOT, workspaceId: 'w1', supervisor: { id: 'rt-alpha', model: 'alpha-2' },
+    runs: [interrupted, failed], queue: [waiting] };
+
+  it('offers review on latest and historical text goals while retaining their original recipients for recovery', () => {
+    expect(canRecoverTeamGoal(current, failed, current)).toBe(true);
+    const send = vi.fn();
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const html = renderView({ t, snapshot: current, draft: current, onQueueChange: send });
+      expect(html.split(t.observeTeam.recoverGoalReview)).toHaveLength(3);
+      expect(html).not.toContain(t.observeTeam.recoverGoalConfirm);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps legacy source review and omits recovery for edited, applied, busy or already recovered goals', () => {
+    const ineligibleRuns = [
+      { ...failed, recipients: undefined },
+      { ...failed, editPaths: ['src/main.ts'] },
+      { ...failed, applying: true },
+      { ...failed, requeuedAs: first.id },
+      { ...failed, status: 'stopped' as const },
+    ];
+    for (const run of ineligibleRuns) {
+      const html = renderView({ snapshot: { ...current, runs: [run] }, draft: current,
+        onSendGoalToSource: vi.fn(), onQueueChange: vi.fn() });
+      expect(html).not.toContain(t.observeTeam.recoverGoalReview);
+      expect(html).toContain(t.observeTeam.reviewInSource);
+    }
+    expect(canRecoverTeamGoal({ ...current, runs: [{ ...failed, status: 'paused' }] }, failed, current)).toBe(false);
+    expect(canRecoverTeamGoal({ ...current, queue: Array(20).fill(waiting) }, failed, current)).toBe(false);
+    expect(canRecoverTeamGoal(current, failed, { ...current, defaultForObserve: true })).toBe(false);
+  });
+
+  it('requires the exact recovered goal at the front of the paused queue with its original run marker', () => {
+    const next = { ...current, revision: current.revision + 1, queue: [first, waiting], queuePaused: true,
+      runs: [interrupted, { ...failed, requeuedAs: first.id }] };
+    expect(confirmsTeamGoalRecovery(current, next, failed, 'w1')).toBe(true);
+    for (const bad of [
+      { workspaceId: 'w2' },
+      { revision: current.revision },
+      { queuePaused: false },
+      { queue: [waiting, first] },
+      { queue: [{ ...first, goal: 'Changed' }, waiting] },
+      { queue: [{ ...first, supervisor: current.supervisor }, waiting] },
+      { runs: current.runs },
+    ]) expect(confirmsTeamGoalRecovery(current, { ...next, ...bad }, failed, 'w1')).toBe(false);
+  });
+
+  it('keeps the original source in both records when recovering a linked goal', () => {
+    const source: TeamSourceLink = { sourceId: 'claude-code', sessionId: 'observed-one', threadId: 'source-thread' };
+    const run = { ...failed, source, status: 'interrupted' as const, sourceChanged: true };
+    const previous = { ...current, sourceLinks: true as const, runs: [run] };
+    const recovered = { ...run, requeuedAs: first.id };
+    const linkedHead = { ...first, source };
+    const next = { ...previous, revision: previous.revision + 1, queue: [linkedHead, waiting], queuePaused: true, runs: [recovered] };
+    expect(canRecoverTeamGoal(previous, run, previous)).toBe(true);
+    expect(canRecoverTeamGoal(current, run, current)).toBe(false);
+    expect(confirmsTeamGoalRecovery(previous, next, run, 'w1')).toBe(true);
+    expect(confirmsTeamGoalRecovery(previous, { ...next, queue: [first, waiting] }, run, 'w1')).toBe(false);
+    expect(confirmsTeamGoalRecovery(previous, { ...next, runs: [{ ...recovered, source: undefined }] }, run, 'w1')).toBe(false);
+  });
+});
+
+describe('source-linked Team display', () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'observed-one', threadId: 'thread-one' };
+  const goal = 'Inspect the new layout';
+  const native: ObservedCodexNativeQueueStatus = {
+    sessionId: source.sessionId, threadId: source.threadId, state: 'ready', items: [], goal: { status: 'active', objective: goal },
+  };
+  const snapshot = { ...BASE_SNAPSHOT, sourceLinks: true as const, routeKey: 'route-one', queue: [] };
+
+  it('allows a held run to continue only after checking its active goal and keeps Stop available', () => {
+    const held = { ...BASE_SNAPSHOT.runs[0]!, source, goal, status: 'paused' as const, sourcePaused: true as const,
+      steps: [{ ...BASE_SNAPSHOT.runs[0]!.steps[1]!, status: 'running' as const, text: undefined }] };
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const props = { t, snapshot: { ...snapshot, runs: [held] } };
+      const waiting = renderView({ ...props, sourceSnapshot: { ...native, goal: { status: 'paused', objective: goal } } });
+      expect(waiting).toContain(t.observeTeam.sourceHoldWaiting);
+      expect(waiting).toContain(t.observeTeam.sourceStepHeld);
+      expect(waiting).toMatch(/data-team-goal-hold="paused"[^]*?class="observe-team-btn primary" disabled=""/);
+      expect(waiting).toContain(t.observeTeam.stop);
+      const active = renderView({ ...props, sourceSnapshot: native });
+      expect(active).toContain(t.observeTeam.sourceHoldReady);
+      expect(active).toMatch(/data-team-goal-hold="active"[^]*?class="observe-team-btn primary">/);
+      const away = renderView({ ...props, sourceSnapshot: { ...native, sessionId: 'another' }, openSource: () => () => {} });
+      expect(away).toContain(t.observeTeam.checkSourceResume);
+      expect(away).toContain(t.observeTeam.queueOpenSource);
+      for (const bad of [{ ...native, goal: { status: 'active' as const, objective: 'Different' } },
+        { ...native, state: 'private' as const }, { ...native, goal: { status: 'complete' as const, objective: goal } }]) {
+        const changed = renderView({ ...props, sourceSnapshot: bad });
+        expect(changed).toContain(t.observeTeam.sourceHoldChanged);
+        expect(changed).toMatch(/data-team-goal-hold="changed"[^]*?class="observe-team-btn primary" disabled=""/);
+      }
+      expect(renderView({ ...props, snapshot: { ...snapshot, runs: [{ ...held, sourcePaused: undefined }] } }))
+        .not.toContain('data-team-goal-hold');
+    }
+  });
+
+  it('shows the linked draft and status while locking file edits, local editing, and source-side delivery', () => {
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const props = { t, snapshot, goal, goalSource: source, copySourceGoal: true, onSendGoalToSource: vi.fn() };
+      const ready = renderView({ ...props, snapshot: { ...snapshot, runs: [] }, sourceSnapshot: native });
+      expect(ready).toContain(t.observeTeam.linkedSource('Codex'));
+      expect(ready).toContain(t.observeTeam.linkedStates.ready);
+      expect(ready).toMatch(/id="observe-team-goal"[^>]*readOnly=""/i);
+      expect(ready).not.toContain(t.observeTeam.editModeToggle);
+      expect(ready).not.toContain(t.observeTeam.reviewInSource);
+      expect(ready).toContain(t.observeTeam.detachLinkedGoal);
+      expect(ready).not.toMatch(/type="submit"[^>]*disabled=""/);
+      const paused = renderView({ ...props, sourceSnapshot: { ...native, goal: { status: 'paused', objective: goal } } });
+      expect(paused).toContain(goal);
+      expect(paused).toContain(t.observeTeam.linkedStates.paused);
+      expect(paused).toMatch(/type="submit"[^>]*disabled=""/);
+    }
+  });
+
+  it('masks unsubmitted drafts and incoming text when source access is lost', () => {
+    for (const sourceSnapshot of [undefined, { ...native, state: 'private' as const }, { ...native, threadId: 'other-thread' }]) {
+      const html = renderView({ t: MESSAGES.en, snapshot: { ...snapshot, runs: [] }, goal, goalSource: source, sourceSnapshot,
+        incomingGoals: [{ key: 'another', text: 'Hidden incoming draft', source }] });
+      expect(html).not.toContain(goal);
+      expect(html).not.toContain('Hidden incoming draft');
+      expect(html).toContain('disabled="">' + MESSAGES.en.observeTeam.detachLinkedGoal);
+      expect(html).toMatch(/type="submit"[^>]*disabled=""/);
+    }
+  });
+
+  it('shows the source for a paused run, queued goal, and interrupted history with their linked editing controls absent', () => {
+    const running = { ...BASE_SNAPSHOT.runs[0]!, source, status: 'paused' as const };
+    const history = { ...BASE_SNAPSHOT.runs[1]!, source, status: 'interrupted' as const, sourceChanged: true };
+    const queued = { id: 'queued-one', goal, source, supervisor: snapshot.supervisor!, workers: [] };
+    const linked = { ...snapshot, runs: [running, history], queue: [queued] };
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const html = renderView({ t, snapshot: linked, copySourceGoal: 'text', draft: linked, onQueueChange: vi.fn(), onSendGoalToSource: vi.fn() });
+      expect(html.split(t.observeTeam.linkedSource('Codex'))).toHaveLength(4);
+      expect(html).toContain(t.observeTeam.linkedInterrupted);
+      expect(html).not.toContain(`aria-label="${t.observeTeam.queueEdit}"`);
+      expect(html).not.toContain(`>${t.observeTeam.editGoal}</button>`);
+      expect(html).not.toContain(t.observeTeam.reviewInSource);
+      expect(html).toContain(t.observeTeam.resume);
+    }
   });
 });
 
@@ -639,4 +886,46 @@ describe('project goal controls', () => {
       expect(html).not.toContain(t.observeTeam.stop);
     }
   });
+});
+
+it('retains an uncertain inspector draft and requires acknowledgement before another send', () => {
+  const html = renderView({ goal: 'Inspect the latest result', onAcknowledgeDelivery: vi.fn() });
+  expect(html).toContain('Inspect the latest result');
+  expect(html).toContain(t.observedCodexNativeQueue.directUnknown);
+  expect(html).toContain(t.observedCodexNativeQueue.retryDirect);
+  expect(html).toMatch(/type="submit"[^>]*disabled=""/);
+});
+
+it('only accepts a source review receipt for the unchanged paused queue and recipients', () => {
+  const source: TeamSourceLink = { sessionId: 'watched', threadId: 'native', sourceId: 'codex', itemId: 'pending' };
+  const supervisor = BASE_SNAPSHOT.supervisor!, workers = BASE_SNAPSHOT.workers;
+  const first = { id: 'one', goal: 'Unrelated', supervisor, workers };
+  const item = { ...first, id: 'two', goal: 'Review source', source };
+  const input = { action: 'refreshQueuedSource', itemId: item.id, goal: 'Inspect changes' } as const;
+  const previous = { ...BASE_SNAPSHOT, workspaceId: 'workspace', queuePaused: true, sourceLinks: true as const,
+    queueSourceReview: true as const, queue: [first, item], routeKey: 'saved-route' };
+  const reviewed = { ...item, goal: input.goal };
+  const next = { ...previous, revision: previous.revision + 1, queue: [first, reviewed] };
+  expect(confirmsQueuedSourceReview(previous, next, input, 'workspace')).toBe(true);
+  for (const bad of [
+    { workspaceId: 'other' }, { routeKey: 'replaced' }, { queuePaused: false }, { revision: previous.revision },
+    { queueSourceReview: undefined }, { queue: [first, item] }, { queue: [reviewed, first] }, { queue: [reviewed] },
+    { queue: [{ ...first, goal: 'Unexpected edit' }, reviewed] }, { queue: [first, { ...reviewed, workers: [] }] },
+    { queue: [first, { ...reviewed, id: 'other' }] }, { queue: [first, { ...reviewed, source: { ...source, itemId: 'other' } }] },
+  ]) expect(confirmsQueuedSourceReview(previous, { ...next, ...bad }, input, 'workspace')).toBe(false);
+});
+
+it('requires a confirmed, item-specific Codex acknowledgement before dismissing a dual edit', () => {
+  const source: TeamSourceLink = { sessionId: 'watched', threadId: 'native', sourceId: 'codex', itemId: 'pending' };
+  const item = { id: 'one', goal: 'Original', source, supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const input = { action: 'editQueuedCodexSource', itemId: item.id, sourceRevision: 'a'.repeat(64), goal: 'Updated' } as const;
+  const previous = { ...BASE_SNAPSHOT, workspaceId: 'workspace', queuePaused: true, sourceLinks: true as const,
+    codexSourceEdit: true as const, queueSourceReview: true as const, queue: [item], routeKey: 'approved' };
+  const next = { ...previous, revision: previous.revision + 1, queue: [{ ...item, goal: input.goal }],
+    sourceEdit: { itemId: item.id, outcome: 'confirmed' as const } };
+  expect(confirmsQueuedSourceReview(previous, next, input, 'workspace')).toBe(true);
+  for (const sourceEdit of [undefined, { itemId: 'other', outcome: 'confirmed' as const },
+    { itemId: item.id, outcome: 'changed' as const }, { itemId: item.id, outcome: 'unknown' as const }]) {
+    expect(confirmsQueuedSourceReview(previous, { ...next, sourceEdit }, input, 'workspace')).toBe(false);
+  }
 });

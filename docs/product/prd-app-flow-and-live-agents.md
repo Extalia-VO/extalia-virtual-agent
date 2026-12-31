@@ -393,6 +393,34 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-31) · A paused Codex goal holds an active supervisor consultation and stops its timer. Verify the original goal before explicit Team resume. Local app-server and browser tests covered paused supervisor and worker replies, changed creation time, and no repeated calls.
+
+- Implemented locally (Codex, 2026-12-31) · The visible Team queue checks linked items in other watched sessions within the workspace. Review changed prompts or goals without switching sessions. One scoped read per conversation, explicit acceptance and dismissal of stale comparisons.
+
+- Implemented locally (Codex, 2026-12-31) · Review and edit a linked Codex prompt or paused goal from the paused supervisor queue. Confirm the original session, content and revision before changing the Team item. A lost acknowledgement preserves the draft for review without automatic replay.
+
+- Implemented locally (Codex, 2026-12-31) · Supervisor checks a linked source before taking a goal off the queue. Changed text can be reviewed in place with the original recipients. Two local Observe windows followed Codex edits, pauses and resumption using a temporary app server and simulated model replies. Live account behavior remains unverified.
+
+- Implemented locally (Codex, 2026-12-31) · Observe checks a reviewed goal against the original Antigravity session. Users can link an unchanged Team draft to the active goal and withdraw a verified pending text message after review. Provider fixtures exercise both paths. Account-backed delivery remains untested.
+
+- Implemented locally (Codex, 2026-12-31) · Observe reads typed Antigravity goals and Team links one active instance. Goal-only evidence leaves the queue unavailable. Tests cover replacement, cancellation, workspace conflicts and read-only status. Local Desktop and CLI message schemas and simulated browser flows passed. Live account confirmation and native goal writes remain open.
+
+- Implemented locally (Codex, 2026-12-31) · Follow an active Codex or Claude Code goal or an identifiable pending text prompt in Team. A linked draft tracks its source without replacing independent work. The host rechecks the source and recipients before dispatch, interrupts stale consultations and holds waiting work for review. Browser checks used a local Codex server and simulated model calls. Antigravity goal control and confirmation with live accounts remain open.
+
+- Implemented locally (Codex, 2026-12-31) · Antigravity reads pending user input from a bounded, identity-checked stream when a trajectory lacks queue lists. Observe rechecks the queue before sending and reconciles receipts. Team offers manual /goal review independently of a live queue. Browser checks used a simulated daemon. Direct goal status, mutations and live account confirmation remain open.
+
+- Implemented locally (2026-12-31) · Observe checks missing supervisor receipts without resending. Team lets users review a failed or interrupted text goal and place it first in the paused queue with its original recipients. Host maintenance waits through discovery and handoff. Verified in the browser with dropped replies and in Codex CLI with a simulated local provider.
+
+- Implemented locally (Codex, 2026-12-31) · Observe offers explicit Antigravity text enqueue and reviewed supervisor goal forwarding. The host checks the matching daemon, workspace, model and queue before sending and reads back the client ID and content. Local tests use a simulated daemon. Live account confirmation and native goal lifecycle support remain open.
+
+- Implemented locally (Codex, 2026-12-31) · Observe can default new text to a saved supervisor after explicit workspace opt-in. Both Team and the main composer persist goals before discovery, with a request ID and the approved recipients. Queue and history offer source review. The verified Codex owner supports confirmed removal of inactive goals. Browser and loopback checks used temporary state and synthetic model responses.
+
+- Implemented locally (Codex, 2026-12-31) · An explicit Claude queue grant lets Observe start an owned CLI stream and send follow-up text. The source view replays timestamped queue events in order. Local checks covered two installed CLI versions with a loopback model fixture, combined results and loss of acknowledgement. Knowledge graph labels leave room around the pulse origin and its visible neighbours.
+
+- Implemented locally (Codex, 2026-12-31) · Observe follows Claude Code goal receipts and can start or clear a reviewed goal through an exclusively paired idle CLI. Antigravity queue snapshots exclude inbox receipts and require evidence from the matching cascade. Native queue edits for these providers and programmatic Antigravity goal sync remain unverified.
+
+- Implemented locally (Codex, 2026-12-31) · Observe can send text to the verified active Codex queue or explicitly enqueue a consultation for the saved workspace supervisor. Paused teams can review changes to recipients. One quota-limited worker no longer blocks the team. Antigravity stops after a lost receipt. Live provider interoperability and native Claude Code and Antigravity queue edits remain unverified.
+
 - Implemented locally (Codex, 2026-12-31) · The Knowledge vault starts in 3D. Hovering or selecting a note sends a single pulse along visible links to immediate neighbours. The view respects reduced motion, manual 2D and the accessible list.
 
 - Implemented locally (Codex, 2026-12-31) · Skills can compare up to three selected saved Native sessions in one workspace. The draft builder groups repeated local actions and flags errors and missing checks. Native learning distinguishes draft-only requests, and the curator prioritizes source reads, edits and subsequent command receipts within its evidence budget. Review and activation stay separate.

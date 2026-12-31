@@ -35,6 +35,11 @@ export function resumeArguments(target: ResumeCommandTarget, archive?: ResumeArc
   }
   return [...args, target.nativeSessionId, '-'];
 }
+
+/** The explicit Claude queue grant uses a separate invocation from one-shot resumes. */
+export function claudeQueueArguments(target: ResumeCommandTarget, archive?: ResumeArchiveCommand): string[] {
+  return [...resumeArguments(target, archive), '--input-format', 'stream-json', '--replay-user-messages'];
+}
 /** Do not leak credentials belonging to unrelated providers into another CLI. */
 export function resumeEnvironment(target: ResumeCommandTarget, source: Readonly<Record<string, string | undefined>>, homeDirectory: string): Record<string, string> {
   const common = ['PATH', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TMP', 'TEMP', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'];

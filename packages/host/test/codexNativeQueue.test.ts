@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CodexNativeQueueError, readCodexNativeQueue } from '../src/codexNativeQueue.js';
+import { CodexNativeQueueError, projectCodexNativeGoal, readCodexNativeQueue } from '../src/codexNativeQueue.js';
 
 const fixtureSources = vi.hoisted(() => new Map<string, string>());
 vi.mock('node:child_process', async importOriginal => {
@@ -55,6 +55,15 @@ describe('read-only public native Codex queue', () => {
     expect(messages[3].params).toEqual({ threadId });
     expectReaped(launch.pid);
   });
+  it('keeps a valid Codex creation timestamp for distinguishing replacements without relying on usage counters', () => {
+    const goal = { threadId, objective: 'Check changes', status: 'active', updatedAt: 125, tokensUsed: 7 };
+    expect(projectCodexNativeGoal({ goal: { ...goal, createdAt: 120 } }, threadId))
+      .toEqual({ objective: goal.objective, status: 'active', codexCreatedAt: 120 });
+    for (const createdAt of [undefined, null, '121', 0, -1, 1.5, Infinity]) {
+      expect(projectCodexNativeGoal({ goal: { ...goal, createdAt } }, threadId)).not.toHaveProperty('codexCreatedAt');
+    }
+  });
+
   it('projects a native goal, an absent goal, and a malformed goal independently of the queue', async () => {
     const ready = await fixture(undefined, '', `send({id:3,result:{goal:{threadId:${JSON.stringify(threadId)},objective:'Shared task',status:'paused',path:'/private/rollout.jsonl'}}});`);
     expect((await readCodexNativeQueue(ready)).goal).toEqual({ objective: 'Shared task', status: 'paused' });

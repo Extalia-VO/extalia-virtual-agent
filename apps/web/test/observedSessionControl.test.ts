@@ -31,6 +31,40 @@ it('requires explicit action selection and never sends on mount or poll', async 
   expect(api.dispatchObservedControl).not.toHaveBeenCalled();
   model.select('capability-one'); expect(model.canSend()).toBe(true);
 });
+it('keeps the Claude CLI queue out of generic choices, route details and automatic sends', async () => {
+  const { api, model } = setup();
+  await settle();
+  const cliQueue: ObservedControlStatus['routes'][number] = {
+    route: 'official-cli-resume', state: 'ready', evidence: 'official-cli', limit: 'reviewed-cli-owner', relatedControls: [],
+    capabilities: [{ action: 'queue', available: true, capabilityId: 'reviewed-claude-queue' }],
+  };
+  const cliStart = { action: 'start', available: true, capabilityId: 'paired-cli-start' } as const;
+  api.observedControlStatus.mockResolvedValue({ ...status(), routes: [cliQueue] });
+  await model.refresh(); model.setDraft('Keep this draft');
+  expect(model.getSnapshot().phase).toBe('ready'); expect(model.getSnapshot().status?.routes).toEqual([]);
+  expect(model.canSendMessage()).toBe(false);
+  model.select('reviewed-claude-queue');
+  expect(model.canSend()).toBe(false);
+  await model.send(); await model.sendMessage();
+  expect(api.dispatchObservedControl).not.toHaveBeenCalled();
+  expect(model.getSnapshot().draft).toBe('Keep this draft');
+
+  const cli = { ...cliQueue, capabilities: [...cliQueue.capabilities, cliStart] };
+  api.observedControlStatus.mockResolvedValue({ ...status(), routes: [cli] });
+  await model.refresh();
+  expect(model.getSnapshot().status?.routes[0]?.capabilities).toEqual([cliStart]);
+  expect(cli.capabilities).toHaveLength(2);
+  model.select(''); await model.sendMessage();
+  expect(api.dispatchObservedControl).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining({ capabilityId: 'paired-cli-start' }));
+
+  const codexQueue: ObservedControlStatus['routes'][number] = {
+    route: 'codex-queue', state: 'ready', evidence: 'official-queue', limit: 'queue-receipt-only', relatedControls: [],
+    capabilities: [{ action: 'queue', available: true, capabilityId: 'native-codex-queue' }],
+  };
+  api.observedControlStatus.mockResolvedValue({ ...status(), routes: [cli, codexQueue] });
+  await model.refresh(); model.setDraft('Use the Codex queue'); await model.sendMessage();
+  expect(api.dispatchObservedControl).toHaveBeenLastCalledWith(id, expect.objectContaining({ capabilityId: 'native-codex-queue' }));
+});
 it('refreshes exact source authority before dispatch and never chooses a fallback action', async () => {
   const { api, model } = setup(); await settle(); model.setDraft('Keep'); model.select('capability-one');
   api.observedControlStatus.mockResolvedValue(status('capability-two'));

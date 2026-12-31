@@ -20,7 +20,7 @@ const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(work => work())); });
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 const settled = async (service: ObservedCliResumeService) => { await expect.poll(() => service.isBusy(), { timeout: 5000 }).toBe(false); };
-async function fixture(family: ObservedCliFamily = 'codex') {
+async function fixture(family: ObservedCliFamily = 'codex', claudeQueueLifetimeMs?: number) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'extalia-resume-'));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const executable = path.join(directory, 'official-cli');
@@ -31,19 +31,104 @@ async function fixture(family: ObservedCliFamily = 'codex') {
   const spawnMock = vi.fn((_command: string, args: readonly string[]) => {
     if (failSpawn && !args.includes('--version')) throw new Error('secret transport error');
     const child = new FakeChild();
-    if (args.includes('--version')) queueMicrotask(() => { child.emit('spawn'); child.stdout.write(`${family} 1.2.3\n`); child.close(); });
+    if (args.includes('--version')) queueMicrotask(() => { child.emit('spawn'); child.stdout.write(family === 'claude' ? '2.1.352 (Claude Code)\n' : `${family} 1.2.3\n`); child.close(); });
     else { children.push(child); queueMicrotask(() => child.emit('spawn')); }
     return child as unknown as ChildProcessWithoutNullStreams;
   });
   const options = { file: path.join(directory, 'resume.json'), homeDirectory: directory,
+    ...(claudeQueueLifetimeMs === undefined ? {} : { claudeQueueLifetimeMs }),
     env: { PATH: '', [`EXTALIA_${family.toUpperCase()}_BIN`]: executable, CODEX_API_KEY: 'codex-secret', ANTHROPIC_AUTH_TOKEN: 'claude-secret', GEMINI_API_KEY: 'gemini-secret', EXTALIA_SECRET: 'unrelated-secret' },
     checkExecutable: (file: string) => file.startsWith(directory + path.sep) ? isExecutableFile(file) : Promise.resolve(false),
     target: async () => target, archiveCommand: async () => ({ command: executable, args: ['archive-reader'] }), spawn: spawnMock as unknown as typeof spawn };
   const service = new ObservedCliResumeService(options);
-  const pair = async () => { const preview = await service.preview('observed-one'); return service.pair('observed-one', { reviewId: preview.reviewId, exclusiveOwnerConfirmed: true }); };
+  const pair = async (enableClaudeQueue?: boolean) => { const preview = await service.preview('observed-one'); return service.pair('observed-one', { reviewId: preview.reviewId, exclusiveOwnerConfirmed: true, ...(enableClaudeQueue === undefined ? {} : { enableClaudeQueue }) }); };
   const dispatch = async (operationId = 'operation-one') => service.dispatch('observed-one', { action: 'start', text: 'Continue exactly where work stopped.', operationId }, (await service.driverStatus('observed-one'))!);
   return { service, options, pair, dispatch, children, spawnMock, executable, target: () => target!, setTarget: (value: ObservedCliResumeTarget | undefined) => { target = value; }, failSpawn: () => { failSpawn = true; } };
 }
+
+describe('opt-in Claude queue', () => {
+  const id = 'observed-one';
+  const prompt = (operationId: string) => ({ action: 'queue' as const, operationId, text: `Prompt for ${operationId}` });
+  const initialize = (child: FakeChild, session_id = 'original-native-id') => child.send({ type: 'system', subtype: 'init', session_id });
+  const complete = (child: FakeChild, user_message_uuids: string[]) => child.send({ type: 'result', subtype: 'success', is_error: false,
+    session_id: 'original-native-id', user_message_uuids });
+  const streamFixture = async (lifetime?: number) => {
+    const f = await fixture('claude', lifetime);
+    f.setTarget({ ...f.target(), authorityRevision: 'reviewed-native-profile' });
+    return f;
+  };
+
+  it.each(['claudeQueueBlocked', 'claudeQueueOccupied'])('rejects a stale idle grant when %s changes', async flag => {
+    const f = await streamFixture(); await f.pair(true);
+    const grant = (await f.service.driverStatus(id))!;
+    f.setTarget({ ...f.target(), [flag]: true });
+    expect((await f.service.driverStatus(id))?.actions).toEqual(['start']);
+    await expect(f.service.dispatch(id, prompt('first'), grant)).rejects.toThrow();
+    expect(f.children).toHaveLength(0);
+    await f.service.close();
+  });
+
+  it('requires explicit consent and preserves the independently reviewed one-shot command', async () => {
+    const f = await streamFixture();
+    const preview = await f.service.preview(id);
+    expect(preview.arguments).not.toContain('--input-format');
+    expect(preview.claudeQueueArguments).toEqual(expect.arrayContaining(['--resume', 'original-native-id', '--input-format', 'stream-json', '--replay-user-messages']));
+    await f.pair();
+    expect((await f.service.driverStatus(id))?.actions).toEqual(['start']);
+    await f.pair(true);
+    expect((await f.service.driverStatus(id))?.actions).toEqual(['start', 'queue']);
+    const first = await f.dispatch();
+    expect(first.state).toBe('queued');
+    const child = f.children[0]!;
+    initialize(child); child.send({ type: 'result', subtype: 'success', is_error: false, session_id: 'original-native-id' });
+    child.close(); await settled(f.service);
+    expect(f.spawnMock.mock.calls.at(-1)?.[1]).not.toContain('--input-format');
+    await f.service.close();
+  });
+
+  it('submits later, verbatim UUID messages and settles merged results without replaying an operation', async () => {
+    const f = await streamFixture(); await f.pair(true);
+    const idle = (await f.service.driverStatus(id))!;
+    await expect(f.service.dispatch(id, { ...prompt('command'), text: '/goal test' }, idle)).rejects.toThrow('plain text');
+    const first = await f.service.dispatch(id, prompt('first'), idle);
+    expect(first).toMatchObject({ state: 'queued', messageId: expect.any(String) });
+    const child = f.children[0]!;
+    expect(await f.service.driverStatus(id)).toBeUndefined();
+    initialize(child);
+    f.setTarget({ ...f.target(), idle: false, revision: 'transcript-has-progress' });
+    const active = (await f.service.driverStatus(id))!;
+    expect(active.actions).toEqual(['queue']);
+    await expect(f.service.dispatch(id, prompt('stale-idle-capability'), idle)).rejects.toThrow('unavailable');
+    const second = await f.service.dispatch(id, prompt('second'), active);
+    expect(await f.service.dispatch(id, prompt('second'), active)).toEqual(second);
+    const third = await f.service.dispatch(id, prompt('third'), active);
+    const writes = child.input.trim().split('\n').map(line => JSON.parse(line));
+    expect(writes).toHaveLength(3);
+    expect(writes.map(row => row.uuid)).toEqual([first.messageId, second.messageId, third.messageId]);
+    for (const write of writes) expect(write).toMatchObject({ priority: 'later', client_composed: true, origin: { kind: 'human' }, session_id: 'original-native-id' });
+    complete(child, [first.messageId!]); complete(child, [second.messageId!, third.messageId!]);
+    child.close(); await settled(f.service);
+    const journal = JSON.parse(await readFile(f.options.file, 'utf8')).bindings[0].journals;
+    expect(journal.map((row: { state: string }) => row.state)).toEqual(['completed', 'completed', 'completed']);
+    expect(JSON.stringify(journal)).not.toContain('Prompt for');
+    await f.service.close();
+  });
+
+  it.each(['mismatched identity', 'EOF', 'timeout'])('fences messages after %s with no replay', async failure => {
+    const f = await streamFixture(failure === 'timeout' ? 100 : undefined); await f.pair(true);
+    const snapshot = (await f.service.driverStatus(id))!;
+    await f.service.dispatch(id, prompt('first'), snapshot);
+    const child = f.children[0]!;
+    if (failure === 'mismatched identity') initialize(child, 'different-session');
+    if (failure !== 'EOF') await expect.poll(() => child.kill.mock.calls.length).toBeGreaterThan(0);
+    child.close(); await settled(f.service);
+    expect(await f.service.status(id)).toMatchObject({ state: 'uncertain', lastOutcome: 'unknown', operationId: 'first' });
+    expect(await f.service.driverStatus(id)).toBeUndefined();
+    expect((await f.service.dispatch(id, prompt('first'), snapshot)).state).toBe('unknown');
+    expect(f.children).toHaveLength(1);
+    await f.service.close();
+  });
+});
 
 describe('reviewed official CLI resumes', () => {
   it('refuses an absent fixture CLI without probing a command from the host installation', async () => {

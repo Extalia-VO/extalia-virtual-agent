@@ -136,6 +136,8 @@ export class ObservedCodexPermissionService {
     return valid;
   }
 
+  hasPending(id: string): boolean { return this.broker.hasPending(id); }
+
   async status(id: string): Promise<CodexPermissionHookStatus> {
     const installed = await this.validate(id);
     return { ...this.broker.status(id), installed, ...(this.damaged ? { problem: 'Saved permission setup is damaged. Inspect the local metadata before changing it.' } : {}) };

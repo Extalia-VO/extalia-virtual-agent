@@ -203,20 +203,195 @@ immediately, and partial scans retry after 30 seconds while the panel is active.
 
 Save the selection separately from sending a goal. Changing the supervisor
 requires the current run to finish or stop. Earlier results keep their original
-identities. The ordinary Observe composer keeps its existing destination.
+identities. Saving a team never redirects ordinary messages to that team.
 
-A saved team opens from the matching workspace in Observe. Its supervisor can
+For an unpinned session, the composer shows the available destinations. Plain
+text can enter an active Codex turn's queue when the exact server authorizes
+an add and the local queue has no earlier pending work or pause. Attachments
+use the Extalia queue. A supervisor consultation requires choosing the saved
+team for the current workspace. The host checks the revision and recipients
+before accepting the text. If the initial reply is lost, the client checks
+the saved receipt once. An unresolved delivery keeps the draft available
+and blocks another send until the user checks the destination. There is no
+automatic retry through another provider. Claude Code queue entries are read-only.
+Antigravity requires a separate review for each eligible withdrawal.
+
+Choose **Claude CLI queue** for text in a watched Claude Code session. Review
+the separate streaming arguments and explicitly enable the queue while the
+original session is idle and under your exclusive control. Existing pairings
+retain their previous scope. This route requires a verified profile and CLI
+2.1.295 or later. Only the process started through this route can accept
+follow-ups. Extalia does not attach to an unrelated terminal or edit waiting
+items. Generic sends, handovers, commands and attachments cannot use it.
+
+The first message starts a turn. The stream accepts up to eight outstanding
+messages, drains when the pending set is empty and has a ten-minute ceiling.
+A pipe write only acknowledges transport. Match native results by message ID,
+including combined turns. On lost acknowledgement or an unresolved exit,
+inspect the source before reconciling. Never replay an uncertain submission.
+The existing pairing journal retains a maximum of 128 operations.
+
+A saved team opens from the matching workspace in Observe. Select **Use this
+supervisor for new Observe messages** and save the team to make it the
+default text destination. Existing drafts, attachments, pinned sessions
+and explicit destinations keep their targets. Changing the selected agents
+resets the opt-in in the editor. A change to saved permissions blocks a
+draft bound to the earlier team until the user chooses a destination.
+
+The workspace shortcut reads the latest run status and queue count without
+probing providers or transferring goal text. Both the Team form and composer
+submit a text goal with a unique request ID and a key bound to the saved
+recipients and workspace. Acknowledgement means durable queue admission.
+Runtime discovery and quota checks precede the first model call. A queue
+promotion does not revoke the key. Saving a policy or retiring a full
+128-entry receipt window rotates it. Both forms can verify the last 128
+admissions by workspace, original key, request ID and trimmed text after a
+restart or a policy change. This read-only check returns no goal content
+and makes no model call. If confirmation is unavailable, inspect the
+destination before retrying. Waiting and historical goals can be reviewed
+individually in the matching source session.
+
+The supervisor can
 run a consultation immediately or accept up to 20 waiting goals in order.
 Each item retains the approved supervisor and worker selection. Changes to
-the policy cannot silently redirect queued work. After interruption, failure
-or restart, waiting work needs explicit resumption. File edits require a
-separate foreground action with their own review.
+the policy cannot silently redirect queued work. To update an obsolete
+recipient list, pause the queue, compare the original and saved team, confirm
+the change for one item and resume separately. Workers with exhausted quota
+remain configured and are omitted from the current delegation choices. After interruption, failure
+or restart, waiting work needs explicit resumption. For a failed or
+interrupted text goal with recorded recipients, review the goal and original
+recipients before placing a new copy at the front of the paused queue.
+The original run records this recovery so it cannot be restored twice.
+Resume separately after checking the queue. File edits require a separate
+foreground action with their own review. Host maintenance waits for pending
+admissions, running consultations and the handoff between queued goals.
+
+**Follow in Team** links a draft to an active Codex, Claude Code or Antigravity goal
+or to an identifiable pending text prompt from Codex, Claude Code or
+Antigravity. The draft follows the original until the user detaches it or
+submits the reviewed text. An independent draft stays intact. Attachments,
+partial messages and position-only identifiers cannot be followed.
+
+Submission binds the text, recipients and source to the same receipt.
+Before removing a linked item from the head of the queue, the host checks
+the original workspace, watched session, permissions and approved text again.
+A paused, missing or changed source keeps the item in place and pauses the
+queue. The same rule applies when a previous run finishes automatically.
+
+While the Team queue is visible, check linked items in the other watched
+sessions of this workspace. One request identifies a queued item and the
+Team revision. The host resolves its original session and returns status
+and any eligible revised text for linked items in that conversation only.
+It never returns unrelated prompts, write grants or an entire transcript.
+Hidden tabs stop checking. Missing, expired or changed evidence closes a
+comparison. Opening the original session switches to its own reader.
+Reviewing an update in place keeps the current session and drafts open.
+
+A paused queue supports **Review source change** for revised text from the
+same source. Review both versions and the recipients, then accept to update
+only the text. The original admission receipt, position, item ID, source
+and recipients stay intact. A new Antigravity goal instance requires its own
+link. A stale review closes when the source or the queue changes. Other
+Observe windows use the workspace revision to refresh paused entries even
+when the count stays the same. Resume is a separate action.
+
+**Edit in Codex and Team** requires a paused Team queue and write access
+to the original Codex session. Review the original text and recipients for
+one pending plain-text prompt or one paused goal. Pausing Team leaves the
+Codex queue independent, so Codex may still consume a pending prompt.
+The host checks both revisions and reads back the native edit before
+updating Team in place. If the reply is lost, inspect both copies before
+retrying. The editor retains the draft and closes the review. Saving never
+resumes a goal, starts a run or writes to another provider.
+
+The host rechecks the source before and after each model call and every
+five seconds during longer calls. Changes to the approved text, removal
+and loss of access interrupt a running consultation and pause waiting work.
+Following a prompt leaves the original queue intact.
+
+If the same Codex goal pauses during a consultation, Team pauses the
+existing run and freezes its timer. An issued call can finish and consume
+quota. Hold its reply in memory until the user resumes the original goal
+and explicitly resumes Team. Recheck the workspace, recipients, exact
+goal and active state before continuing. A different or missing creation
+time after an earlier verified timestamp also prevents continuation.
+Codex timestamps have second precision, so replacement in the same second
+may be indistinguishable. An active state alone never resumes Team. Stop
+or a restart discards the held reply. A paused queue entry still requires
+an active source before its first dispatch.
 
 Each consultation or project edit has its own Extalia goal. Submitting it
 leaves provider goals unchanged. A user may review source text as a draft in
 the same workspace. When the original Codex server allows writes, a separate
-review and save action can set a paused native goal. Otherwise an explicit
-clipboard action prepares a /goal command for manual review. Start begins the active-time counter.
+review and save action can set a paused native goal. To replace a finished
+goal, review its removal and confirm the original objective. Active goals
+must be paused first. The owner must confirm removal and report an empty
+goal with unchanged queue entries. A new goal requires a separate save.
+
+Claude Code supplies goal status through its session journal. A manual clear
+removes the objective. An evaluated success marks it complete and a failed
+condition marks it blocked. Text resembling a command never grants access.
+A user can review a team goal and explicitly start it in the same idle,
+exclusively paired CLI session. A separate confirmation clears an active
+Claude goal. Both actions check the pairing, queue and native session again
+at dispatch. A queued receipt is provisional until the source records the
+change. When command delivery is unavailable, a clipboard action prepares
+a /goal command for manual review.
+
+For Antigravity, only the matching cascade supplies native queue entries.
+Read an explicit queue list or a complete pending-message update from
+StreamAgentStateUpdates for the same conversation and trajectory. Read
+at most 512 KiB or 1.5 seconds. Display reads allow up to 75 ms after a
+complete queue for a separate initial goal update. Enqueue and receipt
+checks skip that wait.
+Use the provider's index order. Only visible user input steps for idle
+delivery belong here. Keep next-invocation messages separate. A missing
+update, a partial index set or a count of historical steps cannot establish
+an empty queue. Items with media or scope references cannot be transferred
+to the team as plain text.
+
+A complete snapshot, a running session and a selected model on its daemon
+enable a separate text destination. Recheck the source, workspace, model,
+quota and pending Extalia work before dispatch. A changed queue invalidates
+the draft destination. Send once with the provider's when-idle strategy.
+Confirm receipt only if the same conversation reports the matching client
+message ID and text as queued or consumed. An HTTP success or a cooperative
+inbox receipt alone is insufficient. Unknown delivery retains the draft
+for inspection. Attachments stay in Extalia.
+
+To withdraw a pending text message, review its exact contents and confirm.
+Require a running session, one matching workspace, and a complete live
+stream with a unique envelope addressed to this conversation. A second
+provider list must agree. Recheck the review, permissions and queue,
+then send one `DeleteAgentMessage` with the envelope ID and recipient.
+Confirm only when the remaining messages match in order and history
+shows no consumption. Uncertain results require inspection. An action
+already started by Antigravity may continue. Never delete by position.
+
+Antigravity can also supply a typed `exa.cortex_pb.GoalState` through
+the matching stream's accumulated sections. Display active, completed or
+cancelled objectives only from that evidence. A goal alone proves nothing
+about the queue. Missing, conflicting or malformed state cannot authorize
+a consultation. Do not infer a goal from commands, rendered summaries,
+checkpoint history or text from another trajectory. Bind Team approval to
+the conversation, trajectory, start time and starting step. A replacement
+requires review even when the objective text is identical. Changed privacy
+or an inaccessible source also stops further delegation.
+
+Users may review a supervisor goal as a single Antigravity prompt. A
+separate confirmation sends only the text. The supervisor queue and goal
+state stay unchanged. A single-line objective also offers a copyable
+[/goal command](https://antigravity.google/docs/commands/goal/) for the
+original app or interactive CLI. Starting it cancels the previous goal in
+that conversation. Copying alone leaves both sides unchanged. While the
+review is open, show the matching goal status from the original session.
+An exact active match suppresses duplicate delivery and offers **Follow in
+Team**. Attaching the same text to the original draft requires an explicit
+click. Preserve a different or already linked draft. Starting or cancelling
+a goal still requires the original application.
+The native queue does not expose a verified reorder operation.
+
+Start begins the active-time counter.
 Pause freezes it and blocks new model calls, retries and writes. A submitted
 call may finish and incur usage. Resume checks the saved permissions and
 runtime availability before continuing. With the same goal it reuses the

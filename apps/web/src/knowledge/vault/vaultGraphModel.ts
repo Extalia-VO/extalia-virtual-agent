@@ -339,6 +339,9 @@ export function placeGraphLabels(candidates: readonly GraphLabelCandidate[], vie
   const rank = { focus: 0, neighbor: 1, context: 2 };
   const ordered = candidates.map((candidate, order) => ({ candidate, order }))
     .sort((a, b) => rank[a.candidate.priority] - rank[b.candidate.priority] || a.order - b.order);
+  // Reserve screen space for the pulse even after it settles. A short, stable list
+  // avoids scanning the whole vault for every label while the camera is moving.
+  const protectedNodes = ordered.slice(0, 32).filter(({ candidate }) => candidate.priority !== 'context');
   for (const { candidate } of ordered) {
     if (placed.length >= limit) break;
     const { x, y, radius, height } = candidate;
@@ -348,15 +351,25 @@ export function placeGraphLabels(candidates: readonly GraphLabelCandidate[], vie
     const anchors = [[x - width / 2, y + gap], [x + gap, y - height / 2], [x - gap - width, y - height / 2],
       [x - width / 2, y - gap - height], [x + gap, y + gap], [x - gap - width, y - gap - height],
       [x - width / 2, y + gap + height + 4], [x - width / 2, y - gap - height * 2 - 4]];
+    let fallback: PlacedGraphLabel | undefined;
     for (const [anchorX, anchorY] of anchors) {
       const left = Math.max(leftInset, Math.min(viewport.width - width - rightInset, anchorX!));
       const top = Math.max(topInset, Math.min(viewport.height - height - bottomInset, anchorY!));
       if (height > viewport.height - topInset - bottomInset) continue;
       if (placed.some(box => left < box.left + box.width + 4 && left + width + 4 > box.left
         && top < box.top + box.height + 4 && top + height + 4 > box.top)) continue;
-      placed.push({ ...candidate, width, left, top });
+      const coversNode = protectedNodes.some(({ candidate: node }) => {
+        const gap = node.radius + 4;
+        return left < node.x + gap && left + width > node.x - gap && top < node.y + gap && top + height > node.y - gap;
+      });
+      if (coversNode) {
+        if (candidate.priority === 'focus') fallback ??= { ...candidate, width, left, top };
+        continue;
+      }
+      fallback = { ...candidate, width, left, top };
       break;
     }
+    if (fallback) placed.push(fallback);
   }
   return placed;
 }

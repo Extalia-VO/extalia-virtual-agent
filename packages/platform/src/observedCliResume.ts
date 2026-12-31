@@ -6,6 +6,8 @@ export interface ObservedCliResumeStatus {
   state: ObservedCliResumeState;
   family?: ObservedCliFamily;
   pairingId?: string;
+  /** Only set after explicit approval of Claude streaming input. */
+  claudeQueueEnabled?: boolean;
   nativeSessionId?: string;
   executable?: string;
   version?: string;
@@ -32,10 +34,12 @@ export interface ObservedCliResumePreview {
   resumeModelSource?: 'profile' | 'project' | 'environment';
   /** Fixed host-selected arguments. Prompt bodies and credentials are excluded. */
   arguments: string[];
+  claudeQueueArguments?: string[];
 }
 export interface ObservedCliResumePairInput {
   reviewId: string;
   exclusiveOwnerConfirmed: boolean;
+  enableClaudeQueue?: boolean;
 }
 export interface ObservedCliResumeReconcileInput {
   operationId: string;

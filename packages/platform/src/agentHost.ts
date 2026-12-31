@@ -10,7 +10,7 @@ import { MODEL_SELECTION_GUIDE_METHODS, type ModelSelectionGuide, type ModelSele
 import type { NativeStatus } from './nativeStatus.js';
 import type { ObservedCodexStatus, ObservedCodexMessageInput, ObservedCodexAnswerInput, ObservedCodexApprovalAnswerInput, ObservedCodexSettingsInput } from './observedCodex.js';
 import type { ObservedCodexQueueStatus, ObservedCodexQueueMessageInput } from './observedCodexQueue.js';
-import type { ObservedCodexNativeQueueStatus, ObservedCodexNativeQueueMutation } from './observedCodexNativeQueue.js';
+import type { AntigravityQueueRemoval, AntigravityQueueSubmission, AntigravityQueueReceipt, ObservedCodexNativeQueueStatus, ObservedCodexNativeQueueMutation } from './observedCodexNativeQueue.js';
 import type { PromptSuggestionsStatus } from './promptSuggestions.js';
 import type { CodexPermissionHookStatus, CodexPermissionHookAnswer, CodexPermissionSetupPlan } from './codexPermissionHook.js';
 import type { PromptQueueStatus, PromptQueueChange } from './promptQueue.js';
@@ -988,7 +988,10 @@ export interface AgentHostApi extends ObservedMemoryApi {
   observedCodexNativeQueueStatus?(sessionId: string): Promise<ObservedCodexNativeQueueStatus>;
   /** Explicit, revision-bound operation on the verified Codex owner. Requires administrative bridge authority. */
   mutateObservedCodexNativeQueue?(sessionId: string, input: ObservedCodexNativeQueueMutation): Promise<ObservedCodexNativeQueueStatus>;
-  /** Read-only source native queue snapshot across supported observed harnesses (Codex and Antigravity). */
+  /** Explicit text submission to the Antigravity daemon that supplied the queue. */
+  enqueueObservedAntigravity?(sessionId: string, input: AntigravityQueueSubmission): Promise<AntigravityQueueReceipt>;
+  removeObservedAntigravity?(sessionId: string, input: AntigravityQueueRemoval): Promise<AntigravityQueueReceipt>;
+  /** Read-only source native queue snapshot across supported observed harnesses. */
   observedNativeQueueStatus?(sessionId: string): Promise<ObservedCodexNativeQueueStatus>;
   /** Transient suggestions for the last completed task; never sends a message. */
   promptSuggestions?(sessionId: string): Promise<PromptSuggestionsStatus>;
@@ -1396,7 +1399,7 @@ export const AGENT_HOST_METHODS = [
   'observedUserInputStatus', 'answerObservedUserInput',
   'observedCodexStatus', 'connectObservedCodex', 'disconnectObservedCodex', 'sendObservedCodexMessage', 'updateObservedCodexSettings', 'updateObservedAntigravitySettings', 'answerObservedCodexInput',
   'answerObservedCodexApproval',
-  'observedCodexQueueStatus', 'observedCodexNativeQueueStatus', 'mutateObservedCodexNativeQueue', 'observedNativeQueueStatus', 'setObservedCodexQueue', 'queueObservedCodexMessage',
+  'observedCodexQueueStatus', 'observedCodexNativeQueueStatus', 'mutateObservedCodexNativeQueue', 'enqueueObservedAntigravity', 'removeObservedAntigravity', 'observedNativeQueueStatus', 'setObservedCodexQueue', 'queueObservedCodexMessage',
   'promptSuggestions', 'requestPromptSuggestions',
   'promptQueueStatus', 'changePromptQueue',
   'observedCodexPermissionStatus', 'previewObservedCodexPermissionHook', 'applyObservedCodexPermissionHook', 'answerObservedCodexPermission',

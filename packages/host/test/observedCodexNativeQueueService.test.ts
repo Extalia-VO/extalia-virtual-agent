@@ -24,7 +24,7 @@ async function writableFixture() {
   const f = await fixture();
   const owner = { ...result(), ownerRevision: 'native-source-revision', goal: null };
   owner.items[0]!.editable = true;
-  const readOwner = vi.fn(async () => owner);
+  const readOwner = vi.fn(async (): Promise<CodexNativeQueueResult> => owner);
   let authorized = true;
   const mutate = vi.fn<typeof mutateCodexNativeQueue>(async (_options, _input, _revision, authorize) => {
     if (!await authorize()) throw new CodexNativeMutationError('unavailable');
@@ -108,6 +108,19 @@ async function fixture() {
 }
 
 describe('shared read-only native queue status', () => {
+  it('coalesces fresh reads without reusing the display cache', async () => {
+    const f = await fixture();
+    expect((await f.service.status(ID)).items).toEqual(result().items);
+    const pending = deferred<CodexNativeQueueResult>();
+    f.read.mockReturnValueOnce(pending.promise);
+    const requests = [f.service.status(ID, { fresh: true }), f.service.status(ID, { fresh: true })];
+    await vi.waitFor(() => expect(f.read).toHaveBeenCalledTimes(2));
+    pending.resolve({ items: [] });
+    expect((await Promise.all(requests)).map(status => status.items)).toEqual([[], []]);
+    expect((await f.service.status(ID)).items).toEqual([]);
+    expect(f.read).toHaveBeenCalledTimes(2);
+  });
+
   it('shares concurrent reads and five-second cache across views without requiring submission opt-in', async () => {
     const f = await fixture(), pending = deferred<CodexNativeQueueResult>(); f.read.mockReturnValueOnce(pending.promise);
     const views = [f.service.status(ID), f.service.status(ID), f.service.status(ID)];
@@ -206,5 +219,82 @@ describe('shared read-only native queue status', () => {
     const service = new ObservedCodexNativeQueueService({ ...f.options, env: { HOME: f.root, CODEX_HOME: f.root, EXTALIA_CODEX_BIN: path.join(f.root, 'missing'), PATH: '' } }); services.push(service);
     expect((await service.status(ID)).state).toBe('unavailable'); expect(f.read).not.toHaveBeenCalled();
     f.change({ ...f.source(), codexHome: '../wrong' }); expect((await f.service.status(ID)).state).toBe('unavailable'); expect(f.read).not.toHaveBeenCalled();
+  });
+});
+
+describe('edits from a paused supervisor queue', () => {
+  const link = { sourceId: 'codex', sessionId: ID, threadId: THREAD } as const;
+  const prompt = { ...link, itemId: 'source-one' };
+  const original = 'original waiting text';
+  const goal = 'Updated objective';
+  const live = () => true;
+  const owner = (text: string, revision: string) => ({
+    items: [{ id: prompt.itemId, text, editable: true, nonTextItems: 0 }], ownerRevision: revision,
+  });
+
+  it('edits one stable Codex prompt only once, and checks the exact readback', async () => {
+    const f = await writableFixture();
+    const before = await f.service.status(ID);
+    f.mutate.mockResolvedValue(owner(goal, 'next'));
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('confirmed');
+    expect(f.mutate).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD }),
+      { action: 'update', itemId: prompt.itemId, text: goal, revision: before.revision }, 'native-source-revision', expect.any(Function));
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('changed');
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('requires the same paused objective and never resumes or creates a goal', async () => {
+    const f = await writableFixture();
+    for (const status of ['active', 'complete', 'blocked', 'usageLimited', 'paused'] as const) {
+      f.readOwner.mockResolvedValue({ items: [], ownerRevision: status, goal: { objective: original, status } });
+      const before = await f.service.status(ID, { fresh: true });
+      f.mutate.mockResolvedValue({ items: [], ownerRevision: 'next', goal: { objective: goal, status: 'paused' } });
+      expect(await f.service.editLinked(link, original, goal, before.revision!, live)).toBe(status === 'paused' ? 'confirmed' : 'changed');
+    }
+    expect(f.mutate).toHaveBeenCalledOnce();
+    expect(f.mutate.mock.calls[0]![1]).toEqual({ action: 'saveGoal', objective: goal, revision: expect.any(String) });
+  });
+
+  it('refuses changed or unavailable owner evidence, media, and unrelated sessions before dispatch', async () => {
+    const f = await writableFixture();
+    const before = await f.service.status(ID);
+    for (const source of [{ ...prompt, sourceId: 'antigravity' as const }, { ...prompt, threadId: 'other' },
+      { ...prompt, itemId: 'other' }, link]) {
+      expect(await f.service.editLinked(source, original, goal, before.revision!, live)).toBe('changed');
+    }
+    for (const invalid of [original, '', goal + '\0', 'x'.repeat(8001), '[Attached file: file.png]']) {
+      expect(await f.service.editLinked(prompt, original, invalid, before.revision!, live)).toBe('changed');
+    }
+    f.readOwner.mockResolvedValueOnce({ items: [{ ...owner(original, 'ignored').items[0]!, nonTextItems: 1 }], ownerRevision: 'native-source-revision' });
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('changed');
+    f.readOwner.mockResolvedValueOnce(owner(original, 'new-owner'));
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('changed');
+    f.allow(false);
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('changed');
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the supervisor link inside the native owner authorization fence', async () => {
+    const f = await writableFixture();
+    const before = await f.service.status(ID);
+    let current = true;
+    f.mutate.mockImplementationOnce(async (_options, _edit, _revision, authorize) => {
+      current = false;
+      expect(await authorize()).toBe(false);
+      throw new CodexNativeMutationError('unavailable');
+    });
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, () => current)).toBe('unknown');
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['different text', 'missing item', 'lost reply', 'unconfirmed revision'])('does not confirm %s', async fault => {
+    const f = await writableFixture();
+    const before = await f.service.status(ID);
+    if (fault === 'lost reply') f.mutate.mockRejectedValueOnce(new CodexNativeMutationError('unknown'));
+    else if (fault === 'missing item') f.mutate.mockResolvedValueOnce({ items: [], ownerRevision: 'next' });
+    else f.mutate.mockResolvedValueOnce(owner(fault === 'different text' ? 'wrong goal' : goal,
+      fault === 'unconfirmed revision' ? 'native-source-revision' : 'next'));
+    expect(await f.service.editLinked(prompt, original, goal, before.revision!, live)).toBe('unknown');
+    expect(f.mutate).toHaveBeenCalledOnce();
   });
 });

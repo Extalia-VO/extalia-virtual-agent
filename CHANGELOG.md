@@ -16,6 +16,78 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.424] - 2026-12-31
+
+- Pause a running Team consultation and its timer when the linked Codex goal pauses. Retain the pending response in memory and continue the same run after explicit resume without repeating the call.
+- Recheck the original goal and recipients before continuing. A changed or missing creation timestamp after a verified reading blocks resume. Stopping or restarting discards the pending response.
+
+## [0.4.423] - 2026-12-30
+
+- Review changed prompts and goals from other watched Codex, Claude Code and Antigravity sessions in the same Team queue. Keep the current conversation and draft open while accepting a revision.
+- Check linked items together per session while the panel is visible. Close a comparison if the source changes or becomes unavailable. Acceptance still requires a fresh check of the original text and recipients.
+
+## [0.4.422] - 2026-12-30
+
+- Edit a linked Codex prompt or paused goal from the paused Team queue. Review the recipients and save both copies without moving the item or resuming work.
+- Preserve the draft when the original changes or a reply is lost. Check the updated text in Codex before updating Team and never retry an uncertain write automatically.
+
+## [0.4.421] - 2026-12-30
+
+- Keep linked supervisor goals in their queue position when the original prompt changes, pauses or becomes unavailable before dispatch. Check again at automatic handoff and on resume.
+- Open the original watched session from Team. Compare the approved and current text, review the recipients and accept a change while paused. Other open Observe windows refresh the revised queue without replacing local drafts.
+
+## [0.4.420] - 2026-12-30
+
+- Review and withdraw a verified pending Antigravity text message from Observe. Check the original queue again before reporting success. Work that already started may continue.
+- Watch a reviewed goal in its original Antigravity session. When the same goal is active, follow it in Team without duplicating the draft or sending another prompt.
+
+## [0.4.419] - 2026-12-30
+
+- Show Antigravity goals in Observe when the matching session reports active, completed or cancelled status. Keep a verified goal visible when queue data is missing.
+- Follow an active Antigravity goal in Team. Replacing the goal, even with the same wording, invalidates the original approval and stops further delegation.
+
+## [0.4.418] - 2026-12-30
+
+- Follow an active Codex or Claude Code goal or a pending text prompt in Team. Drafts track changes until submission and leave independent work intact. Antigravity prompts require stable message IDs.
+- Check the source before delegation and during long consultations. Interrupt work and hold the queue for review when the source changes, pauses or becomes inaccessible.
+
+## [0.4.417] - 2026-12-30
+
+- Observe now reads Antigravity’s pending message stream when conversation history omits the queue. It checks the conversation, order and delivery receipt, and keeps messages with attachments out of text-only delegation.
+- Review and copy a single-line Antigravity /goal command from Team even without an active queue. The review warns that starting a new goal cancels the previous one. Sending an ordinary prompt remains a separate action.
+
+## [0.4.416] - 2026-12-30
+
+- Observe and Team now check saved supervisor receipts when a reply is lost. If the host cannot confirm the original request, the draft remains available for review.
+- Review failed or interrupted text goals in Team and restore them once to the front of the paused queue with their original recipients. Host maintenance waits for the handoff between goals.
+
+## [0.4.415] - 2026-12-30
+
+- Choose the Antigravity queue in Observe for a running conversation with a verified queue and selected model. Confirm delivery by reading the message back from the same conversation. Unconfirmed messages stay in the composer for review.
+- Review a supervisor goal as one Antigravity prompt before sending. When native delivery is unavailable, copy the goal text without a command prefix.
+
+## [0.4.414] - 2026-12-30
+
+- Choose the saved workspace supervisor as the default for new Observe messages. The shortcut shows run status and waiting goals. The Team form and composer acknowledge saved text before checking providers.
+- Review individual queued or historical goals in the source session. Confirm removal of an inactive Codex goal before replacing it. The owner checks that waiting messages are unchanged.
+
+## [0.4.413] - 2026-12-30
+
+- Observe can send text and follow-ups to a Claude Code process started by Extalia after a separate queue review. Pending messages follow the original session journal even when events arrive out of order.
+- Knowledge keeps graph labels clear of the pulse origin and nearby nodes on narrow screens.
+
+## [0.4.412] - 2026-12-30
+
+- Observe follows Claude Code goal changes from the original session. Review a team goal before starting it through a paired, idle Claude CLI. Clearing an active goal requires a separate confirmation.
+- Antigravity shows pending work from the matching native queue and keeps cooperative inbox receipts separate. Reads are discarded if privacy, watching or workspace scope changes.
+- An unused Extalia queue no longer hides the available Codex queue or blocks a reviewed Claude goal. Existing waiting prompts still take precedence.
+
+## [0.4.411] - 2026-12-30
+
+- Observe can send plain text directly to the active Codex queue when the owning server permits it. Choose the saved workspace supervisor to queue a consultation from the same composer.
+- A paused team queue now lets you compare and change recipients for one goal. Workers waiting for quota no longer block eligible teammates.
+- Codex checks native receipts against the owning session. Antigravity stops after a lost acknowledgement to avoid sending a second copy.
+
 ## [0.4.410] - 2026-12-30
 
 - Knowledge opens the whole vault in 3D. Hovering or selecting a note sends one pulse along visible links to its direct neighbours. Manual 2D and list views remain available, and reduced motion disables the effect.

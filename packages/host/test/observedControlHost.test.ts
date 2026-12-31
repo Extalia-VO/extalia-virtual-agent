@@ -1,8 +1,9 @@
 import type * as childProcess from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { AGENT_HOST_METHODS, type ObservedControlStatus } from '@extalia/platform';
+import { pathToFileURL } from 'node:url';
+import { AGENT_HOST_METHODS, requiredBridgeScopeForMethod, type ObservedControlStatus } from '@extalia/platform';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAgentHost } from '../src/service.js';
 import { AttachmentStore } from '../src/attachments.js';
@@ -139,6 +140,9 @@ it.each([
       const inbox = await f.host.observedInboxStatus!(observed.id);
       expect(inbox.queued).toBe(1);
     });
+    if (sourceId === 'antigravity') {
+      expect(await f.host.observedNativeQueueStatus!(observed.id)).toEqual({ sessionId: observed.id, state: 'unavailable', items: [] });
+    }
 
     // Session-bound MCP poll_inbox retrieves and acknowledges the message using session_id without manual URL/token pairing
     const pollRes = await handleMcpJsonRpc({
@@ -151,6 +155,10 @@ it.each([
       status: 'message',
       message: { text: `Please run unit tests in ${sourceId}.` },
     });
+    if (sourceId === 'antigravity') {
+      expect((await f.host.observedInboxStatus!(observed.id)).receipts?.[0]?.state).toBe('delivered');
+      expect(await f.host.observedNativeQueueStatus!(observed.id)).toEqual({ sessionId: observed.id, state: 'unavailable', items: [] });
+    }
 
     const ackRes = await handleMcpJsonRpc({
       jsonrpc: '2.0', id: 3, method: 'tools/call',
@@ -168,7 +176,7 @@ it.each([
 });
 
 // This fake agentapi executable is a POSIX shell script.
-it.skipIf(process.platform === 'win32')('delivers observed Antigravity prompts directly via native agentapi send-message when installed', async () => {
+it.skipIf(process.platform === 'win32').each([0, 1])('records native Antigravity agentapi exit %i without duplicate delivery', async exitCode => {
   const f = await fixture();
   try {
     const binDir = path.join(f.home, '.gemini', 'antigravity', 'bin');
@@ -182,8 +190,12 @@ it.skipIf(process.platform === 'win32')('delivers observed Antigravity prompts d
       JSON.stringify({ pid: process.pid, httpPort: 63377, httpsPort: 63376, csrfToken: 'test-csrf-123' }),
     );
     await writeFile(
+      path.join(daemonDir, 'hub_63378.json'),
+      JSON.stringify({ pid: 2147483647, httpPort: 63378, csrfToken: 'test-csrf-fallback' }),
+    );
+    await writeFile(
       agentApiPath,
-      `#!/bin/sh\nprintf '{"args":["%s","%s","%s","%s"],"ls":"%s","csrf":"%s"}' "$1" "$2" "$3" "$4" "$ANTIGRAVITY_LS_ADDRESS" "$ANTIGRAVITY_CSRF_TOKEN" > ${JSON.stringify(logPath)}\n`,
+      `#!/bin/sh\nprintf '{"args":["%s","%s","%s","%s"],"ls":"%s","csrf":"%s"}\n' "$1" "$2" "$3" "$4" "$ANTIGRAVITY_LS_ADDRESS" "$ANTIGRAVITY_CSRF_TOKEN" >> ${JSON.stringify(logPath)}\nexit ${exitCode}\n`,
     );
     await chmod(agentApiPath, 0o755);
     shellFixtures.add(agentApiPath);
@@ -204,6 +216,7 @@ it.skipIf(process.platform === 'win32')('delivers observed Antigravity prompts d
     )!;
 
     expect(observed.running).toBe(true);
+    await f.host.createObservedInbox!(observed.id);
     const initialQueue = await f.host.promptQueueStatus!(observed.id);
     await f.host.changePromptQueue!(observed.id, {
       action: 'add',
@@ -213,23 +226,18 @@ it.skipIf(process.platform === 'win32')('delivers observed Antigravity prompts d
     });
 
     await vi.waitFor(async () => {
-      const recorded = JSON.parse(await readFile(logPath, 'utf8')) as { args: string[]; ls: string; csrf: string };
-      expect(recorded).toEqual({
-        args: [
-          'send-message',
-          '--title=Extalia Prompt',
-          nativeSessionId,
-          'Hello directly from Extalia composer!',
-        ],
-        ls: 'localhost:63377',
-        csrf: 'test-csrf-123',
-      });
+      const status = await f.host.promptQueueStatus!(observed.id);
+      expect(status).toMatchObject({ paused: exitCode !== 0, items: [{ state: exitCode === 0 ? 'sent' : 'unknown' }] });
     });
+    const calls = (await readFile(logPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(calls).toEqual([{
+      args: ['send-message', '--title=Extalia Prompt', nativeSessionId, 'Hello directly from Extalia composer!'],
+      ls: 'localhost:63377', csrf: 'test-csrf-123',
+    }]);
+    expect((await f.host.observedInboxStatus!(observed.id)).queued).toBe(0);
 
-    await vi.waitFor(async () => {
-      const events = await f.host.sessionEvents(observed.id);
-      expect(events.some(e => e.body.type === 'prompt.submitted' && e.body.text === 'Hello directly from Extalia composer!')).toBe(true);
-    });
+    const events = await f.host.sessionEvents(observed.id);
+    expect(events.some(e => e.body.type === 'prompt.submitted' && e.body.text === 'Hello directly from Extalia composer!')).toBe(exitCode === 0);
   } finally {
     await f.runtime.close();
   }
@@ -752,6 +760,7 @@ it('updates Antigravity model and effort, preserves queue identity across async 
       if (url.endsWith('/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory')) {
         return Response.json({
           trajectory: {
+            cascadeId: agySessionId,
             steps: [
               { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_WAITING', userInput: { items: [{ text: 'Native queued Antigravity task' }] } },
             ],
@@ -829,6 +838,105 @@ it('updates Antigravity model and effort, preserves queue identity across async 
     const redactedQueue = await f.host.observedNativeQueueStatus!(observedAgy.id);
     expect(redactedQueue.state).toBe('private');
     expect(redactedQueue.items).toEqual([]);
+  } finally {
+    await f.runtime.close();
+  }
+});
+
+it.each(['privacy', 'privacy restored', 'watch restored', 'workspace changed'])('withholds an in-flight Antigravity snapshot after %s', async change => {
+  const f = await fixture({ ANTIGRAVITY_LS_ADDRESS: 'localhost:63388', ANTIGRAVITY_CSRF_TOKEN: 'test-csrf-agy-read' });
+  let finishRead!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finishRead = resolve; });
+  try {
+    const nativeSessionId = '88888888-8888-4888-8888-888888888890';
+    const project = path.join(f.root, 'project');
+    await mkdir(project);
+    f.fetch.mockImplementation(async (input: unknown) => {
+      if (String(input).endsWith('/GetCascadeTrajectory')) return delayed;
+      throw new Error('Unexpected Antigravity request');
+    });
+    await f.runtime.hooks!.listen();
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'report_intent', arguments: { session_id: nativeSessionId, cwd: project, intent: 'Watching native queue' } },
+    }, { extaliaHome: f.data, app: 'antigravity' });
+    const source = async () => (await f.host.getState()).sessions.find(item => item.observation?.nativeSessionId === nativeSessionId);
+    await vi.waitFor(async () => { expect(await source()).toBeDefined(); });
+    const id = (await source())!.id;
+    const snapshot = f.host.observedNativeQueueStatus!(id);
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledWith(expect.stringContaining('/GetCascadeTrajectory'), expect.anything()));
+    if (change.startsWith('privacy')) {
+      await f.host.setHookPrivacy({ labelsOnly: true });
+      if (change === 'privacy restored') await f.host.setHookPrivacy({ labelsOnly: false });
+    } else if (change === 'watch restored') {
+      await f.host.setObservation(id, false);
+      await f.host.setObservation(id, true);
+    } else {
+      await f.host.saveWorkspace({ mode: 'observe', name: 'Observed project', projectLocation: project,
+        permissions: { fileWrite: 'ask', commands: 'ask' },
+      });
+      expect((await source())!.workspaceId).toBeTruthy();
+    }
+
+    finishRead(Response.json({ trajectory: { cascadeId: nativeSessionId, queuedMessages: ['Late native prompt'] } }));
+    expect(await snapshot).toEqual({ sessionId: id, state: change === 'privacy' ? 'private' : 'unavailable', items: [] });
+  } finally {
+    finishRead(Response.json({}));
+    await f.runtime.close();
+  }
+});
+
+it.each(['lost response', 'gateway error'])('pauses the Antigravity queue after a native write with %s', async failure => {
+  const f = await fixture({ ANTIGRAVITY_LS_ADDRESS: 'localhost:63388', ANTIGRAVITY_CSRF_TOKEN: 'test-csrf-agy-primary' });
+  try {
+    const daemonDir = path.join(f.home, '.gemini', 'antigravity', 'daemon');
+    await mkdir(daemonDir, { recursive: true });
+    await writeFile(path.join(daemonDir, 'ls-secondary.json'), JSON.stringify({ pid: process.pid, httpPort: 63389, csrfToken: 'test-csrf-agy-secondary' }));
+    const sends: unknown[] = [];
+    f.fetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/GetCascadeModelConfigData')) return Response.json({
+        defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M418' } },
+        clientModelConfigs: [
+          { label: 'Gemini 4 Argon (Medium)', modelId: 'gemini-4-argon-medium', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M418' } },
+        ],
+      });
+      if (url.endsWith('/GetCascadeTrajectory')) return Response.json({ status: 'CASCADE_RUN_STATUS_IDLE', trajectory: { steps: [] } });
+      if (url.endsWith('/SendUserCascadeMessage')) {
+        sends.push({ port: new URL(url).port, body: JSON.parse(String(init?.body)) });
+        if (new URL(url).port === '63389') return Response.json({});
+        if (failure === 'lost response') throw new Error('Native response was lost after the message was handed off');
+        return new Response(null, { status: 502 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    await f.runtime.hooks!.listen();
+    const nativeSessionId = '88888888-8888-4888-8888-888888888889';
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'report_intent', arguments: { session_id: nativeSessionId, intent: 'Antigravity ready' } },
+    }, { extaliaHome: f.data, app: 'antigravity' });
+    const source = async () => (await f.host.getState()).sessions.find(item => item.observation?.nativeSessionId === nativeSessionId);
+    await vi.waitFor(async () => { expect(await source()).toBeDefined(); });
+    const id = (await source())!.id;
+    await f.host.createObservedInbox!(id);
+    await f.host.updateObservedAntigravitySettings!(id, { model: 'gemini-4-argon', effort: 'medium' });
+    let queue = await f.host.promptQueueStatus!(id);
+    queue = await f.host.changePromptQueue!(id, { action: 'add', text: 'First prompt', revision: queue.revision });
+    queue = await f.host.changePromptQueue!(id, { action: 'add', text: 'Second prompt', revision: queue.revision });
+    await f.host.changePromptQueue!(id, { action: 'pause', paused: false, revision: queue.revision });
+
+    await vi.waitFor(async () => {
+      expect(await f.host.promptQueueStatus!(id)).toMatchObject({ paused: true,
+        items: [{ text: 'First prompt', state: 'unknown' }, { text: 'Second prompt', state: 'pending' }],
+      });
+    });
+    expect(sends).toEqual([{ port: '63388', body: expect.objectContaining({
+      cascadeId: nativeSessionId, items: [{ text: 'First prompt' }], deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+    }) }]);
+    expect((await f.host.observedInboxStatus!(id)).queued).toBe(0);
+    expect((await f.host.sessionEvents(id)).every(event => event.body.type !== 'prompt.submitted' || event.body.text !== 'First prompt')).toBe(true);
   } finally {
     await f.runtime.close();
   }
@@ -986,4 +1094,253 @@ it('retains thumbnail previews for attached images dispatched in observed Antigr
   } finally {
     await f.runtime.close();
   }
+});
+
+async function setupAntigravityNativeEnqueue(confirmSourceReceipt: boolean, options: { status?: string; explicitQueue?: boolean; pendingOutbox?: boolean; cascadeId?: string; extraDaemon?: boolean } = {}) {
+  const f = await fixture(options.extraDaemon ? { ANTIGRAVITY_LS_ADDRESS: 'localhost:63392', ANTIGRAVITY_CSRF_TOKEN: 'test-csrf-other' } : {});
+  const nativeSessionId = '88888888-8888-4888-8888-888888888892';
+  const daemonDir = path.join(f.home, '.gemini', 'antigravity', 'daemon');
+  await mkdir(daemonDir, { recursive: true });
+  await writeFile(path.join(daemonDir, 'ls-native-enqueue.json'), JSON.stringify({
+    pid: process.pid, httpPort: 63391, csrfToken: 'test-csrf-agy-native-enqueue',
+  }));
+  const sourceQueue: Array<{ clientMessageId: string; text: string }> = [];
+  const sentBodies: Array<Record<string, unknown>> = [];
+  f.fetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('http://localhost:63392/')) {
+      if (url.endsWith('/GetCascadeTrajectory')) return Response.json({ trajectory: { cascadeId: 'a-different-session', queuedMessages: [] } });
+      if (url.endsWith('/GetCascadeModelConfigData')) return Response.json({ clientModelConfigs: [
+        { modelId: 'unrelated-medium', modelOrAlias: { model: 'OTHER_MODEL' } },
+      ] });
+      throw new Error('Unexpected delivery to the unrelated daemon');
+    }
+    if (url.endsWith('/GetCascadeModelConfigData')) return Response.json({
+      defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M418' } },
+      clientModelConfigs: [
+        { label: 'Gemini 4 Argon (Medium)', modelId: 'gemini-4-argon-medium', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M418' }, quotaInfo: { remainingFraction: 0.9 } },
+        { label: 'Gemini 4 Argon (High)', modelId: 'gemini-4-argon-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M419' }, quotaInfo: { remainingFraction: 0.9 } },
+      ],
+    });
+    if (url.endsWith('/GetCascadeTrajectory')) return Response.json({
+      status: options.status ?? 'CASCADE_RUN_STATUS_RUNNING',
+      trajectory: { cascadeId: options.cascadeId ?? nativeSessionId, ...(options.explicitQueue === false ? {} : { queuedMessages: sourceQueue }) },
+    });
+    if (url.endsWith('/SendUserCascadeMessage')) {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sentBodies.push(body);
+      if (confirmSourceReceipt) {
+        const items = body.items as Array<{ text?: string }>;
+        sourceQueue.push({ clientMessageId: String(body.clientMessageId), text: String(items?.[0]?.text ?? '') });
+      }
+      return Response.json({});
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  await f.runtime.hooks!.listen();
+  await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'report_intent', arguments: { session_id: nativeSessionId, intent: 'Observe the native cascade' } },
+  }, { extaliaHome: f.data, app: 'antigravity' });
+  await vi.waitFor(async () => {
+    expect((await f.host.getState()).sessions.some(s => s.observation?.nativeSessionId === nativeSessionId)).toBe(true);
+  });
+  const session = (await f.host.getState()).sessions.find(s => s.observation?.nativeSessionId === nativeSessionId)!;
+  await f.host.updateObservedAntigravitySettings!(session.id, { model: 'gemini-4-argon', effort: 'medium' });
+  const outbox = await f.host.promptQueueStatus!(session.id);
+  if (options.pendingOutbox) await f.host.changePromptQueue!(session.id, { action: 'add', text: 'Wait in Extalia', revision: outbox.revision });
+  else expect(outbox.items.filter(item => item.state !== 'sent')).toHaveLength(0);
+  const status = await f.host.observedNativeQueueStatus!(session.id);
+  return { f, id: session.id, nativeSessionId, sourceQueue, sentBodies, status };
+}
+
+it('enqueues Antigravity text into the selected running cascade and confirms by matching native receipt', async () => {
+  const test = await setupAntigravityNativeEnqueue(true);
+  try {
+    expect(test.status.state).toBe('ready');
+    expect(test.status.antigravityEnqueue).toMatchObject({ model: 'gemini-4-argon-medium' });
+    const operationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const text = 'Review the open changes';
+    const receipt = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision: test.status.antigravityEnqueue!.revision, text, operationId,
+    });
+    expect(receipt).toEqual({ sessionId: test.id, threadId: test.nativeSessionId, operationId, outcome: 'confirmed' });
+    expect(test.sentBodies).toEqual([expect.objectContaining({
+      cascadeId: test.nativeSessionId,
+      clientMessageId: operationId,
+      items: [{ text }],
+      deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+      cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M418' } },
+    })]);
+    await expect(test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision: test.status.antigravityEnqueue!.revision, text, operationId,
+    })).resolves.toMatchObject({ outcome: 'unknown' });
+    expect(test.sentBodies).toHaveLength(1);
+  } finally { await test.f.runtime.close(); }
+});
+
+it('does not claim Antigravity enqueue success from an HTTP response without a matching source receipt', async () => {
+  const test = await setupAntigravityNativeEnqueue(false);
+  try {
+    const operationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const receipt = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision: test.status.antigravityEnqueue!.revision, text: 'Check the current behavior', operationId,
+    });
+    expect(receipt).toEqual({ sessionId: test.id, threadId: test.nativeSessionId, operationId, outcome: 'unknown' });
+    expect(test.sentBodies).toHaveLength(1);
+  } finally { await test.f.runtime.close(); }
+});
+
+it('rejects changed Antigravity source state and malformed or attachment-bearing direct submissions without sending', async () => {
+  const test = await setupAntigravityNativeEnqueue(true);
+  try {
+    const revision = test.status.antigravityEnqueue!.revision;
+    const invalidText = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision, text: 'Bad\0text', operationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    });
+    expect(invalidText.outcome).toBe('changed');
+    const attachmentTag = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision, text: '[Attached file: private.txt]\n\nReview this file', operationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    });
+    expect(attachmentTag.outcome).toBe('changed');
+    const attachmentPayload = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision, text: 'Review this file', operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', attachments: ['private.txt'],
+    } as never);
+    expect(attachmentPayload.outcome).toBe('changed');
+    test.sourceQueue.push({ clientMessageId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', text: 'Changed in Antigravity' });
+    const changedQueue = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision, text: 'Review the old queue', operationId: '11111111-1111-4111-8111-111111111112',
+    });
+    expect(changedQueue.outcome).toBe('changed');
+    expect(test.sentBodies).toHaveLength(0);
+  } finally { await test.f.runtime.close(); }
+});
+
+it.each([
+  ['idle cascade', { status: 'CASCADE_RUN_STATUS_IDLE' }],
+  ['missing attested queue list', { explicitQueue: false }],
+  ['different cascade identity', { cascadeId: 'different-cascade' }],
+  ['pending Extalia outbox', { pendingOutbox: true }],
+])('withholds Antigravity direct enqueue when the %s', async (_label, options) => {
+  const test = await setupAntigravityNativeEnqueue(true, options);
+  try {
+    expect(test.status.antigravityEnqueue).toBeUndefined();
+    expect(test.sentBodies).toHaveLength(0);
+  } finally { await test.f.runtime.close(); }
+});
+
+it('invalidates a previously issued Antigravity enqueue grant when the selected model changes', async () => {
+  const test = await setupAntigravityNativeEnqueue(true);
+  try {
+    const oldRevision = test.status.antigravityEnqueue!.revision;
+    await test.f.host.updateObservedAntigravitySettings!(test.id, { model: 'gemini-4-argon', effort: 'high' });
+    const receipt = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision: oldRevision, text: 'Use the old selection', operationId: '22222222-2222-4222-8222-222222222223',
+    });
+    expect(receipt.outcome).toBe('changed');
+    expect(test.sentBodies).toHaveLength(0);
+  } finally { await test.f.runtime.close(); }
+});
+
+it('selects the catalog and sends only to the daemon that owns the running conversation', async () => {
+  const test = await setupAntigravityNativeEnqueue(true, { extraDaemon: true });
+  try {
+    const grant = test.status.antigravityEnqueue!;
+    expect(grant.model).toBe('gemini-4-argon-medium');
+    const receipt = await test.f.host.enqueueObservedAntigravity!(test.id, {
+      revision: grant.revision, text: 'Use the matching conversation', operationId: '55555555-5555-4555-8555-555555555555',
+    });
+    expect(receipt.outcome).toBe('confirmed');
+    expect(test.sentBodies).toHaveLength(1);
+    expect(test.f.fetch.mock.calls.filter(([url]) => String(url).startsWith('http://localhost:63392/')
+      && String(url).endsWith('/SendUserCascadeMessage'))).toHaveLength(0);
+  } finally { await test.f.runtime.close(); }
+});
+
+async function setupAntigravityNativeRemoval(f: Awaited<ReturnType<typeof fixture>>, incompleteReadback = false) {
+  const nativeSessionId = '88888888-8888-4888-8888-888888888893';
+  const trajectoryId = 'observed-trajectory';
+  const projectDirectory = path.join(f.root, 'project');
+  await mkdir(projectDirectory);
+  const project = await realpath(projectDirectory);
+  const pending = { id: 'pending-envelope', recipient: nativeSessionId,
+    deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+    // Provider Step fixture: user input “Check the release”, client message ID q1.
+    stepPayload: 'CA6aARoaEwoRQ2hlY2sgdGhlIHJlbGVhc2WaAQJxMQ==' };
+  const deletions: unknown[] = [];
+  f.fetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/GetCascadeTrajectory')) return Response.json({
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      trajectory: { cascadeId: nativeSessionId, trajectoryId, metadata: { workspaceUris: [pathToFileURL(project).href] } },
+    });
+    if (url.endsWith('/StreamAgentStateUpdates')) {
+      const payload = Buffer.from(JSON.stringify({ update: {
+        conversationId: nativeSessionId, trajectoryId, status: 'CASCADE_RUN_STATUS_RUNNING',
+        pendingAgentMessagesUpdate: deletions.length
+          ? { totalLength: incompleteReadback ? 1 : 0, indices: [], pendingAgentMessages: [] }
+          : { totalLength: 1, indices: [0], pendingAgentMessages: [pending] },
+      } }));
+      const header = Buffer.alloc(5);
+      header.writeUInt32BE(payload.length, 1);
+      return new Response(Buffer.concat([header, payload]), { headers: { 'Content-Type': 'application/connect+json' } });
+    }
+    if (url.endsWith('/DeleteAgentMessage')) {
+      deletions.push(JSON.parse(String(init?.body)));
+      return Response.json({});
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  await f.host.saveWorkspace({ mode: 'observe', name: 'Observed project', projectLocation: project,
+    permissions: { fileWrite: 'ask', commands: 'ask' } });
+  await f.runtime.hooks!.listen();
+  await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'report_intent', arguments: { session_id: nativeSessionId, cwd: project, intent: 'Observe the native queue' } },
+  }, { extaliaHome: f.data, app: 'antigravity' });
+  const findSource = async () => (await f.host.getState()).sessions.find(s => s.observation?.nativeSessionId === nativeSessionId);
+  await vi.waitFor(async () => { expect(await findSource()).toBeDefined(); });
+  const id = (await findSource())!.id;
+  const status = await f.host.observedNativeQueueStatus!(id);
+  expect(status).toMatchObject({ state: 'ready', threadId: nativeSessionId, items: [
+    { id: 'q1', text: 'Check the release', antigravityRemoval: { revision: expect.any(String) } },
+  ] });
+  const [item] = status.items;
+  return { id, nativeSessionId, deletions, envelopeId: pending.id, input: {
+    itemId: item!.id, revision: item!.antigravityRemoval!.revision, operationId: '33333333-3333-4333-8333-333333333334',
+  } };
+}
+
+const removalDaemon = { ANTIGRAVITY_LS_ADDRESS: 'localhost:63393', ANTIGRAVITY_CSRF_TOKEN: 'test-csrf-agy-removal' };
+
+it.each([
+  { readback: 'complete', incomplete: false, outcome: 'confirmed' },
+  { readback: 'incomplete', incomplete: true, outcome: 'unknown' },
+])('reports $outcome for native Antigravity removal with $readback source readback', async ({ incomplete, outcome }) => {
+  const f = await fixture(removalDaemon);
+  try {
+    expect(AGENT_HOST_METHODS).toContain('removeObservedAntigravity');
+    expect(requiredBridgeScopeForMethod('removeObservedAntigravity')).toBe('admin');
+    const test = await setupAntigravityNativeRemoval(f, incomplete);
+    await expect(f.host.removeObservedAntigravity!(test.id, test.input)).resolves.toEqual({
+      sessionId: test.id, threadId: test.nativeSessionId, operationId: test.input.operationId, outcome,
+    });
+    expect(test.deletions).toEqual([{ messageId: test.envelopeId, recipient: test.nativeSessionId }]);
+    if (!incomplete) await expect(f.host.observedNativeQueueStatus!(test.id)).resolves.toMatchObject({ state: 'ready', items: [] });
+    expect(f.fetch.mock.calls.map(([url]) => String(url))).not.toContainEqual(expect.stringMatching(/\/(GetCascadeModelConfigData|SendUserCascadeMessage)$/));
+  } finally { await f.runtime.close(); }
+});
+
+it.each(['labels-only privacy', 'paused observation', 'pending Extalia queue'])('blocks native Antigravity removal after %s', async boundary => {
+  const f = await fixture(removalDaemon);
+  try {
+    const test = await setupAntigravityNativeRemoval(f);
+    if (boundary === 'labels-only privacy') await f.host.setHookPrivacy({ labelsOnly: true });
+    else if (boundary === 'paused observation') await f.host.setObservation(test.id, false);
+    else {
+      const queue = await f.host.promptQueueStatus!(test.id);
+      const changed = await f.host.changePromptQueue!(test.id, { action: 'add', text: 'Wait in Extalia', revision: queue.revision });
+      expect(changed.items).toMatchObject([{ text: 'Wait in Extalia', state: 'pending' }]);
+    }
+    await expect(f.host.removeObservedAntigravity!(test.id, test.input)).resolves.toMatchObject({ outcome: 'changed' });
+    expect(test.deletions).toEqual([]);
+  } finally { await f.runtime.close(); }
 });

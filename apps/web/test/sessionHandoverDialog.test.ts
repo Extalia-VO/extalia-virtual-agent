@@ -282,6 +282,22 @@ describe('handover coverage, chain and honest receipt presentation', () => {
     expect(html(p)).toContain(text.flow.reviewedMerge); expect(html(p)).toContain(text.confirm);
   });
 
+  it('keeps Claude CLI queue authority out of handover targets while retaining CLI start and the Codex queue', () => {
+    const sessionId = 'claude-session';
+    const cliQueue: ObservedControlStatus['routes'][number] = {
+      route: 'official-cli-resume', state: 'ready', evidence: 'official-cli', limit: 'reviewed-cli-owner', relatedControls: [],
+      capabilities: [{ action: 'queue', available: true, capabilityId: 'reviewed-claude-queue' }],
+    };
+    const source: ObservedControlStatus = { sessionId, state: 'ready', routes: [cliQueue] };
+    expect(handoverRouteOptions(source, sessionId)).toEqual([]);
+    source.routes = [
+      { ...cliQueue, capabilities: [...cliQueue.capabilities, { action: 'start', available: true, capabilityId: 'paired-cli-start' }] },
+      { route: 'codex-queue', state: 'ready', evidence: 'official-queue', limit: 'queue-receipt-only', relatedControls: [],
+        capabilities: [{ action: 'queue', available: true, capabilityId: 'native-codex-queue' }] },
+    ];
+    expect(handoverRouteOptions(source, sessionId).map(option => option.value)).toEqual(['paired-cli-start', 'native-codex-queue']);
+  });
+
   it('keeps first-time CLI setup visible when the selected conversation has no ready route', () => {
     const p = viewProps(); p.t = MESSAGES.en.sessionHandover; p.kind = 'observed'; p.observedId = 'claude-session';
     p.harnesses = [{ id: 'claude', label: 'Claude', sessionIds: ['claude-session'], existing: 'setup-required' }]; p.harnessId = 'claude';

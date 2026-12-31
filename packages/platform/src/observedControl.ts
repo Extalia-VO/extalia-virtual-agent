@@ -17,7 +17,7 @@ export const OBSERVED_CONTROL_ROUTES: readonly {
   { route: 'cooperative-tool', actions: ['reply-tool'], evidence: 'paired-tool', limit: 'waiting-tool-only' },
   { route: 'cooperative-inbox', actions: ['inbox-send'], evidence: 'paired-inbox', limit: 'paired-consumer-only' },
   { route: 'antigravity-native', actions: ['start'], evidence: 'native-attachment', limit: 'existing-native-owner' },
-  { route: 'official-cli-resume', actions: ['start'], evidence: 'official-cli', limit: 'reviewed-cli-owner' },
+  { route: 'official-cli-resume', actions: ['start', 'queue'], evidence: 'official-cli', limit: 'reviewed-cli-owner' },
 ];
 
 export interface ObservedControlCapability {

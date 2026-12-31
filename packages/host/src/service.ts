@@ -16,7 +16,7 @@ import { AntigravityHandoverService } from './antigravityHandoverService.js';
 import { HermesHandoverService } from './hermesHandoverService.js';
 import { discoverAntigravityHandoverEndpoint } from './antigravityEndpoint.js';
 import { buildAntigravityModelCatalog, parseAntigravityModelVariant, resolveAntigravityVariant, type AntigravityModelCatalog, type AntigravityModelConfigPayload } from './antigravityModels.js';
-import { readAntigravityNativeQueue } from './observedAntigravityNativeQueue.js';
+import { AntigravityNativeQueue, antigravityDaemonKey, antigravityOrigin, antigravityQueueOwner } from './observedAntigravityNativeQueue.js';
 import { normalizeObservedWorkspaceLinkInput, type ObservedWorkspaceLinkStatus } from '@extalia/platform';
 import { ObservedUserInputService } from './observedUserInputService.js';
 import { lstat } from 'node:fs/promises';
@@ -35,6 +35,7 @@ import {
 } from './projectProvisioning.js';
 import { ObserveTeams } from './observeTeam.js';
 import { observeTeamAdapters } from './observeTeamAdapters.js';
+import { teamSourceText, validTeamSourceLink, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { discoverHandoverHarnesses } from './handoverHarnesses.js';
 import { SessionContinuity, type ContinuitySourceSnapshot } from './sessionContinuity.js';
 import { handoverEvidence } from './handoverEvidence.js';
@@ -531,10 +532,6 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const configFile = path.join(layout.config, 'extalia.json');
   const modelGuide = new ModelGuideStore(layout.config);
   let config = decodeConfig(await readJson<Partial<HostConfig> | undefined>(configFile, undefined));
-  const observeTeams = new ObserveTeams(layout.state, id => {
-    const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
-    return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
-  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }));
   const operatingProfileStore = createOperatingProfileStore(layout.config);
   let operatingProfiles = await operatingProfileStore.list();
   let assignedProfiles = config.vaultProfiles;
@@ -736,12 +733,16 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let appearances = await loadCharacterAppearances(appearancesFile);
   const saveAppearances = () => persistence.run(() => writeJsonAtomic(appearancesFile, appearances, { mode: 0o600 }));
   const listeners = new Set<(event: ExtaliaEvent) => void>();
+  const observeTeams = new ObserveTeams(layout.state, id => {
+    const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
+    return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
+  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource);
   const idleListeners = new Set<() => void>();
   const runs = new Map<string, Run>();
   let continuityWork = 0;
   let observedWorkspaceChange = false;
   function notifyIdleListeners(): void {
-    if (closing || cliContinuationBusy() || observedMemory?.isBusy() || observedWorkspaceChange || continuityWork || persistence.isBusy || runs.size || workspaceContextReaders
+    if (closing || observeTeams.isBusy || cliContinuationBusy() || observedMemory?.isBusy() || observedWorkspaceChange || continuityWork || persistence.isBusy || runs.size || workspaceContextReaders
       || nativeStatusRefresh || nativeMemory.isBusy() || learningSchedule.isBusy || promptQueues?.isBusy) return;
     // A listener may unsubscribe and subscribe again while handling this event.
     // Iterating a live Set would revisit its replacement indefinitely.
@@ -764,6 +765,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   let observedMemory: ObservedMemory | undefined = undefined;
   let workMemory: WorkMemory | undefined = undefined;
   let observedPrivacyChanges = 0;
+  let observedPrivacyRevision = 0;
   const manualKnowledgeRequests = new Map<string, string>();
   const fannedOutLearningJobs = new Set<string>();
   const pendingGatewayFanouts = new Set<Promise<void>>();
@@ -1170,7 +1172,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!observed.observation?.projectPath || projectCanonicalPath(source.cwd) !== projectCanonicalPath(observed.observation.projectPath)) return undefined;
       const boundary = workspace ? workspaceSessionBoundaryKey(workspace.id, config.workspaces)
         : observedUnregisteredWorkspaceId(observed.observation.projectPath, id);
+      const queue = source.family === 'claude' ? observations.claudeQueueSnapshot(id) : undefined;
       return { ...source, watching: true, idle: !observed.running && !observed.pendingApprovalId,
+        ...(source.family === 'claude' ? {
+          claudeQueueBlocked: !!observed.pendingApprovalId || !!observedPrivacyChanges || !!observedWorkspaceChange || !!workspaceBoundaryMutations,
+          claudeQueueOccupied: !queue || queue.queueUnavailable === true || queue.items.length > 0,
+        } : {}),
         fingerprint: continuityDigest([source.fingerprint, control.fingerprint, boundary]),
         ...(source.authorityRevision ? { authorityRevision: continuityDigest([source.authorityRevision, control.revision]) } : {}),
         revision: continuityDigest([source.revision, control.revision]), ...(observed.model ? { model: observed.model } : {}) };
@@ -1183,11 +1190,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     changed: () => { if (!closing) notifyIdleListeners(); },
   });
-  cliContinuationBusy = () => observedCliResume.isBusy() || antigravityHandover.isBusy() || hermesHandover.isBusy();
+  const nativeAntigravity = new AntigravityNativeQueue();
+  cliContinuationBusy = () => nativeAntigravity.isBusy || observedCliResume.isBusy() || antigravityHandover.isBusy() || hermesHandover.isBusy();
   const antigravityDriver = {
     async status(id: string) {
       const target = observedControlTarget(id);
-      if (!target?.watching || target.sourceId !== 'antigravity') return undefined;
+      if (nativeAntigravity.busy(id) || !target?.watching || target.sourceId !== 'antigravity') return undefined;
       const observed = mapObservedWorkspaces(observations.summaries(), config.workspaces).find(item => item.id === id);
       if (!observed) return undefined;
       const workspace = observed.workspaceId ? config.workspaces.find(item => item.id === observed.workspaceId) : undefined;
@@ -1207,7 +1215,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async dispatch(id: string, input: { action: string; text: string; operationId: string }, snapshot: { bindingId: string; generation?: string | number }) {
       const current = await this.status(id);
       const observed = mapObservedWorkspaces(observations.summaries(), config.workspaces).find(item => item.id === id);
-      if (input.action !== 'start' || !current || !observed || current.bindingId !== snapshot.bindingId || current.generation !== snapshot.generation) throw new ObservedControlRefusal('The reviewed native Antigravity conversation changed.');
+      if (nativeAntigravity.busy(id) || input.action !== 'start' || !current || !observed || current.bindingId !== snapshot.bindingId || current.generation !== snapshot.generation) throw new ObservedControlRefusal('The reviewed native Antigravity conversation changed.');
       const scopeId = observed.workspaceId || observedUnregisteredWorkspaceId(observed.observation?.projectPath, id);
       const receipt = await antigravityHandover.sendOnce(current.bindingId, { text: input.text, operationId: input.operationId, workspaceId: scopeId }, current.generation);
       if (receipt.state === 'rejected') throw new ObservedControlRefusal('The native Antigravity conversation is not ready for this request.');
@@ -1226,7 +1234,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       await observedInboxes.create(id);
     }
   };
-  const observedAntigravitySelections = new Map<string, { model: string; effort?: Effort; modelId: string; planModel?: string; revision: number }>();
+  const observedAntigravitySelections = new Map<string, { daemonKey: string; model: string; effort?: Effort; modelId: string; planModel?: string; revision: number }>();
   const discoverAntigravityDaemons = async (): Promise<Array<{ lsAddress: string; csrfToken: string; alive: boolean; mtimeMs: number }>> => {
     const importHome = options.importHome ?? homeDirectory;
     const roots = resolveAgentLocations({ env, homeDirectory: importHome });
@@ -1266,13 +1274,94 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return discovered;
   };
-  const fetchAntigravityCatalog = async (sessionId: string, sessionModel?: string): Promise<AntigravityModelCatalog | undefined> => {
+  const antigravityQueueScope = async (id: string) => {
+    const target = observedControlTarget(id);
+    if (!target?.watching || target.sourceId !== 'antigravity' || observations.labelsOnly()) return;
+    const privacyRevision = observedPrivacyRevision;
+    const workspaces = config.workspaces;
+    const model = observedAntigravitySelections.get(id);
+    const session = mapObservedWorkspaces(observations.summaries(), workspaces).find(item => item.id === id);
+    const workspace = workspaces.find(item => item.id === session?.workspaceId);
+    const location = session?.observation?.projectPath ?? workspace?.projectLocation;
+    const canRead = () => {
+      const current = observedControlTarget(id);
+      return !closing && !observations.labelsOnly() && !observedPrivacyChanges && observedPrivacyRevision === privacyRevision
+        && !observedWorkspaceChange && !workspaceBoundaryMutations && workspaces === config.workspaces
+        && current?.watching === true && current.sourceId === target.sourceId
+        && current.nativeSessionId === target.nativeSessionId && current.fingerprint === target.fingerprint && current.revision === target.revision
+        && observations.resolveWatchedSessionId('antigravity', target.nativeSessionId) === id;
+    };
+    if (!canRead()) return;
+    const daemons = await discoverAntigravityDaemons();
+    if (!canRead()) return;
+    const canSend = () => {
+      const session = observations.summaries().find(item => item.id === id);
+      return canRead() && !observations.hasPendingApproval(id) && !antigravityHandover.isBusy()
+        && session?.observation?.status === 'watching' && !session.pendingApprovalId && !!promptQueues && !promptQueues.hasUnfinished(id)
+        && observedReplies.status(id).state !== 'waitingForReply' && observedAntigravitySelections.get(id) === model;
+    };
+    return { sessionId: id, nativeSessionId: target.nativeSessionId, canRead, canSend, daemons, model,
+      workspaceUri: location ? pathToFileURL(projectCanonicalPath(location) ?? location).href : undefined,
+      boundary: continuityDigest([target.fingerprint, target.revision, privacyRevision, workspace]),
+      fetchFn: (options.fetch as typeof fetch | undefined) ?? fetch };
+  };
+  function teamSourceScope(workspaceId: string, link: TeamSourceLink): string | undefined {
+    if (closing || observedPrivacyChanges || observations.labelsOnly() || observedWorkspaceChange || workspaceBoundaryMutations) return;
+    const id = link.sessionId;
+    const source = observedControlTarget(id);
+    if (!source?.watching || source.sourceId !== link.sourceId || source.nativeSessionId !== link.threadId
+      || observations.resolveWatchedSessionId(link.sourceId, link.threadId) !== id
+      || observations.hasPendingApproval(id) || link.sourceId === 'codex' && observedCodexPermissions.hasPending(id)) return;
+    const observed = observations.summaries().find(item => item.id === id);
+    if (!observed || observed.pendingApprovalId || observed.observation?.status !== 'watching') return;
+    const workspace = config.workspaces.find(item => item.id === workspaceId && item.profileId === config.profile.id);
+    if (!workspace || observedWorkspaceResolution(observed, config.workspaces).workspaceId !== workspaceId) return;
+    return continuityDigest([source, observed.observation.workspaceLink, observedPrivacyRevision, workspaceChangeRevision,
+      config.profile.id, workspace.permissions, workspaceSessionBoundaryKey(workspaceId, config.workspaces)]);
+  }
+  async function editTeamCodexSource(workspaceId: string, source: TeamSourceLink, original: string, goal: string,
+    revision: string, queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex') return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    const current = () => queueCurrent() && teamSourceScope(workspaceId, source) === scope;
+    return observedCodexNativeQueue.editLinked(source, original, goal, revision, current);
+  }
+  async function teamSourceCurrent(workspaceId: string, link: TeamSourceLink, goal: string): Promise<boolean> {
+    return teamSourceText(link, await readTeamSource(workspaceId, link)) === goal;
+  }
+  async function readTeamSource(workspaceId: string, link: TeamSourceLink): Promise<ObservedCodexNativeQueueStatus | undefined> {
+    if (!validTeamSourceLink(link)) return;
+    const scope = teamSourceScope(workspaceId, link);
+    if (scope === undefined) return;
+    const current = () => teamSourceScope(workspaceId, link) === scope;
+    const { sessionId, threadId } = link;
+    let status: ObservedCodexNativeQueueStatus | undefined;
+    if (link.sourceId === 'codex') {
+      status = await observedCodexNativeQueue.status(sessionId, { fresh: true });
+    } else if (link.sourceId === 'claude-code') {
+      const snapshot = observations.claudeQueueSnapshot(sessionId, { fresh: true });
+      if (snapshot) status = { sessionId, threadId, state: 'ready', ...snapshot };
+    } else {
+      const native = await antigravityQueueScope(sessionId);
+      if (!native || !current() || !native.canRead()) return;
+      status = await nativeAntigravity.status({ ...native, canRead: () => current() && native.canRead() });
+      if (!native.canRead()) return;
+    }
+    return current() ? status : undefined;
+  }
+  const fetchAntigravityCatalog = async (sessionId: string, sessionModel?: string): Promise<(AntigravityModelCatalog & { daemonKey: string }) | undefined> => {
     const daemons = await discoverAntigravityDaemons();
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
     const selected = observedAntigravitySelections.get(sessionId);
-    for (const daemon of daemons) {
+    const scope = daemons.length > 1 ? await antigravityQueueScope(sessionId) : undefined;
+    const owner = scope && await antigravityQueueOwner(scope);
+    if (scope && !scope.canRead()) return;
+    for (const daemon of owner ? [owner] : daemons) {
       try {
+        if (!antigravityOrigin(daemon)) continue;
         const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`, {
+          redirect: 'error',
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1285,7 +1374,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (!response.ok) continue;
         const payload = (await response.json()) as AntigravityModelConfigPayload;
         const catalog = buildAntigravityModelCatalog(payload, sessionModel, selected);
-        if (catalog.models.length > 0) return catalog;
+        if (catalog.models.length > 0 && !response.redirected) return { ...catalog, daemonKey: antigravityDaemonKey(daemon) };
       } catch { /* try next daemon */ }
     }
     return undefined;
@@ -1532,11 +1621,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         ...(native?.settingsDelivery === 'unknown' ? { uncertain: true } : {}) },
     };
   };
-  const sendAntigravityAgentApiMessage = async (nativeSessionId: string, text: string): Promise<boolean> => {
-    if (!nativeSessionId || !text.trim()) return false;
+  type AntigravityPromptDelivery = 'sent' | 'unknown' | 'not-attempted';
+  const sendAntigravityAgentApiMessage = async (nativeSessionId: string, text: string, stillAuthorized: () => boolean): Promise<AntigravityPromptDelivery> => {
+    if (!nativeSessionId || !text.trim()) return 'not-attempted';
     const importHome = options.importHome ?? homeDirectory;
     const roots = resolveAgentLocations({ env, homeDirectory: importHome });
-    if (roots.problems?.antigravity) return false;
+    if (roots.problems?.antigravity) return 'not-attempted';
     const geminiRoot = path.join(importHome, '.gemini');
     const antigravityRoot = roots.antigravityHome;
     const candidates = [
@@ -1566,32 +1656,38 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     for (const candidate of candidates) {
       if (!(await isExecutable(candidate))) continue;
       for (const spawnEnv of envConfigs) {
-        const delivered = await new Promise<boolean>(resolve => {
+        if (!stillAuthorized()) return 'not-attempted';
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(candidate, ['send-message', '--title=Extalia Prompt', nativeSessionId, text], {
+            env: spawnEnv, stdio: 'ignore', windowsHide: true, shell: false,
+          });
+        } catch { continue; }
+        return new Promise<AntigravityPromptDelivery>(resolve => {
           let settled = false;
-          const finish = (ok: boolean) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
-          let child: ReturnType<typeof spawn>;
-          try {
-            child = spawn(candidate, ['send-message', '--title=Extalia Prompt', nativeSessionId, text], {
-              env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false,
-            });
-          } catch { finish(false); return; }
-          const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } finish(false); }, 5000);
-          child.once('error', () => finish(false));
-          child.once('close', (code, signal) => finish(code === 0 && signal === null));
+          const finish = (outcome: AntigravityPromptDelivery) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(outcome);
+          };
+          const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } finish('unknown'); }, 5000);
+          child.once('error', () => finish('unknown'));
+          child.once('close', (code, signal) => finish(code === 0 && signal === null ? 'sent' : 'unknown'));
         });
-        if (delivered) return true;
       }
     }
-    return false;
+    return 'not-attempted';
   };
   const isAntigravityCascadeRunning = async (nativeSessionId: string): Promise<boolean> => {
     if (!nativeSessionId) return false;
     const daemons = await discoverAntigravityDaemons();
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
     for (const daemon of daemons) {
+      if (!antigravityOrigin(daemon)) continue;
       try {
         const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory`, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             'Connect-Protocol-Version': '1',
@@ -1600,8 +1696,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           body: JSON.stringify({ cascadeId: nativeSessionId }),
           signal: AbortSignal.timeout(1500),
         });
-        if (!response.ok) continue;
-        const payload = await response.json() as { status?: unknown };
+        if (!response.ok || response.redirected) continue;
+        const payload = await response.json() as { status?: unknown; cascadeId?: unknown; trajectory?: { cascadeId?: unknown } };
+        if (payload.cascadeId !== undefined && payload.cascadeId !== nativeSessionId
+          || payload.trajectory?.cascadeId !== undefined && payload.trajectory.cascadeId !== nativeSessionId) continue;
         if (typeof payload?.status === 'string' && payload.status.length > 0) {
           return payload.status !== 'CASCADE_RUN_STATUS_IDLE';
         }
@@ -1610,35 +1708,37 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return false;
   };
-  const sendAntigravityDirectCascadeMessage = async (sessionId: string, nativeSessionId: string, text: string): Promise<boolean> => {
+  const sendAntigravityDirectCascadeMessage = async (sessionId: string, nativeSessionId: string, text: string, stillAuthorized: () => boolean): Promise<AntigravityPromptDelivery> => {
     const selected = observedAntigravitySelections.get(sessionId);
-    if (!nativeSessionId || !text.trim() || !selected?.planModel) return false;
-    const daemons = await discoverAntigravityDaemons();
+    if (!nativeSessionId || !text.trim() || !selected?.planModel) return 'not-attempted';
+    const daemon = (await discoverAntigravityDaemons()).find(item => antigravityDaemonKey(item) === selected.daemonKey);
+    if (!daemon || !antigravityOrigin(daemon) || !stillAuthorized()) return 'not-attempted';
     const fetchFn = (options.fetch as typeof fetch | undefined) ?? fetch;
-    for (const daemon of daemons) {
-      try {
-        const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Connect-Protocol-Version': '1',
-            'x-codeium-csrf-token': daemon.csrfToken,
-          },
-          body: JSON.stringify({
-            cascadeId: nativeSessionId,
-            items: [{ text }],
-            cascadeConfig: { plannerConfig: { planModel: selected.planModel } },
-            clientMessageId: randomUUID(),
-            deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
-            messageOrigin: 'AGENT_MESSAGE_ORIGIN_SDK_EXECUTABLE',
-            metadata: {},
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (response.ok) return true;
-      } catch { /* try next daemon or fall back cleanly */ }
+    try {
+      const response = await fetchFn(`http://${daemon.lsAddress}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': daemon.csrfToken,
+        },
+        body: JSON.stringify({
+          cascadeId: nativeSessionId,
+          items: [{ text }],
+          cascadeConfig: { plannerConfig: { planModel: selected.planModel } },
+          clientMessageId: randomUUID(),
+          deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+          messageOrigin: 'AGENT_MESSAGE_ORIGIN_SDK_EXECUTABLE',
+          metadata: {},
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.ok ? 'sent' : 'unknown';
+    } catch {
+      // The daemon may have accepted the message before the response was lost.
+      return 'unknown';
     }
-    return false;
   };
   interface PreparedObservedAttachments {
     text: string;
@@ -1768,6 +1868,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const dispatchCooperativeObservedMessage = async (id: string, text: string, bound?: readonly PromptAttachment[]): Promise<'sent' | 'unknown' | 'unavailable'> => {
     const target = observations.controlTarget(id);
     if (closing || !target?.watching || !isCooperativeObservedSource(target.sourceId)) return 'unknown';
+    const labelsOnly = observations.labelsOnly();
     const prepared = await prepareObservedAttachmentText(id, text, bound);
     if (!prepared) return 'unavailable';
     const fullText = prepared.text;
@@ -1780,8 +1881,23 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         return 'sent';
       }
     }
-    if (target.sourceId === 'antigravity' && (await sendAntigravityDirectCascadeMessage(id, target.nativeSessionId, fullText)
-      || await sendAntigravityAgentApiMessage(target.nativeSessionId, fullText))) {
+    let nativeDelivery: AntigravityPromptDelivery = 'not-attempted';
+    if (target.sourceId === 'antigravity') {
+      const selection = observedAntigravitySelections.get(id);
+      const stillAuthorized = () => {
+        const current = observedControlTarget(id);
+        return current?.watching === true && current.sourceId === 'antigravity' && current.nativeSessionId === target.nativeSessionId
+          && current.fingerprint === target.fingerprint && current.revision === target.revision
+          && observedAntigravitySelections.get(id) === selection
+          && !observedPrivacyChanges && labelsOnly === observations.labelsOnly()
+          && observations.resolveWatchedSessionId('antigravity', target.nativeSessionId) === id;
+      };
+      nativeDelivery = await sendAntigravityDirectCascadeMessage(id, target.nativeSessionId, fullText, stillAuthorized);
+      if (nativeDelivery === 'not-attempted' && stillAuthorized()) nativeDelivery = await sendAntigravityAgentApiMessage(target.nativeSessionId, fullText, stillAuthorized);
+      if (nativeDelivery === 'unknown') return 'unknown';
+      if (nativeDelivery === 'not-attempted' && !stillAuthorized()) return 'unknown';
+    }
+    if (nativeDelivery === 'sent') {
       await finalizeObservedAttachments(id, prepared);
       await observations.receiveHook({
         app: 'antigravity',
@@ -1915,7 +2031,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const antigravityBusy = controlTarget.sourceId === 'antigravity' && activeWatching
           ? await isAntigravityCascadeRunning(controlTarget.nativeSessionId)
           : false;
-        const steering = activeWatching && (current?.running || antigravityBusy)
+        const steering = activeWatching && !nativeAntigravity.busy(id) && (current?.running || antigravityBusy)
           ? { identity: JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId]),
             send: (text: string, bound?: readonly PromptAttachment[]) => dispatchCooperativeObservedMessage(id, text, bound) }
           : undefined;
@@ -1927,7 +2043,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           available: true,
           // Hold Antigravity prompts as pending in Extalia while the native cascade is running
           // so reorder/edit/delete stay actionable; cooperative mailboxes without a busy daemon still accept immediately.
-          ready: activeWatching && !antigravityBusy,
+          ready: activeWatching && !antigravityBusy && !nativeAntigravity.busy(id),
           maxTextLength: 16_000,
           persist: !observations.labelsOnly(),
           supportsAttachments: true,
@@ -4102,7 +4218,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           if (!observations.has(destinationId)) throw userError('Choose an existing observed conversation.');
           await ensureCooperativeObservedInbox(destinationId);
           const controls = await observedControls.status(destinationId);
-          const route = controls.routes.find(item => item.capabilities.some(capability => capability.available && capability.capabilityId === target.capabilityId));
+          const route = controls.routes.find(item => item.capabilities.some(capability => capability.available
+            && capability.capabilityId === target.capabilityId && !(item.route === 'official-cli-resume' && capability.action === 'queue')));
           if (!route) throw userError('That conversation has no current send capability. Refresh its controls or prepare a manual handover.');
           const observed = observations.summaries().find(item => item.id === destinationId)!;
           return { revision: continuityDigest([destination.revision, controls.bindingId, route, target.capabilityId]),
@@ -4893,6 +5010,30 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       assertHostOpen();
       return observedCodexNativeQueue.mutate(id, input);
     },
+    async enqueueObservedAntigravity(id, input) {
+      assertHostOpen();
+      const target = observedControlTarget(id);
+      const scope = await antigravityQueueScope(id);
+      if (!scope) return { sessionId: id, threadId: target?.sourceId === 'antigravity' ? target.nativeSessionId : '',
+        operationId: input?.operationId, outcome: 'changed' };
+      try {
+        const receipt = await nativeAntigravity.enqueue(scope, input);
+        if (receipt.outcome !== 'changed') followupSuggestions.invalidate(id);
+        return receipt;
+      } finally { if (!closing) notifyIdleListeners(); }
+    },
+    async removeObservedAntigravity(id, input) {
+      assertHostOpen();
+      const target = observedControlTarget(id);
+      const scope = await antigravityQueueScope(id);
+      if (!scope) return { sessionId: id, threadId: target?.sourceId === 'antigravity' ? target.nativeSessionId : '',
+        operationId: input?.operationId, outcome: 'changed' };
+      try {
+        const receipt = await nativeAntigravity.remove(scope, input);
+        if (receipt.outcome !== 'changed') followupSuggestions.invalidate(id);
+        return receipt;
+      } finally { if (!closing) notifyIdleListeners(); }
+    },
     async observedNativeQueueStatus(id) {
       assertHostOpen();
       const target = observations.controlTarget(id);
@@ -4905,16 +5046,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           : { sessionId: id, state: 'unavailable', items: [] };
       }
       if (target.sourceId === 'antigravity') {
-        const daemons = await discoverAntigravityDaemons();
-        return readAntigravityNativeQueue({
-          sessionId: id,
-          nativeSessionId: target.nativeSessionId,
-          watching: target.watching,
-          labelsOnly: observations.labelsOnly(),
-          daemons,
-          inbox: observedInboxes.status(id),
-          fetchFn: (options.fetch as typeof fetch | undefined) ?? fetch,
-        });
+        const scope = await antigravityQueueScope(id);
+        const snapshot = scope && await nativeAntigravity.status(scope);
+        if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
+        return scope?.canRead() && snapshot ? snapshot : { sessionId: id, state: 'unavailable', items: [] };
       }
       return { sessionId: id, state: 'unsupported', items: [] };
     },
@@ -5159,7 +5294,12 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (!target?.watching || target.sourceId !== 'antigravity') throw userError('Watch an Antigravity conversation before changing its model or effort.');
       if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) throw userError('Choose an Antigravity model or effort.');
       const currentSummary = observations.summaries().find(item => item.id === id);
+      const selection = observedAntigravitySelections.get(id);
       const catalog = await fetchAntigravityCatalog(id, currentSummary?.model);
+      const current = observedControlTarget(id);
+      if (!current?.watching || current.sourceId !== target.sourceId || current.nativeSessionId !== target.nativeSessionId
+        || current.revision !== target.revision || current.fingerprint !== target.fingerprint || selection !== observedAntigravitySelections.get(id))
+        throw userError('The Antigravity session changed. Review the selected model again.');
       if (!catalog || !catalog.models.length) throw userError('Antigravity model catalog is unavailable.');
       const previous = observedAntigravitySelections.get(id);
       const requestedModel = typeof rawInput.model === 'string' && rawInput.model.trim() ? rawInput.model.trim() : previous?.model ?? catalog.defaultModel;
@@ -5182,6 +5322,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       const variant = resolveAntigravityVariant(catalog, requestedModel, nextEffort);
       if (!variant) throw userError('Choose one of the available Antigravity models.');
       observedAntigravitySelections.set(id, {
+        daemonKey: catalog.daemonKey,
         model: variant.baseModel,
         ...(variant.effort ? { effort: variant.effort } : {}),
         modelId: variant.modelId,
@@ -7561,7 +7702,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async setHookPrivacy(privacyOptions) {
       assertHostOpen();
       const changingContent = privacyOptions?.labelsOnly !== undefined;
-      if (changingContent) observedPrivacyChanges++;
+      if (changingContent) { observedPrivacyChanges++; observedPrivacyRevision++; }
       const stoppingLearning = changingContent ? learningSchedule.yieldForForeground() : Promise.resolve();
       void stoppingLearning.catch(() => undefined);
       if (privacyOptions?.labelsOnly === true) observedCodex.setSuggestionsPrivacy(true);
@@ -8120,7 +8261,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   await generalSchedules.initialize();
 
   const isNonPersistenceRestoreBusy = () =>
-    learningAdmissions.isBusy
+    observeTeams.isBusy || learningAdmissions.isBusy
     || antigravityHandover.isBusy()
     || hermesHandover.isBusy()
     || observedCliResume.isBusy()
@@ -8136,7 +8277,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     || workspaceContextReaders > 0
     || nativeStatusRefresh !== undefined
     || nativeMemory.isBusy()
-    || !!promptQueues?.isBusy
+    || !!promptQueues?.isBusy || nativeAntigravity.isBusy
     || operatingMutations > 0
     || workspaceBoundaryMutations > 0
     || connectionChanges.size > 0
@@ -8677,7 +8818,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     host,
     worktrees: worktreeApi,
     hooks: ingest,
-    isBusy: () => learningAdmissions.isBusy || antigravityHandover.isBusy() || hermesHandover.isBusy() || observedCliResume.isBusy() || Boolean(observedMemory?.isBusy()) || Boolean(workMemory?.isBusy()) || Boolean(generalSchedules?.isBusy) || pendingGatewayFanouts.size > 0 || pendingScheduleSettlementWork.size > 0 || observedWorkspaceChange || continuityWork > 0 || learningSchedule.isBusy || persistence.isBusy || runs.size > 0 || workspaceContextReaders > 0 || nativeStatusRefresh !== undefined || nativeMemory.isBusy() || !!promptQueues?.isBusy,
+    isBusy: () => observeTeams.isBusy || learningAdmissions.isBusy || nativeAntigravity.isBusy || antigravityHandover.isBusy() || hermesHandover.isBusy() || observedCliResume.isBusy() || Boolean(observedMemory?.isBusy()) || Boolean(workMemory?.isBusy()) || Boolean(generalSchedules?.isBusy) || pendingGatewayFanouts.size > 0 || pendingScheduleSettlementWork.size > 0 || observedWorkspaceChange || continuityWork > 0 || learningSchedule.isBusy || persistence.isBusy || runs.size > 0 || workspaceContextReaders > 0 || nativeStatusRefresh !== undefined || nativeMemory.isBusy() || !!promptQueues?.isBusy,
     onIdle(listener) {
       if (closing) return () => undefined;
       idleListeners.add(listener);

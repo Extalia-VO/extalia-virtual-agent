@@ -34,6 +34,8 @@ export interface ParseContext {
 }
 
 export interface NativeParseResult {
+  /** Observed Claude goal receipt. Null means an explicit clear, absence means unknown. */
+  claudeGoal?: { objective: string; status: 'active' | 'complete' | 'blocked'; truncated?: boolean } | null;
   /** Journal evidence only. Never import queued work into a conversation or replay it. */
   claudeQueue?: { id: string; text: string; nonTextItems: number; truncated?: boolean }[];
   userInput?: CodexUserInputEvidence;
@@ -419,13 +421,39 @@ export function claudeAnchor(text: string): string | undefined {
   return undefined;
 }
 
+// A slash command is a request, never confirmation. Claude records both manual
+// clearance and successful evaluation as met=true. Only the former is a sentinel.
+function claudeGoal(rows: RecordValue[], nativeId: string, branch?: Set<string>): NativeParseResult['claudeGoal'] {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (row.type !== 'attachment' || row.sessionId !== nativeId || row.agentId || row.isSidechain === true
+      || (branch && !branch.has(str(row.uuid)))) continue;
+    const receipt = obj(row.attachment);
+    if (receipt.type !== 'goal_status') continue;
+    // Never fall back to an older objective after a newer malformed receipt.
+    if (typeof receipt.met !== 'boolean' || typeof receipt.condition !== 'string' || !receipt.condition.trim()
+      || receipt.condition.includes('\0') || (receipt.sentinel !== undefined && typeof receipt.sentinel !== 'boolean')
+      || (receipt.failed !== undefined && typeof receipt.failed !== 'boolean')
+      || (receipt.failed && (receipt.met || receipt.sentinel))) return;
+    if (receipt.met && receipt.sentinel) return null;
+    const objective = safeText(receipt.condition, 16_000);
+    if (!objective.trim()) return;
+    return { objective, status: receipt.failed ? 'blocked' : receipt.met ? 'complete' : 'active',
+      ...(objective !== receipt.condition ? { truncated: true } : {}) };
+  }
+}
+
 /** Replay only a complete, session-bound Claude queue journal. A missing payload stays opaque. */
 function claudeQueue(rows: RecordValue[], nativeId: string): NativeParseResult['claudeQueue'] {
   const pending: { id: string; content?: string }[] = [];
-  let seen = false;
-  for (const [index, row] of rows.entries()) {
-    if (row.type !== 'queue-operation' || row.sessionId !== nativeId || row.isSidechain === true || row.agentId) continue;
-    seen = true;
+  // Claude can flush a later enqueue to disk before its initial enqueue/dequeue.
+  // Use source time when complete; keep original positions for equal timestamps and IDs.
+  const journal = rows.flatMap((row, index) => row.type === 'queue-operation' && row.sessionId === nativeId
+    && row.isSidechain !== true && !row.agentId ? [{ row, index, at: toEpochMs(row.timestamp) }] : []);
+  if (!journal.length) return;
+  if (journal.every(entry => entry.at !== undefined)) journal.sort((a, b) => a.at! - b.at! || a.index - b.index);
+  else if (journal.some(entry => entry.at !== undefined)) return;
+  for (const { row, index } of journal) {
     const content = typeof row.content === 'string' ? row.content : undefined;
     switch (row.operation) {
       case 'enqueue':
@@ -444,7 +472,6 @@ function claudeQueue(rows: RecordValue[], nativeId: string): NativeParseResult['
       default: return;
     }
   }
-  if (!seen) return;
   return pending.map(({ id, content }) => {
     const text = safeText(content, 4000);
     return { id, text, nonTextItems: 0, ...(text !== content && content !== undefined ? { truncated: true } : {}) };
@@ -541,8 +568,12 @@ export function parseClaude(text: string, context: ParseContext): NativeParseRes
   }
   const contextUsage = usedTokens !== undefined ? { usedTokens, compactions } : undefined;
   const result = finish(context, nativeId, drafts, diagnostics, { path: selected[0]?.cwd, start: selected[0]?.timestamp, customTitle, parser: 'claude-jsonl', ...(leadModel ? { model: leadModel } : {}), ...(contextUsage ? { context: contextUsage } : {}) }, steps);
-  const pending = result.session && !diagnostics.some(line => /invalid|malformed|skipped/i.test(line)) ? claudeQueue(rows, nativeId) : undefined;
-  if (pending) result.claudeQueue = pending;
+  if (result.session && !diagnostics.some(line => /invalid|malformed|skipped/i.test(line))) {
+    const pending = claudeQueue(rows, nativeId);
+    if (pending) result.claudeQueue = pending;
+    const goal = claudeGoal(rows, nativeId, branch);
+    if (goal !== undefined) result.claudeGoal = goal;
+  }
   return result;
 }
 

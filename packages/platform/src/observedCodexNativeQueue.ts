@@ -1,4 +1,4 @@
-/** Codex's persisted queue, separate from Extalia's outbox. */
+/** Provider queue snapshots, separate from Extalia's outbox. */
 export interface ObservedCodexNativeQueueItem {
   id: string;
   text: string;
@@ -7,10 +7,16 @@ export interface ObservedCodexNativeQueueItem {
   attachments?: { kind: 'image' | 'audio' | 'skill' | 'file'; name?: string; thumbnail?: string }[];
   truncated?: boolean;
   editable?: boolean;
+  /** Only present for an individually identified pending Antigravity message. */
+  antigravityRemoval?: { revision: string };
 }
 export interface ObservedCodexNativeGoal {
+  /** Codex creation time in seconds. A change invalidates continuity. Equality alone cannot authorize resume. */
+  codexCreatedAt?: number;
+  /** Provider goal instance. Stable across continuations, distinct after replacement. */
+  instanceId?: string;
   objective: string;
-  status: 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';
+  status: 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete' | 'cancelled';
   truncated?: boolean;
 }
 export interface ObservedCodexNativeQueueStatus {
@@ -20,8 +26,12 @@ export interface ObservedCodexNativeQueueStatus {
   items: ObservedCodexNativeQueueItem[];
   observedAt?: string;
   truncated?: boolean;
-  /** Undefined when the installed Codex server cannot furnish goal state. */
+  /** Goal evidence is available, but no complete pending queue could be reconstructed. */
+  queueUnavailable?: boolean;
+  /** Source-reported goal. Null means cleared. Absent when unavailable. */
   goal?: ObservedCodexNativeGoal | null;
+  /** Text-only, explicit delivery to a running cascade with an attested queue. */
+  antigravityEnqueue?: { revision: string; model: string };
   /** Available only on the verified, opted-in owning server. */
   revision?: string;
   writeEnabled?: boolean;
@@ -36,5 +46,23 @@ export type ObservedCodexNativeQueueMutation = { revision: string } & (
   | { action: 'delete'; itemId: string }
   | { action: 'reorder'; itemIds: string[] }
   | { action: 'saveGoal'; objective: string }
+  | { action: 'clearGoal' }
   | { action: 'pauseGoal' | 'resumeGoal' }
 );
+
+export interface AntigravityQueueRemoval {
+  operationId: string;
+  revision: string;
+  itemId: string;
+}
+export interface AntigravityQueueSubmission {
+  operationId: string;
+  revision: string;
+  text: string;
+}
+export interface AntigravityQueueReceipt {
+  sessionId: string;
+  threadId: string;
+  operationId: string;
+  outcome: 'confirmed' | 'changed' | 'unknown';
+}

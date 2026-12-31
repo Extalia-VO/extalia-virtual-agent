@@ -31,6 +31,20 @@ async function fixture() {
   return { root, home, directory, file, initial, source, observer, updates, id: observer.summaries()[0]!.id };
 }
 
+it('retains an observed approval across watch changes until the native turn ends', async () => {
+  const { id, observer } = await fixture();
+  try {
+    expect(observer.hasPendingApproval(id)).toBe(false);
+    await observer.receiveHook(normalizeCodexHook({ session_id: 'native-one', hook_event_name: 'PermissionRequest' })!);
+    expect(observer.hasPendingApproval(id)).toBe(true);
+    await observer.setWatching(id, false);
+    await observer.setWatching(id, true);
+    expect(observer.hasPendingApproval(id)).toBe(true);
+    await observer.receiveHook(normalizeCodexHook({ session_id: 'native-one', hook_event_name: 'Stop' })!);
+    expect(observer.hasPendingApproval(id)).toBe(false);
+  } finally { await observer.close(); }
+});
+
 describe('explicit observed meetings', () => {
   const report = (input: Record<string, unknown>, sessionId = 'native-one', app: HookApp = 'codex') => normalizeHook(app, { session_id: sessionId, hook_event_name: 'report_meeting', tool_input: input })!;
   const start = { phase: 'start', meeting_id: 'meeting-1', participants: ['primary', 'worker-1'], room_id: 'meeting-a', topic: 'Review the plan' };

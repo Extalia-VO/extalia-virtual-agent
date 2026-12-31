@@ -408,6 +408,17 @@ describe('Claude Code live queue journal', () => {
     expect(JSON.stringify(result.session)).not.toContain('Pending');
   });
 
+  it('orders buffered Claude writes by timestamp, retaining ties and original item identities', () => {
+    const early = { ...entry('enqueue', 'Processing'), timestamp: T };
+    const consumed = { ...entry('dequeue'), timestamp: T };
+    const later = entry('enqueue', 'Later'), last = entry('enqueue', 'Last');
+    expect(parse(later, last, early, consumed).claudeQueue?.map(row => [row.id, row.text])).toEqual([
+      ['event-1', 'Later'], ['event-2', 'Last'],
+    ]);
+    expect(parse(later, last, early, consumed, { ...entry('dequeue'), timestamp: T2 }).claudeQueue?.[0]?.text).toBe('Last');
+    expect(parse(early, { ...consumed, timestamp: 'unknown' }, later).claudeQueue).toBeUndefined();
+  });
+
   it('suppresses incomplete or ambiguous histories and never expands an opaque payload', () => {
     const a = entry('enqueue', 'A'), b = entry('enqueue', 'B');
     expect(parse(a, b, entry('remove')).claudeQueue).toBeUndefined();
@@ -418,5 +429,36 @@ describe('Claude Code live queue journal', () => {
     expect(parse(a, b, entry('clear')).claudeQueue).toEqual([]);
     expect(parse(entry('enqueue', { data: 'Opaque' })).claudeQueue?.[0]?.text).toBe('');
     expect(parse(...Array(51).fill(a)).claudeQueue).toBeUndefined();
+  });
+});
+
+describe('Claude Code goal receipts', () => {
+  const start = { type: 'user', sessionId: 's', timestamp: T, uuid: 'root', message: { role: 'user', content: 'Check progress' } };
+  const event = (fields: Record<string, unknown>) => ({ type: 'attachment', sessionId: 's', timestamp: T1,
+    attachment: { type: 'goal_status', condition: 'Build sample', met: false, ...fields } });
+  const parse = (...rows: unknown[]) => parseClaude(jsonl(start, ...rows), context('claude-code'));
+
+  it('distinguishes active, evaluated, blocked and manually cleared states without importing evaluator text', () => {
+    const active = event({ sentinel: true });
+    expect(parse(active).claudeGoal).toEqual({ objective: 'Build sample', status: 'active' });
+    expect(parse(active, event({ reason: 'Pending' })).claudeGoal?.status).toBe('active');
+    expect(parse(active, event({ met: true, sentinel: true })).claudeGoal).toBeNull();
+    const done = parse(active, event({ met: true, reason: 'Internal evaluation', iterations: 3 }));
+    expect(done.claudeGoal).toEqual({ objective: 'Build sample', status: 'complete' });
+    expect(parse(active, event({ failed: true })).claudeGoal?.status).toBe('blocked');
+    expect(JSON.stringify(done)).not.toContain('Internal evaluation');
+    expect(JSON.stringify(done.session)).not.toContain('Build sample');
+  });
+
+  it('uses only complete source-bound evidence and hides partial or malformed goals', () => {
+    const active = event({ sentinel: true });
+    expect(parse({ ...start, message: { role: 'user', content: '/goal Build sample' } }).claudeGoal).toBeUndefined();
+    expect(parse({ ...active, sessionId: 'other' }, { ...active, isSidechain: true }, { ...active, agentId: 'sub' }).claudeGoal).toBeUndefined();
+    expect(parse(active, event({ met: 'yes' })).claudeGoal).toBeUndefined();
+    expect(parse(active, event({ condition: '' })).claudeGoal).toBeUndefined();
+    expect(parseClaude(jsonl(start, active) + '\n{partial', context('claude-code')).claudeGoal).toBeUndefined();
+    const clipped = parse(event({ condition: 'x'.repeat(17000) })).claudeGoal;
+    expect(clipped?.truncated).toBe(true);
+    expect(clipped!.objective.length).toBeLessThanOrEqual(16000);
   });
 });

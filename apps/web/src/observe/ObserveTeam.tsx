@@ -1,24 +1,32 @@
-import { CopyButton } from '../ui/CopyButton';
-import { MAX_TEAM_QUEUED_GOALS, teamConsultationTurns, teamTargetPaused } from '@extalia/platform';
+import { editableTeamCodexSource, linkedCodexGoalState, MAX_TEAM_QUEUED_GOALS, teamConsultationTurns, teamSourceText, teamTargetPaused, validTeamSourceLink } from '@extalia/platform';
 import type {
   AgentHostApi,
+  ObservedCodexNativeQueueStatus,
   ObserveTeamRequest,
   ObserveTeamSnapshot,
+  TeamActivity,
   TeamPolicy,
   TeamQuotaWindow,
   TeamRun,
   TeamRuntime,
+  TeamSourceLink,
+  TeamSourceInspection,
   TeamStep,
   TeamTarget,
 } from '@extalia/platform';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Messages } from '../i18n';
 import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { Icon } from '../ui/Icon';
 import { AgentAppLogo } from '../ui/OriginMark';
 import { Select } from '../ui/Select';
-import { ObserveTeamGoalQueue, teamTargetLabel, type TeamGoalQueueChange } from './ObserveTeamGoalQueue';
-import { emptyTeamGoalDraft, importTeamGoal, MAX_TEAM_GOAL_LENGTH, resolveImportedGoal, validTeamGoal, type ImportedTeamGoal } from './observeTeamGoals';
+import { useTeamSourceInspections } from './useTeamSourceInspections';
+import { inspectedTeamSource, ObserveTeamGoalQueue, TeamGoalSourceActions, TeamGoalSourceLabel, teamTargetLabel, type TeamGoalQueueChange } from './ObserveTeamGoalQueue';
+import {
+  clearTeamGoalDraft, detachTeamGoalDraft, editTeamGoalDraft, emptyTeamGoalDraft, importTeamGoal, MAX_TEAM_GOAL_LENGTH,
+  refreshTeamGoalDraft, resolveImportedGoal, sameTeamSourceLink, teamSourceState, validTeamGoal, type ImportedTeamGoal,
+} from './observeTeamGoals';
+import { submitWithReceipt } from './teamAdmission';
 import './observeTeam.css';
 
 export type ObserveTeamHost = AgentHostApi & {
@@ -26,14 +34,19 @@ export type ObserveTeamHost = AgentHostApi & {
 };
 
 export interface ObserveTeamProps {
+  refreshKey?: number;
+  teamRevision?: number;
+  onSourceEdit?: () => void;
   active?: boolean;
   t: Messages;
   agents: ObserveTeamHost;
   workspaceId: string;
   goalDraft?: ImportedTeamGoal;
-  onPolicyReady?: (policy: TeamPolicy) => void;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus;
+  openSource?: (source: TeamSourceLink) => (() => void) | undefined;
+  onPolicyReady?: (policy: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks?: boolean, revision?: number) => void;
   onSendGoalToSource?: (text: string) => void;
-  copySourceGoal?: boolean;
+  copySourceGoal?: boolean | 'text';
 }
 
 const POLL_INTERVAL_MS = 2500;
@@ -114,8 +127,49 @@ export function canUndoTeamRun(input: {
   if (input.busy || input.running) return false;
   if (input.run.status !== 'completed') return false;
   if (!input.run.changes || input.run.changes.length === 0) return false;
-  if (input.run.undone) return false;
+  if (input.run.undone || input.run.source) return false;
   return true;
+}
+
+export function canRecoverTeamGoal(snapshot: ObserveTeamSnapshot, run: TeamRun, draft: TeamPolicy): boolean {
+  return !!snapshot.queue && snapshot.queue.length < MAX_TEAM_QUEUED_GOALS
+    && !hasRunningRun(snapshot) && !teamSettingsChanged(snapshot, draft)
+    && !!run.recipients && validTeamGoal(run.goal)
+    && (run.status === 'failed' || run.status === 'interrupted')
+    && !run.editPaths && !run.changes && !run.applying && !run.requeuedAs
+    && (run.source === undefined || (snapshot.sourceLinks === true && validTeamSourceLink(run.source)));
+}
+
+export function confirmsTeamGoalRecovery(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot, run: TeamRun, workspaceId: string): boolean {
+  const first = next.queue?.[0];
+  if (next.workspaceId !== workspaceId || next.revision <= previous.revision || next.queuePaused !== true || !first?.id
+    || first.id === run.id || first.goal !== run.goal || previous.queue?.some(item => item.id === first.id)
+    || !sameTeamSourceLink(first.source, run.source)
+    || !run.recipients || !policiesEqual(first, run.recipients)) return false;
+  return next.runs.some(item => item.id === run.id && item.requeuedAs === first.id
+    && item.goal === run.goal && sameTeamSourceLink(item.source, run.source));
+}
+
+/** An acknowledgement must describe the same paused queue, with only the reviewed text revised. */
+export function confirmsQueuedSourceReview(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot,
+  input: Extract<TeamGoalQueueChange, { action: 'refreshQueuedSource' | 'editQueuedCodexSource' }>, workspaceId: string): boolean {
+  const before = previous.queue, after = next.queue;
+  if (input.action === 'editQueuedCodexSource' && (!previous.codexSourceEdit || !next.codexSourceEdit
+    || next.sourceEdit?.outcome !== 'confirmed' || next.sourceEdit.itemId !== input.itemId
+    || before?.find(item => item.id === input.itemId)?.source?.sourceId !== 'codex')) return false;
+  if (!before || !after || !previous.queuePaused || !next.queuePaused || !next.queueSourceReview || !next.sourceLinks
+    || next.workspaceId !== workspaceId || next.revision !== previous.revision + 1 || after.length !== before.length
+    || next.routeKey !== previous.routeKey || teamSettingsChanged(previous, next)
+    || before.filter(item => item.id === input.itemId).length !== 1) return false;
+  return before.every((item, index) => {
+    const current = after[index];
+    const reviewed = item.id === input.itemId;
+    return !!current && item.id === current.id && sameTeamSourceLink(item.source, current.source)
+      && (!reviewed || (validTeamSourceLink(item.source) && item.goal !== input.goal))
+      && current.goal === (reviewed ? input.goal : item.goal)
+      && targetsEqual(item.supervisor, current.supervisor) && item.workers.length === current.workers.length
+      && item.workers.every((worker, position) => targetsEqual(worker, current.workers[position] ?? null));
+  });
 }
 
 export function targetKey(target: TeamTarget): string {
@@ -161,10 +215,15 @@ export function toggleWorkerModel(workers: readonly TeamTarget[], target: TeamTa
   return [...workers, target];
 }
 
+export function toggleTeamPolicyWorker(policy: TeamPolicy, target: TeamTarget): TeamPolicy {
+  return { supervisor: policy.supervisor, workers: toggleWorkerModel(policy.workers, target) };
+}
+
 export function removeInvalidTarget(policy: TeamPolicy, entry: StaleTeamTarget): TeamPolicy {
-  if (entry.role === 'supervisor') return { ...policy, supervisor: null };
+  if (entry.role === 'supervisor') return { supervisor: null, workers: policy.workers };
   const key = targetKey(entry.target);
-  return { ...policy, workers: policy.workers.filter(worker => targetKey(worker) !== key) };
+  const workers = policy.workers.filter(worker => targetKey(worker) !== key);
+  return workers.length === policy.workers.length ? policy : { supervisor: policy.supervisor, workers };
 }
 
 export function hasRunningRun(snapshot: Pick<ObserveTeamSnapshot, 'runs'> | null): boolean {
@@ -189,8 +248,18 @@ export function policiesEqual(a: TeamPolicy, b: TeamPolicy): boolean {
   return left.every((value, index) => value === right[index]);
 }
 
+export function savedTeamPolicy({ supervisor, workers, defaultForObserve }: TeamPolicy): TeamPolicy {
+  return { supervisor, workers, ...(supervisor && typeof defaultForObserve === 'boolean' ? { defaultForObserve } : {}) };
+}
+
+function teamSettingsChanged(saved: TeamPolicy, draft: TeamPolicy): boolean {
+  return !policiesEqual(saved, draft) || (saved.defaultForObserve === true) !== (draft.defaultForObserve === true);
+}
+
 export function applySupervisorChange(policy: TeamPolicy, supervisor: TeamTarget | null): TeamPolicy {
-  return { supervisor, workers: supervisor ? policy.workers : [] };
+  return targetsEqual(policy.supervisor, supervisor) && supervisor
+    ? savedTeamPolicy(policy)
+    : { supervisor, workers: supervisor ? policy.workers : [] };
 }
 
 /** Swap only the two selected roles. Preserve other grants and worker priority. */
@@ -213,7 +282,7 @@ export function canSaveTeamPolicy(input: {
   busy: boolean;
 }): boolean {
   if (!input.snapshot || input.busy || input.snapshot.runs.some(run => run.status === 'paused')) return false;
-  if (policiesEqual(input.snapshot, input.draft) || (!input.draft.supervisor && input.draft.workers.length)) return false;
+  if (!teamSettingsChanged(input.snapshot, input.draft) || (!input.draft.supervisor && (input.draft.workers.length || input.draft.defaultForObserve))) return false;
   const { runtimes, workers } = input.snapshot;
   if (staleTargets(input.draft, runtimes).some(item => item.role === 'supervisor' ||
     !teamTargetPaused(runtimes, item.target) || !workers.some(worker => targetsEqual(worker, item.target)))) return false;
@@ -245,8 +314,13 @@ export function canStartTeamRun(input: {
   return true;
 }
 
-export function canSubmitTeamGoal(input: Parameters<typeof canStartTeamRun>[0]): boolean {
+export function canSubmitTeamGoal(input: Parameters<typeof canStartTeamRun>[0] & {
+  source?: TeamSourceLink;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus;
+}): boolean {
   const queue = input.snapshot?.queue;
+  if (input.source !== undefined && (input.editMode || input.snapshot?.sourceLinks !== true || !input.snapshot.routeKey
+    || !queue || teamSourceText(input.source, input.sourceSnapshot) !== input.goal.trim())) return false;
   if ((input.editMode && queue?.length) || (!input.editMode && queue && queue.length >= MAX_TEAM_QUEUED_GOALS)) return false;
   return canStartTeamRun({ ...input, running: input.running && (queue === undefined || !!input.editMode) });
 }
@@ -333,14 +407,15 @@ function TeamQuota({ t, runtime }: { t: Messages; runtime: QuotaRow }) {
   </div>;
 }
 
-function StepNode({ t, step, openByDefault = false }: { t: Messages; step: TeamStep; openByDefault?: boolean }) {
+function StepNode({ t, step, openByDefault = false, held }: { t: Messages; step: TeamStep; openByDefault?: boolean; held?: boolean }) {
+  const waiting = held && step.status === 'running';
   const roleLabel = step.role === 'supervisor' ? t.observeTeam.roleSupervisor : t.observeTeam.roleWorker;
   return (
     <div className={`observe-team-step ${step.role}`}>
       <div className="observe-team-step-head">
         <span className="observe-team-step-name">{step.name}</span>
-        <span className={`observe-team-status ${step.status}`}>
-          {step.quotaExhausted ? t.observeTeam.quotaExhausted : t.observeTeam.statuses[step.status]}
+        <span className={`observe-team-status ${waiting ? 'paused' : step.status}`}>
+          {waiting ? t.observeTeam.sourceStepHeld : step.quotaExhausted ? t.observeTeam.quotaExhausted : t.observeTeam.statuses[step.status]}
         </span>
       </div>
       <div className="observe-team-step-meta">
@@ -419,21 +494,30 @@ function GoalTimer({ run, label }: { run: TeamRun; label: string }) {
 
 type ChangeGoal = (runId: string, action: 'pause' | 'resume' | 'editGoal', goal?: string) => Promise<boolean>;
 
-function GoalControls({ t, run, busy, onChangeGoal, onStop }: {
+function GoalControls({ t, run, busy, onChangeGoal, onStop, sourceActions, sourceSnapshot, openSource }: {
   t: Messages;
   run: TeamRun;
   busy: boolean;
   onChangeGoal: ChangeGoal;
   onStop: (id: string) => void;
+  sourceActions?: ReactNode;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus;
+  openSource?: ObserveTeamProps['openSource'];
 }) {
   const copy = t.observeTeam;
   const [draft, setDraft] = useState<string | null>(null);
   const paused = run.status === 'paused';
+  const held = paused && run.sourcePaused && run.source?.sourceId === 'codex' && run.source.itemId === undefined
+    ? run.source : undefined;
+  const local = held && sourceSnapshot?.sessionId === held.sessionId;
+  const state = local ? linkedCodexGoalState(held, run.goal, sourceSnapshot) : undefined;
+  const navigate = held && !local ? openSource?.(held) : undefined;
   const edit = async () => {
+    if (run.source) return;
     if (paused || await onChangeGoal(run.id, 'pause')) setDraft(run.goal);
   };
   if (run.applying) return <p role="status" className="observe-team-muted">{copy.applying}</p>;
-  if (paused && draft !== null) {
+  if (paused && draft !== null && !run.source) {
     return (
       <div className="observe-team-field">
         <label htmlFor="observe-team-revise">{copy.editGoal}</label>
@@ -455,21 +539,79 @@ function GoalControls({ t, run, busy, onChangeGoal, onStop }: {
   }
   return (
     <>
+      {sourceActions}
+      {held && <p className="observe-team-muted" role="status" data-team-goal-hold={state ?? 'other'}>
+        {state === 'paused' ? copy.sourceHoldWaiting : state === 'active' ? copy.sourceHoldReady
+          : state === 'changed' ? copy.sourceHoldChanged : copy.sourceHoldOther}
+      </p>}
       <div className="observe-team-actions">
-        <button type="button" className="observe-team-btn primary" disabled={busy}
+        {navigate && <button type="button" className="observe-team-btn" disabled={busy} onClick={navigate}>{copy.queueOpenSource}</button>}
+        <button type="button" className="observe-team-btn primary" disabled={busy || state === 'paused' || state === 'changed'}
           onClick={() => void onChangeGoal(run.id, paused ? 'resume' : 'pause')}>
-          <Icon name={paused ? 'play' : 'pause'} />{paused ? copy.resume : copy.pause}
+          <Icon name={paused ? 'play' : 'pause'} />{held && !local ? copy.checkSourceResume : paused ? copy.resume : copy.pause}
         </button>
-        <button type="button" className="observe-team-btn" disabled={busy} onClick={edit}>
+        {!run.source && <button type="button" className="observe-team-btn" disabled={busy} onClick={edit}>
           <Icon name="edit" />{copy.editGoal}
-        </button>
+        </button>}
         <button type="button" className="observe-team-btn danger" disabled={busy} onClick={() => onStop(run.id)}>
           <Icon name="stop" />{copy.stop}
         </button>
       </div>
-      {paused && <p className="observe-team-muted">{copy.pauseHint}</p>}
+      {paused && <p className="observe-team-muted">{run.source ? copy.linkedPauseHint : copy.pauseHint}</p>}
     </>
   );
+}
+
+type ChangeQueue = (input: TeamGoalQueueChange, reviewedRevision?: number) => Promise<boolean>;
+
+interface GoalRecoveryOptions {
+  revision: number;
+  runtimes: readonly TeamRuntime[];
+  disabled: boolean;
+  onQueueChange: ChangeQueue;
+}
+
+function GoalRecovery({ t, run, options }: { t: Messages; run: TeamRun; options?: GoalRecoveryOptions }) {
+  const copy = t.observeTeam;
+  const headingId = useId();
+  const [reviewed, setReviewed] = useState<{ revision: number; goal: string; source?: TeamSourceLink; recipients: NonNullable<TeamRun['recipients']> }>();
+  if (!reviewed) {
+    if (!options || !run.recipients) return null;
+    return <div className="observe-team-actions">
+      <button type="button" className="observe-team-btn" disabled={options.disabled} onClick={() => {
+        if (!options.disabled && run.recipients) {
+          setReviewed({ revision: options.revision, goal: run.goal, source: run.source, recipients: run.recipients });
+        }
+      }}><Icon name="refresh" />{copy.recoverGoalReview}</button>
+    </div>;
+  }
+
+  const { goal, recipients, revision, source } = reviewed;
+  const stale = !options || options.revision !== revision || run.goal !== goal || !run.recipients
+    || !policiesEqual(run.recipients, recipients) || !sameTeamSourceLink(run.source, source);
+  const label = (target: TeamTarget) => options?.runtimes.some(runtime => runtime.id === target.id)
+    ? teamTargetLabel(target, options.runtimes)
+    : `${target.id} · ${target.model}`;
+  return <section className="observe-team-import" aria-labelledby={headingId}>
+    <strong id={headingId}>{copy.recoverGoalReview}</strong>
+    <p className="observe-team-run-goal">{goal}</p>
+    <div className="observe-team-queued-goal">
+      <small>{copy.supervisor} · {label(recipients.supervisor)}</small>
+      <small>{recipients.workers.length ? `${copy.workers} · ${recipients.workers.map(label).join(', ')}` : copy.queueNoWorkers}</small>
+    </div>
+    {stale
+      ? <p role="alert" className="observe-team-field-error">{copy.recoverGoalStale}</p>
+      : <p className="observe-team-muted">{copy.recoverGoalHint}</p>}
+    {source && <p className="observe-team-muted">{copy.linkedRecoveryHint}</p>}
+    <div className="observe-team-actions">
+      <button type="button" className="observe-team-btn" onClick={() => setReviewed(undefined)}>{copy.cancelGoalEdit}</button>
+      <button type="button" className="observe-team-btn primary" disabled={stale || options.disabled} onClick={async () => {
+        if (!stale && !options.disabled && await options.onQueueChange({ action: 'recoverGoal', runId: run.id }, revision)) {
+          setReviewed(undefined);
+        }
+      }}>{copy.recoverGoalConfirm}</button>
+    </div>
+  </section>;
 }
 
 function RunCard({
@@ -483,6 +625,9 @@ function RunCard({
   onUndo,
   onSendGoalToSource,
   copySourceGoal,
+  recovery,
+  sourceSnapshot,
+  openSource,
 }: {
   t: Messages;
   run: TeamRun;
@@ -493,7 +638,10 @@ function RunCard({
   onChangeGoal: ChangeGoal;
   onUndo?: (runId: string) => void;
   onSendGoalToSource?: (text: string) => void;
-  copySourceGoal?: boolean;
+  copySourceGoal?: boolean | 'text';
+  recovery?: GoalRecoveryOptions;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus;
+  openSource?: ObserveTeamProps['openSource'];
 }) {
   const errorText = formatRunError(t, run.error);
   const groups = groupStepsChronologically(run.steps);
@@ -501,12 +649,15 @@ function RunCard({
   const hasChanges = Boolean(run.changes && run.changes.length > 0);
   const isEditRun = Boolean(run.editPaths && run.editPaths.length > 0);
   const undoAllowed = canUndoTeamRun({ run, busy, running });
+  const sourceActions = !run.source && <TeamGoalSourceActions t={t} text={run.goal} disabled={busy} copySourceGoal={copySourceGoal}
+    onSendGoalToSource={onSendGoalToSource} />;
 
   return (
     <div className="observe-team-run" data-run-id={run.id}>
       <div className="observe-team-run-head">
         <div className="observe-team-run-title">
           <p className="observe-team-run-goal">{run.goal}</p>
+          {run.source && <TeamGoalSourceLabel t={t} source={run.source} />}
           {isEditRun && (
             <span className="observe-team-pill">{t.observeTeam.editModeBadge}</span>
           )}
@@ -515,7 +666,8 @@ function RunCard({
           {t.observeTeam.statuses[run.status]}
         </span>
       </div>
-      {errorText && (
+      {run.sourceChanged && <p className="observe-team-muted" role="status">{t.observeTeam.linkedInterrupted}</p>}
+      {!run.sourceChanged && errorText && (
         <div className="observe-team-alert error" role="alert">
           {errorText}
         </div>
@@ -554,16 +706,11 @@ function RunCard({
         </div>
       )}
       <GoalTimer run={run} label={t.observeTeam.elapsed} />
-      {copySourceGoal && !!run.goal.trim() && <div className="observe-team-actions">
-        <span className="muted small">{t.observeTeam.copyGoal}</span>
-        <CopyButton text={`/goal ${run.goal.trim()}`} label="/goal" />
-      </div>}
-      {onSendGoalToSource && !!run.goal.trim() && <div className="observe-team-actions">
-        <button type="button" className="observe-team-btn" onClick={() => onSendGoalToSource(run.goal)}>{t.observeTeam.reviewInSource}</button>
-      </div>}
-      {(run.status === 'running' || run.status === 'paused') && (
-        <GoalControls key={run.goal} t={t} run={run} busy={busy} onChangeGoal={onChangeGoal} onStop={onStop} />
-      )}
+      {run.status === 'running' || run.status === 'paused'
+        ? <GoalControls key={run.goal} t={t} run={run} busy={busy} onChangeGoal={onChangeGoal} onStop={onStop} sourceActions={sourceActions}
+          sourceSnapshot={sourceSnapshot} openSource={openSource} />
+        : sourceActions}
+      <GoalRecovery t={t} run={run} options={recovery} />
       {groups.length > 0 && (
         <ul className="observe-team-tree" aria-label={t.observeTeam.taskTree}>
           {groups.map((group, groupIndex) => (
@@ -572,6 +719,7 @@ function RunCard({
                 <StepNode
                   t={t}
                   step={group.supervisor}
+                  held={run.status === 'paused' && run.sourcePaused}
                   openByDefault={group.supervisorIndex === openIndex}
                 />
               )}
@@ -582,6 +730,7 @@ function RunCard({
                       <StepNode
                         t={t}
                         step={step}
+                        held={run.status === 'paused' && run.sourcePaused}
                         openByDefault={index === openIndex}
                       />
                     </li>
@@ -601,6 +750,12 @@ export interface ObserveTeamViewProps {
   snapshot: ObserveTeamSnapshot | null;
   draft: TeamPolicy;
   goal: string;
+  goalSource?: TeamSourceLink;
+  sourceSnapshot?: ObservedCodexNativeQueueStatus;
+  inspections?: ReadonlyMap<string, TeamSourceInspection>;
+  openSource?: ObserveTeamProps['openSource'];
+  onDetachGoal?: () => void;
+  onDiscardLinkedGoal?: () => void;
   incomingGoals?: readonly ImportedTeamGoal[];
   onResolveImportedGoal?: (key: string, include: boolean) => void;
   editMode?: boolean;
@@ -613,6 +768,7 @@ export interface ObserveTeamViewProps {
   quotaHistory?: QuotaRow[];
   saving: boolean;
   starting: boolean;
+  onAcknowledgeDelivery?: () => void;
   stopping: boolean;
   changingGoal: boolean;
   changingQueue?: boolean;
@@ -622,6 +778,7 @@ export interface ObserveTeamViewProps {
   hasWorkspace: boolean;
   onRefresh: () => void;
   onSupervisorChange: (target: TeamTarget | null) => void;
+  onDefaultForObserveChange: (value: boolean) => void;
   onToggleWorkerModel: (target: TeamTarget) => void;
   onSwapRoles: (worker: TeamTarget) => void;
   onToggleExpand: (runtimeId: string) => void;
@@ -631,17 +788,18 @@ export interface ObserveTeamViewProps {
   onEditModeChange?: (enabled: boolean) => void;
   onEditPathsChange?: (value: string) => void;
   onStart: () => void;
-  onQueueChange?: (input: TeamGoalQueueChange) => Promise<boolean>;
+  onQueueChange?: ChangeQueue;
   onSendGoalToSource?: (text: string) => void;
-  copySourceGoal?: boolean;
+  copySourceGoal?: boolean | 'text';
   onStop: (runId: string) => void;
   onChangeGoal: ChangeGoal;
   onUndo?: (runId: string) => void;
 }
 
 export function ObserveTeamView(props: ObserveTeamViewProps) {
-  const { t, snapshot, draft, goal, expandedIds } = props;
+  const { t, snapshot, draft, goal, goalSource, sourceSnapshot, expandedIds } = props;
   const copy = t.observeTeam;
+  const defaultHintId = useId();
   const latest = useRef<HTMLDivElement>(null);
   const submitted = useRef(false);
   useEffect(() => {
@@ -686,10 +844,17 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
     ? ready.find(runtime => runtime.id === draft.supervisor?.id)
     : undefined;
   const saveAllowed = canSaveTeamPolicy({ snapshot, draft, running, busy: unverified });
-  const startAllowed = canSubmitTeamGoal({
+  const sourceState = (source: TeamSourceLink) => snapshot?.sourceLinks === true
+    ? teamSourceState(source, sourceSnapshot) : 'hostUnsupported';
+  const linkedState = goalSource && sourceState(goalSource);
+  const hideSource = !!goalSource && linkedState !== 'ready' && !(linkedState === 'paused'
+    && !sourceSnapshot?.goal?.truncated && sourceSnapshot?.goal?.objective.trim() === goal);
+  const startAllowed = !props.onAcknowledgeDelivery && canSubmitTeamGoal({
     snapshot,
     draft,
     goal,
+    source: goalSource,
+    sourceSnapshot,
     running,
     busy: unverified,
     editMode,
@@ -704,6 +869,11 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const savedSupervisor = snapshot?.supervisor;
   const savedRuntime = runtimes.find(runtime => runtime.id === savedSupervisor?.id);
   const queueFull = !!queued && queued.length >= MAX_TEAM_QUEUED_GOALS;
+  const recoveryFor = (run: TeamRun): GoalRecoveryOptions | undefined => {
+    if (!snapshot || !props.onQueueChange || !canRecoverTeamGoal(snapshot, run, draft)) return undefined;
+    return { revision: snapshot.revision, runtimes, disabled: unverified || !!props.onAcknowledgeDelivery,
+      onQueueChange: props.onQueueChange };
+  };
 
   const hasSupervisor = Boolean(draft.supervisor);
   const canSwap = !unverified && !running && isTargetAvailable(draft.supervisor, runtimes);
@@ -762,7 +932,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         checking && <TeamDiscoverySkeleton />
       ) : (
         <>
-          {savedSupervisor && (!running || queued !== undefined) && (
+          {((savedSupervisor && (!running || queued !== undefined)) || goalSource || props.incomingGoals?.some(item => item.source)) && (
             <form className="observe-team-section observe-team-composer" onSubmit={event => {
               event.preventDefault();
               if (!startAllowed) return;
@@ -770,25 +940,33 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               props.onStart();
             }}>
               <div className="observe-team-section-head"><h4>{copy.supervisorGoal}</h4></div>
-              <div className="observe-team-recipient">
+              {savedSupervisor ? <div className="observe-team-recipient">
                 {savedRuntime && <AgentAppLogo app={savedRuntime.name} />}
                 <div><strong>{savedRuntime?.name ?? copy.supervisor}</strong><span>{savedSupervisor.model}</span></div>
-              </div>
+              </div> : <p className="observe-team-muted">{copy.supervisorNone}</p>}
               {!!snapshot.workers.length && <div className="observe-team-saved-workers">
                 <span>{copy.workers}</span>
                 <ul>{snapshot.workers.map(worker => <li key={targetKey(worker)}>{teamTargetLabel(worker, runtimes)}</li>)}</ul>
               </div>}
               {dirty && <p className="observe-team-muted" role="status">{copy.policyUnsaved}</p>}
-              {props.incomingGoals?.map(incoming => <div key={incoming.key} className="observe-team-import">
-                <details><summary>{copy.importedGoal}</summary><p>{incoming.text}</p></details>
-                <div className="observe-team-actions">
-                  <button type="button" className="observe-team-btn" disabled={busy || editMode}
-                    onClick={() => props.onResolveImportedGoal?.(incoming.key, true)}>{goal.trim() ? copy.appendImportedGoal : copy.useImportedGoal}</button>
-                  <button type="button" className="observe-team-btn" disabled={busy}
-                    onClick={() => props.onResolveImportedGoal?.(incoming.key, false)}>{copy.cancelGoalEdit}</button>
-                </div>
-              </div>)}
-              <label className="observe-team-toggle">
+              {props.incomingGoals?.map(incoming => {
+                const text = incoming.source ? teamSourceText(incoming.source, sourceSnapshot) : incoming.text;
+                const state = incoming.source && sourceState(incoming.source);
+                const draftConflict = !!goalSource || (!!incoming.source && !!goal.trim());
+                return <div key={incoming.key} className="observe-team-import">
+                  {text && <details><summary>{copy.importedGoal}</summary><p>{text}</p></details>}
+                  {incoming.source && <TeamGoalSourceLabel t={t} source={incoming.source} />}
+                  {state && state !== 'ready' && <p className="observe-team-muted" role="status">{copy.linkedStates[state]}</p>}
+                  {draftConflict && <p className="observe-team-muted">{incoming.source ? copy.linkedDraftConflict : copy.linkedAppendConflict}</p>}
+                  <div className="observe-team-actions">
+                    <button type="button" className="observe-team-btn" disabled={!text || busy || editMode || draftConflict}
+                      onClick={() => props.onResolveImportedGoal?.(incoming.key, true)}>{goal.trim() && !incoming.source ? copy.appendImportedGoal : copy.useImportedGoal}</button>
+                    <button type="button" className="observe-team-btn" disabled={busy}
+                      onClick={() => props.onResolveImportedGoal?.(incoming.key, false)}>{copy.cancelGoalEdit}</button>
+                  </div>
+                </div>;
+              })}
+              {!goalSource && <label className="observe-team-toggle">
                 <input
                   type="checkbox"
                   checked={editMode}
@@ -796,9 +974,9 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                   onChange={event => props.onEditModeChange?.(event.target.checked)}
                 />
                 <span>{copy.editModeToggle}</span>
-              </label>
-              {!!queued?.length && !running && <p className="observe-team-muted">{copy.queueBeforeEdits}</p>}
-              {editMode && (
+              </label>}
+              {!goalSource && !!queued?.length && !running && <p className="observe-team-muted">{copy.queueBeforeEdits}</p>}
+              {!goalSource && editMode && (
                 <div className="observe-team-field">
                   <label htmlFor="observe-team-edit-paths">{copy.editPathsLabel}</label>
                   <textarea
@@ -826,21 +1004,35 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                 </div>
               )}
               <div className="observe-team-field">
-                <label htmlFor="observe-team-goal">{editMode ? copy.editGoalLabel : copy.goalLabel}</label>
+                <label htmlFor="observe-team-goal">{editMode && !goalSource ? copy.editGoalLabel : copy.goalLabel}</label>
+                {goalSource && <TeamGoalSourceLabel t={t} source={goalSource} />}
                 <textarea
                   id="observe-team-goal"
-                  value={goal}
+                  value={hideSource ? '' : goal}
                   maxLength={MAX_TEAM_GOAL_LENGTH}
                   placeholder={editMode ? copy.editGoalPlaceholder : copy.goalPlaceholder}
                   disabled={busy}
-                  onChange={event => props.onGoalChange(event.target.value)}
+                  readOnly={!!goalSource}
+                  aria-describedby={goalSource ? 'observe-team-source-state' : undefined}
+                  onChange={goalSource ? undefined : event => props.onGoalChange(event.target.value)}
                 />
+                {linkedState && <>
+                  <p id="observe-team-source-state" role="status" className="observe-team-muted">{copy.linkedStates[linkedState]}</p>
+                  <div className="observe-team-actions">
+                    <button type="button" className="observe-team-btn" disabled={busy || hideSource} onClick={props.onDetachGoal}>{copy.detachLinkedGoal}</button>
+                    <button type="button" className="observe-team-btn" disabled={busy} onClick={props.onDiscardLinkedGoal}>{copy.discardLinkedGoal}</button>
+                  </div>
+                </>}
                 {goal.length > MAX_TEAM_GOAL_LENGTH && <p className="observe-team-field-error" role="alert">{copy.goalTooLong}</p>}
               </div>
               <div className="observe-team-notices">
                 <p>{editMode ? copy.editNoticeSharing : copy.noticeNoTools(textCalls)}</p>
                 <p>{copy.noticePaidSharing}</p>
               </div>
+              {props.onAcknowledgeDelivery && <div className="observe-team-field-error" role="alert">
+                {t.observedCodexNativeQueue.directUnknown}{' '}
+                <button type="button" className="observe-team-btn" onClick={props.onAcknowledgeDelivery}>{t.observedCodexNativeQueue.retryDirect}</button>
+              </div>}
               {queueFull && !editMode && <p className="observe-team-field-error" role="status">{copy.queueFull}</p>}
               <div className="observe-team-actions">
                 <button
@@ -855,12 +1047,8 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                       : (props.starting ? copy.starting : queueWillWait ? copy.queueGoal : copy.send)}
                   </span>
                 </button>
-                {props.copySourceGoal && !!goal.trim() && <>
-                  <span className="muted small">{copy.copyGoal}</span>
-                  <CopyButton text={`/goal ${goal.trim()}`} label="/goal" />
-                </>}
-                {props.onSendGoalToSource && !!goal.trim() && <button type="button" className="observe-team-btn" disabled={busy}
-                  onClick={() => props.onSendGoalToSource?.(goal)}>{copy.reviewInSource}</button>}
+                {!goalSource && <TeamGoalSourceActions t={t} text={goal} disabled={busy || editMode} copySourceGoal={props.copySourceGoal}
+                  onSendGoalToSource={props.onSendGoalToSource} />}
               </div>
             </form>
           )}
@@ -874,6 +1062,8 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                 t={t}
                 key={latestRun.id}
                 run={latestRun}
+                sourceSnapshot={sourceSnapshot} openSource={props.openSource}
+                recovery={recoveryFor(latestRun)}
                 busy={busy}
                 running={running}
                 undoing={props.undoingRunId === latestRun.id}
@@ -896,12 +1086,14 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                       key={run.id}
                       t={t}
                       run={run}
+                      recovery={recoveryFor(run)}
                       busy={busy}
                       running={running}
                       undoing={props.undoingRunId === run.id}
                       onChangeGoal={props.onChangeGoal}
                       onStop={props.onStop}
                       onUndo={props.onUndo}
+                      onSendGoalToSource={props.onSendGoalToSource} copySourceGoal={props.copySourceGoal}
                     />
                   ))}
                 </div>
@@ -909,8 +1101,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             )}
           </div>
 
-          {queued && props.onQueueChange && <ObserveTeamGoalQueue t={t} items={queued} paused={snapshot.queuePaused === true}
-            runtimes={runtimes} revision={snapshot.revision} disabled={unverified} onChange={props.onQueueChange} />}
+          {queued && props.onQueueChange && <ObserveTeamGoalQueue t={t} policy={snapshot} items={queued} paused={snapshot.queuePaused === true}
+            runtimes={runtimes} revision={snapshot.revision} disabled={unverified} onChange={props.onQueueChange}
+            sourceSnapshot={sourceSnapshot} openSource={props.openSource} inspections={props.inspections}
+            codexSourceEdit={snapshot.sourceLinks && snapshot.codexSourceEdit && !props.onAcknowledgeDelivery}
+            queueSourceReview={snapshot.sourceLinks && snapshot.queueSourceReview && !props.onAcknowledgeDelivery}
+            onSendGoalToSource={props.onSendGoalToSource} copySourceGoal={props.copySourceGoal} />}
 
           <div className="observe-team-section">
             <div className="observe-team-section-head">
@@ -1036,6 +1232,16 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               </ul>
             )}
 
+            {draft.supervisor && <div className="observe-team-default">
+              <label className="observe-team-toggle">
+                <input type="checkbox" checked={draft.defaultForObserve === true} aria-describedby={defaultHintId}
+                  disabled={unverified || goalPaused}
+                  onChange={event => props.onDefaultForObserveChange(event.currentTarget.checked)} />
+                <span>{copy.defaultForObserve}</span>
+              </label>
+              <p id={defaultHintId} className="observe-team-muted">{copy.defaultForObserveHint}</p>
+            </div>}
+
             <div className="observe-team-actions">
               <button
                 type="button"
@@ -1122,7 +1328,9 @@ export function ObserveTeam(props: ObserveTeamProps) {
   return <ObserveTeamProject key={props.workspaceId.trim()} {...props} />;
 }
 
-function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, onPolicyReady, onSendGoalToSource, copySourceGoal }: ObserveTeamProps) {
+function ObserveTeamProject({
+  t, agents, workspaceId, active = true, refreshKey, teamRevision, onSourceEdit, goalDraft, sourceSnapshot, openSource, onPolicyReady, onSendGoalToSource, copySourceGoal,
+}: ObserveTeamProps) {
   const trimmedWorkspaceId = workspaceId.trim();
   const hasWorkspace = trimmedWorkspaceId.length > 0;
   const rpc = agents.observeTeam;
@@ -1130,8 +1338,13 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
 
   const [snapshot, setSnapshot] = useState<ObserveTeamSnapshot | null>(null);
   const [draft, setDraft] = useState<TeamPolicy>({ supervisor: null, workers: [] });
-  const [goalEditor, setGoalEditor] = useState(() => goalDraft ? importTeamGoal(emptyTeamGoalDraft(), goalDraft, true) : emptyTeamGoalDraft());
-  const { text: goal, incoming: incomingGoals } = goalEditor;
+  const [goalEditor, setGoalEditor] = useState(() => goalDraft
+    ? refreshTeamGoalDraft(importTeamGoal(emptyTeamGoalDraft(), goalDraft, true), sourceSnapshot)
+    : emptyTeamGoalDraft());
+  // Preserve the latest rendered text if the source becomes unavailable.
+  const currentGoalEditor = refreshTeamGoalDraft(goalEditor, sourceSnapshot);
+  if (currentGoalEditor !== goalEditor) setGoalEditor(currentGoalEditor);
+  const { text: goal, source: goalSource, incoming: incomingGoals, revision: goalRevision } = currentGoalEditor;
   const [editMode, setEditMode] = useState(false);
   const [editPathsText, setEditPathsText] = useState('');
   const [undoingRunId, setUndoingRunId] = useState<string | null>(null);
@@ -1143,6 +1356,7 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   const currentRead = useRef<symbol | null>(null);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [uncertainDelivery, setUncertainDelivery] = useState(false);
   const [changingGoal, setChangingGoal] = useState(false);
   const [changingQueue, setChangingQueue] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -1154,7 +1368,8 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   const mutation = useRef(false);
   const reportedPolicy = useRef('');
   const draftId = useId();
-  useUnsavedDraft(draftId, !!(goal.trim() || editPathsText.trim() || incomingGoals.length));
+  const policyDirty = snapshot !== null && teamSettingsChanged(snapshot, draft);
+  useUnsavedDraft(draftId, policyDirty || !!(goal.trim() || editPathsText.trim() || incomingGoals.length));
 
   useEffect(() => {
     if (!goalDraft) return;
@@ -1172,8 +1387,8 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   }, []);
 
   useEffect(() => {
-    dirtyRef.current = snapshot ? !policiesEqual(snapshot, draft) : false;
-  }, [snapshot, draft]);
+    dirtyRef.current = policyDirty;
+  }, [policyDirty]);
 
   const applySnapshot = useCallback((next: ObserveTeamSnapshot, preserveDraft: boolean) => {
     if (next.workspaceId !== undefined && next.workspaceId !== trimmedWorkspaceId) throw new Error('Unexpected Observe team workspace');
@@ -1181,24 +1396,27 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     setQuotaHistory(old => quotaRows(next, old));
     setSnapshot(next);
     if (!preserveDraft) {
-      setDraft({ supervisor: next.supervisor, workers: next.workers });
+      setDraft(savedTeamPolicy(next));
     }
   }, [trimmedWorkspaceId]);
 
   useEffect(() => {
     if (!onPolicyReady || !snapshot) return;
-    const usable = !discoveryFailed && isTargetAvailable(snapshot.supervisor, snapshot.runtimes)
-      && !staleTargets(snapshot, snapshot.runtimes).some(item => !teamTargetPaused(snapshot.runtimes, item.target));
-    const policy = usable ? { supervisor: snapshot.supervisor, workers: snapshot.workers } : { supervisor: null, workers: [] };
-    const identity = JSON.stringify(policy);
+    const policy = savedTeamPolicy(snapshot);
+    const activity = { queued: snapshot.queue?.length ?? 0, paused: !!snapshot.queuePaused, latest: snapshot.runs[0]?.status };
+    const identity = JSON.stringify([policy, snapshot.routeKey, activity, snapshot.sourceLinks, snapshot.revision]);
     if (identity !== reportedPolicy.current) {
       reportedPolicy.current = identity;
-      onPolicyReady(policy);
+      onPolicyReady(policy, snapshot.routeKey, activity, snapshot.sourceLinks === true, snapshot.revision);
     }
-  }, [onPolicyReady, snapshot, discoveryFailed]);
+  }, [onPolicyReady, snapshot]);
 
   const running = hasRunningRun(snapshot);
   const mutating = saving || starting || changingGoal || changingQueue || stopping || Boolean(undoingRunId);
+  const inspections = useTeamSourceInspections(rpc, trimmedWorkspaceId,
+    active && !discoveryFailed && !uncertainDelivery && sourceSnapshot?.state !== 'private'
+      && (teamRevision === undefined || teamRevision <= (snapshot?.revision ?? -1)),
+    snapshot, sourceSnapshot?.sessionId, openSource);
   const claimMutation = useCallback(() => {
     if (mutation.current) return false;
     mutation.current = true;
@@ -1234,7 +1452,17 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
       clearTimeout(timer);
       currentRead.current = null;
     };
-  }, [active, discover]);
+  }, [active, discover, refreshKey]);
+
+  // Another window may have reviewed or reordered the paused queue without
+  // changing its length. Reuse the shortcut poll instead of probing models.
+  const localRevision = snapshot?.revision;
+  useEffect(() => {
+    if (!active || refreshing || mutating || localRevision === undefined || teamRevision === undefined
+      || teamRevision <= localRevision || document.hidden) return;
+    const timer = setTimeout(() => { void discover('read', true); }, 0);
+    return () => clearTimeout(timer);
+  }, [active, refreshing, mutating, localRevision, teamRevision, discover]);
 
   const handleRefresh = useCallback(() => {
     setError(null);
@@ -1276,7 +1504,7 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     setSaving(true);
     setError(null);
     setNotice(null);
-    rpc({ action: 'save', workspaceId: trimmedWorkspaceId, revision: snapshot.revision, policy: draft })
+    rpc({ action: 'save', workspaceId: trimmedWorkspaceId, revision: snapshot.revision, policy: savedTeamPolicy(draft) })
       .then(next => {
         if (!mountedRef.current) return;
         applySnapshot(next, false);
@@ -1297,10 +1525,14 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   const handleStart = useCallback(() => {
     if (!hasWorkspace || !rpc || !snapshot) return;
     const parsed = parseEditPaths(editPathsText);
-    const allowed = canSubmitTeamGoal({ snapshot, draft, goal, running, busy: mutating || loading || refreshing || discoveryFailed,
+    const allowed = canSubmitTeamGoal({ snapshot, draft, goal, source: goalSource, sourceSnapshot,
+      running, busy: mutating || loading || refreshing || discoveryFailed,
       editMode, editPaths: parsed.paths, editPathsError: parsed.error });
-    if (!allowed || !claimMutation()) return;
-    const request = buildTeamGoalRequest({
+    if (!allowed || uncertainDelivery || !claimMutation()) return;
+    const request: ObserveTeamRequest = !editMode && snapshot.routeKey && snapshot.queue
+      ? { action: 'submit', workspaceId: trimmedWorkspaceId, id: crypto.randomUUID(), routeKey: snapshot.routeKey,
+        goal: goal.trim(), includeQueue: true, ...(goalSource && { source: goalSource }) }
+      : buildTeamGoalRequest({
       workspaceId: trimmedWorkspaceId,
       revision: snapshot.revision,
       goal: goal.trim(),
@@ -1311,12 +1543,28 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     setStarting(true);
     setError(null);
     setNotice(null);
-    rpc(request)
-      .then(next => {
+    const sending = request.action === 'submit'
+      ? submitWithReceipt(rpc, request, () => mountedRef.current)
+      : rpc(request).then(snapshot => ({ snapshot, reconciled: false }));
+    sending
+      .then(({ snapshot: next, reconciled }) => {
         if (!mountedRef.current) return;
-        if (next.revision <= snapshot.revision) throw new Error('Missing goal receipt');
-        applySnapshot(next, dirtyRef.current);
-        setGoalEditor(previous => previous.text === goal ? { ...previous, text: '' } : previous);
+        if (request.action === 'submit') {
+          if (next.workspaceId !== request.workspaceId || next.admission?.id !== request.id) throw new Error('Unverified goal receipt');
+          if (next.admission.state === 'rejected') {
+            setError(t.observeTeam.queueError);
+            return;
+          }
+          if (next.admission.state !== 'accepted' || (!reconciled && (next.routeKey !== request.routeKey
+            || !next.queue?.some(item => item.id === request.id && item.goal === request.goal && policiesEqual(item, snapshot)
+              && sameTeamSourceLink(item.source, request.source)))))
+            throw new Error('Unverified queued goal');
+        }
+        if (!reconciled) {
+          if (next.revision <= snapshot.revision) throw new Error('Missing goal receipt');
+          applySnapshot(next, dirtyRef.current);
+        }
+        setGoalEditor(previous => clearTeamGoalDraft(previous, goalRevision));
         if (editMode) {
           setEditMode(false);
           setEditPathsText('');
@@ -1324,12 +1572,14 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
       })
       .catch(() => {
         if (!mountedRef.current) return;
-        setError(editMode ? t.observeTeam.errors.editStart : t.observeTeam.errors.generic);
+        if (request.action === 'submit') setUncertainDelivery(true);
+        else setError(editMode ? t.observeTeam.errors.editStart : t.observeTeam.errors.generic);
       })
       .finally(() => {
         mutation.current = false;
         if (!mountedRef.current) return;
         setStarting(false);
+        if (request.action === 'submit') void discover('read', true);
       });
   }, [
     applySnapshot,
@@ -1339,6 +1589,8 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     editMode,
     editPathsText,
     goal,
+    goalRevision,
+    goalSource,
     hasWorkspace,
     loading,
     mutating,
@@ -1346,13 +1598,37 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     rpc,
     running,
     snapshot,
+    sourceSnapshot,
+    discover,
+    uncertainDelivery,
+    t.observeTeam.queueError,
     t.observeTeam.errors.editStart,
     t.observeTeam.errors.generic,
     trimmedWorkspaceId,
   ]);
 
-  async function handleQueueChange(input: TeamGoalQueueChange): Promise<boolean> {
-    if (!hasWorkspace || !rpc || !snapshot?.queue || mutating || loading || refreshing || discoveryFailed || !claimMutation()) return false;
+  async function handleQueueChange(input: TeamGoalQueueChange, reviewedRevision?: number): Promise<boolean> {
+    if (!hasWorkspace || !rpc || !snapshot?.queue || mutating || loading || refreshing || discoveryFailed) return false;
+    const recovering = input.action === 'recoverGoal' ? snapshot.runs.find(run => run.id === input.runId) : undefined;
+    if (input.action === 'recoverGoal' && (!recovering || reviewedRevision !== snapshot.revision
+      || uncertainDelivery || !canRecoverTeamGoal(snapshot, recovering, draft))) return false;
+    if (input.action === 'editQueuedCodexSource') {
+      const item = snapshot.queue.find(candidate => candidate.id === input.itemId);
+      const grant = item && editableTeamCodexSource(item, sourceSnapshot);
+      if (!snapshot.queuePaused || !snapshot.sourceLinks || !snapshot.codexSourceEdit || uncertainDelivery
+        || reviewedRevision !== snapshot.revision || !grant || grant.revision !== input.sourceRevision
+        || !validTeamGoal(input.goal) || input.goal.length > grant.maxLength || input.goal === item?.goal) return false;
+    }
+    if (input.action === 'refreshQueuedSource') {
+      const item = snapshot.queue.find(candidate => candidate.id === input.itemId);
+      if (!snapshot.queuePaused || !snapshot.sourceLinks || !snapshot.queueSourceReview || uncertainDelivery
+        || reviewedRevision !== snapshot.revision || !item?.source || item.goal === input.goal
+        || !validTeamSourceLink(item.source)) return false;
+      const evidence = inspectedTeamSource(item, sourceSnapshot, inspections?.get(item.id), !!openSource?.(item.source));
+      if (evidence?.state !== 'updated' || evidence.text !== input.goal) return false;
+    }
+    if (input.action === 'editQueued' && !snapshot.queue.some(item => item.id === input.itemId && !item.source)) return false;
+    if (!claimMutation()) return false;
     setChangingQueue(true);
     setNotice(null);
     setError(null);
@@ -1360,16 +1636,30 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
     try {
       const next = await rpc({ ...input, workspaceId: trimmedWorkspaceId, revision: snapshot.revision });
       if (!mountedRef.current) return false;
-      if (next.revision <= snapshot.revision || !next.queue) throw new Error('Missing queue receipt');
+      if (input.action === 'editQueuedCodexSource' && !confirmsQueuedSourceReview(snapshot, next, input, trimmedWorkspaceId)) {
+        failed = true;
+        const changed = next.workspaceId === trimmedWorkspaceId && next.sourceEdit?.itemId === input.itemId
+          && next.sourceEdit.outcome === 'changed';
+        setError(changed ? t.observeTeam.codexSourceChanged : t.observeTeam.codexSourceUnknown);
+        return false;
+      }
+      if (next.revision <= snapshot.revision || !next.queue
+        || (input.action === 'refreshQueuedSource' && !confirmsQueuedSourceReview(snapshot, next, input, trimmedWorkspaceId))
+        || (recovering && !confirmsTeamGoalRecovery(snapshot, next, recovering, trimmedWorkspaceId))) throw new Error('Missing queue receipt');
       applySnapshot(next, dirtyRef.current);
+      if (recovering) setNotice(t.observeTeam.recoverGoalDone);
+      if (input.action === 'editQueuedCodexSource') setNotice(t.observeTeam.codexSourceSaved);
+      if (input.action === 'refreshQueuedSource') setNotice(t.observeTeam.queueSourceUpdated);
+      if (input.action === 'resumeQueue' && next.queuePaused) setNotice(t.observeTeam.queueSourceHeld);
       return true;
     } catch {
       failed = true;
-      if (mountedRef.current) setError(t.observeTeam.queueError);
+      if (mountedRef.current) setError(input.action === 'editQueuedCodexSource' ? t.observeTeam.codexSourceUnknown : t.observeTeam.queueError);
       return false;
     } finally {
       mutation.current = false;
       if (mountedRef.current) {
+        if (input.action === 'editQueuedCodexSource') onSourceEdit?.();
         setChangingQueue(false);
         if (failed) void discover('read', true);
       }
@@ -1377,7 +1667,9 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   }
 
   const handleChangeGoal: ChangeGoal = async (runId, action, value) => {
-    if (!hasWorkspace || !rpc || !snapshot || !claimMutation()) return false;
+    if (!hasWorkspace || !rpc || !snapshot
+      || (action === 'editGoal' && !snapshot.runs.some(run => run.id === runId && !run.source))
+      || !claimMutation()) return false;
     setChangingGoal(true);
     setNotice(null);
     setError(null);
@@ -1389,7 +1681,11 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
       applySnapshot(next, dirtyRef.current);
       return true;
     } catch {
-      if (mountedRef.current) setError(t.observeTeam.goalError);
+      if (mountedRef.current) {
+        const source = snapshot.runs.find(run => run.id === runId)?.source;
+        setError(action === 'resume' && source?.sourceId === 'codex' && source.itemId === undefined
+          ? t.observeTeam.sourceResumeFailed : t.observeTeam.goalError);
+      }
       return false;
     } finally {
       mutation.current = false;
@@ -1418,7 +1714,7 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
   }, [applySnapshot, claimMutation, hasWorkspace, rpc, t.observeTeam.errors.generic, trimmedWorkspaceId]);
 
   const handleUndo = useCallback((runId: string) => {
-    if (!hasWorkspace || !rpc || !snapshot || !claimMutation()) return;
+    if (!hasWorkspace || !rpc || !snapshot || snapshot.runs.some(run => run.id === runId && run.source) || !claimMutation()) return;
     setUndoingRunId(runId);
     setError(null);
     setNotice(null);
@@ -1454,8 +1750,17 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
       snapshot={snapshot}
       draft={draft}
       goal={goal}
+      goalSource={goalSource}
+      sourceSnapshot={sourceSnapshot}
+      openSource={openSource}
+      inspections={inspections}
+      onDetachGoal={() => setGoalEditor(previous => detachTeamGoalDraft(previous, sourceSnapshot))}
+      onDiscardLinkedGoal={() => setGoalEditor(previous => clearTeamGoalDraft(previous, goalRevision))}
       incomingGoals={incomingGoals}
-      onResolveImportedGoal={(key, include) => setGoalEditor(previous => resolveImportedGoal(previous, key, include))}
+      onResolveImportedGoal={(key, include) => {
+        if (include && (editMode || mutating)) return;
+        setGoalEditor(previous => refreshTeamGoalDraft(resolveImportedGoal(previous, key, include), sourceSnapshot));
+      }}
       editMode={editMode}
       editPathsText={editPathsText}
       undoingRunId={undoingRunId}
@@ -1466,6 +1771,7 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
       quotaHistory={quotaHistory}
       saving={saving}
       starting={starting}
+      onAcknowledgeDelivery={uncertainDelivery ? () => setUncertainDelivery(false) : undefined}
       changingGoal={changingGoal}
       changingQueue={changingQueue}
       stopping={stopping}
@@ -1478,9 +1784,13 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
         setNotice(null);
         setDraft(prev => applySupervisorChange(prev, supervisor));
       }}
+      onDefaultForObserveChange={defaultForObserve => {
+        setNotice(null);
+        setDraft(prev => prev.supervisor ? { ...prev, defaultForObserve } : prev);
+      }}
       onToggleWorkerModel={target => {
         setNotice(null);
-        setDraft(prev => ({ ...prev, workers: toggleWorkerModel(prev.workers, target) }));
+        setDraft(prev => toggleTeamPolicyWorker(prev, target));
       }}
       onSwapRoles={worker => {
         if (!draft.supervisor) return;
@@ -1496,8 +1806,9 @@ function ObserveTeamProject({ t, agents, workspaceId, active = true, goalDraft, 
         setDraft(prev => removeInvalidTarget(prev, entry));
       }}
       onSavePolicy={handleSavePolicy}
-      onGoalChange={text => setGoalEditor(previous => ({ ...previous, text }))}
+      onGoalChange={text => setGoalEditor(previous => editTeamGoalDraft(previous, text))}
       onEditModeChange={enabled => {
+        if (enabled && goalSource) return;
         setNotice(null);
         setEditMode(enabled);
       }}

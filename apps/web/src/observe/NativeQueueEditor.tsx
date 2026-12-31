@@ -6,26 +6,33 @@ import { Icon } from '../ui/Icon';
 import type { CodexNativeQueueControl } from './observedCodexNativeQueueModel';
 
 export type NativeEditor = Extract<ObservedCodexNativeQueueMutation, { action: 'add' | 'update' | 'delete' | 'saveGoal' }>
+  | { action: 'clearGoal'; objective: string; revision: string }
   | { action: 'resumeGoal'; revision: string };
 
 export function NativeQueueEditor({ t, editor, control, revision, busy, close }: {
   t: Messages; editor: NativeEditor; control: CodexNativeQueueControl; revision?: string; busy: boolean; close(): void;
 }) {
   const c = t.observedCodexNativeQueue, id = useId();
-  const initial = 'text' in editor ? editor.text : 'objective' in editor ? editor.objective : undefined;
+  const initial = editor.action === 'clearGoal' ? undefined : 'text' in editor ? editor.text : 'objective' in editor ? editor.objective : undefined;
   const [draft, setDraft] = useState(initial ?? '');
   const stale = revision !== editor.revision;
   const max = editor.action === 'saveGoal' ? 4000 : 16000;
   const label = editor.action === 'resumeGoal' ? c.resumeGoal : editor.action === 'saveGoal' ? c.saveGoal
+    : editor.action === 'clearGoal' ? c.clearGoalConfirm
     : editor.action === 'add' ? c.addNative : editor.action === 'update' ? t.promptQueue.save : t.promptQueue.remove;
   useUnsavedDraft(id, draft !== initial && initial !== undefined);
   return <form className="native-sync-editor" onSubmit={event => {
     event.preventDefault();
     if (busy || stale || initial !== undefined && (!draft.trim() || draft.length > max)) return;
-    const edit = editor.action === 'saveGoal' ? { ...editor, objective: draft }
+    const edit = editor.action === 'clearGoal' ? { action: 'clearGoal' as const, revision: editor.revision }
+      : editor.action === 'saveGoal' ? { ...editor, objective: draft }
       : 'text' in editor ? { ...editor, text: draft } : editor;
     void control.mutate(edit).then(ok => { if (ok) close(); });
   }}>
+    {editor.action === 'clearGoal' && <div className="native-goal-clear-confirmation">
+      <p>{c.clearGoalWarning}</p>
+      <blockquote>{editor.objective}</blockquote>
+    </div>}
     {initial !== undefined && <textarea aria-label={label} value={draft} rows={3} maxLength={max} autoFocus
       disabled={busy} onChange={event => setDraft(event.target.value)} />}
     {editor.action === 'add' && <p>{c.addHint}</p>}
