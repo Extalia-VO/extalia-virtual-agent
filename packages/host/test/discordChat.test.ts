@@ -334,3 +334,36 @@ it('uses the host language for the Discord picker and ignores untrusted ordinary
   expect(h.sent[0]!.route).toBe(`/channels/${thread}/messages`);
   expect(h.requests).toHaveLength(0);
 });
+
+it('ignores system messages, retires superseded picker prompts permanently and isolates sessions after remapping', async () => {
+  const h = await setup(0, true, true);
+  h.send('910', thread, { author: { id: user, system: true } });
+  h.send('911', thread);
+  const invite = await h.wait(1);
+  expect(h.sent).toHaveLength(1);
+  const customId = invite.components![0]!.components[0]!.custom_id;
+  const click = (actor = user, isBot = false) => h.sockets[0]!.frame(0, {
+    id: '912', type: 3, token: 'synthetic', guild_id: guild, channel_id: thread,
+    member: { user: { id: actor, ...(isBot ? { bot: true } : {}) } }, data: { custom_id: customId },
+  }, 'INTERACTION_CREATE');
+  click(user, true);
+  expect((await h.wait(2)).data?.content).toContain('unavailable');
+  await h.host.mapDiscordChannel!(h.mapping);
+  click(user);
+  expect((await h.wait(3)).data?.content).toContain('unavailable');
+  await h.host.unmapDiscordChannel!(guild, channel);
+  click(user);
+  expect((await h.wait(4)).data?.content).toContain('unavailable');
+  await h.host.mapDiscordChannel!(h.mapping);
+  h.send('913', thread);
+  expect((await h.wait(5)).content).toBe('Reply case-913');
+  const firstSessionId = (await h.host.getState()).sessions[0]!.id;
+  const secondProfile = await h.host.saveOperatingProfile!({ name: 'Second team', defaults: {} });
+  await h.host.mapDiscordChannel!({ ...h.mapping, operatingProfileId: secondProfile.id });
+  h.send('914', thread);
+  expect((await h.wait(6)).content).toBe('Reply case-914');
+  const sessions = (await h.host.getState()).sessions;
+  expect(sessions).toHaveLength(2);
+  expect(sessions.map(s => s.id)).toContain(firstSessionId);
+  expect(sessions.find(s => s.id !== firstSessionId)?.operatingProfile?.id).toBe(secondProfile.id);
+});

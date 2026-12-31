@@ -26,6 +26,7 @@ export class TelegramChat {
   private config?: Bot;
   private transport?: TelegramTransport;
   private status: TelegramOverview['status'] = 'disabled';
+  private generation = 0;
   private closed = false;
   private editing = false;
 
@@ -51,8 +52,10 @@ export class TelegramChat {
     const row = store.database.prepare('SELECT settings FROM telegram_chat_config WHERE singleton = 1').get();
     if (row) {
       const bot = JSON.parse(String(row.settings)) as Bot;
-      if (!userId(bot.botId) || typeof bot.enabled !== 'boolean' || !Number.isSafeInteger(bot.since)
-        || !Array.isArray(bot.allowedUserIds) || !bot.allowedUserIds.every(userId)) throw unavailable();
+      if (!userId(bot.botId) || typeof bot.botName !== 'string' || !bot.botName
+        || typeof bot.enabled !== 'boolean' || !Number.isSafeInteger(bot.since)
+        || !Array.isArray(bot.allowedUserIds) || bot.allowedUserIds.length > 100
+        || !bot.allowedUserIds.every(userId) || (bot.enabled && !bot.allowedUserIds.length)) throw unavailable();
       this.config = bot;
     }
   }
@@ -61,6 +64,7 @@ export class TelegramChat {
   admission(id?: string) { return this.native.admission(id); }
 
   private stop() {
+    this.generation++;
     this.transport?.close();
     this.transport = undefined;
     this.status = 'disabled';
@@ -68,7 +72,10 @@ export class TelegramChat {
   close() { this.closed = true; this.stop(); }
 
   private audit(action: string, resource: string, outcome: string, actor = 'telegram') {
-    if (!this.closed) this.store.recordAudit({ actor, action: 'telegram.chat.' + action, resource, outcome, at: new Date().toISOString() });
+    if (this.closed) return;
+    try {
+      this.store.recordAudit({ actor, action: 'telegram.chat.' + action, resource, outcome, at: new Date().toISOString() });
+    } catch { /* A disconnected provider must not affect the local turn. */ }
   }
 
   overview(): TelegramOverview {
@@ -91,19 +98,20 @@ export class TelegramChat {
       || !Array.isArray(input.allowedUserIds) || input.allowedUserIds.length > 100
       || !input.allowedUserIds.every(userId) || (input.enabled && !input.allowedUserIds.length)) throw unavailable();
     const previous = this.config;
-    if (!input.enabled && !previous) return this.overview();
+    const rawToken = input.botToken?.trim();
+    if (!input.enabled && !rawToken && !previous) return this.overview();
     const allowedUserIds = [...new Set(input.allowedUserIds)];
     this.editing = true;
     let verified: TelegramTransport | undefined;
     try {
       let identity = previous && { botId: previous.botId, botName: previous.botName };
-      if (input.enabled) {
-        const token = input.botToken?.trim() || (previous && await this.secrets.get(ref(previous.botId)));
+      if (input.enabled || rawToken) {
+        const token = rawToken || (previous && await this.secrets.get(ref(previous.botId)));
         if (!token || this.closed) throw unavailable();
         verified = new TelegramTransport(token, this.fetch);
         identity = await verified.verify();
-        if (this.closed || (!input.botToken?.trim() && identity.botId !== previous?.botId)) throw unavailable();
-        if (input.botToken?.trim()) await this.secrets.set(ref(identity.botId), token);
+        if (this.closed || (!rawToken && identity.botId !== previous?.botId)) throw unavailable();
+        if (rawToken) await this.secrets.set(ref(identity.botId), token);
       }
       if (!identity || this.closed) throw unavailable();
       const switched = previous && previous.botId !== identity.botId;
@@ -118,7 +126,8 @@ export class TelegramChat {
       });
       this.stop();
       this.config = bot;
-      if (verified) this.connect(verified, bot);
+      if (input.enabled && verified) this.connect(verified, bot, 'connected');
+      else verified?.close();
       if (switched && previous) await this.secrets.delete(ref(previous.botId)).catch(() => undefined);
       return this.overview();
     } catch (e) {
@@ -131,26 +140,27 @@ export class TelegramChat {
   }
 
   async start() {
-    const bot = this.config;
+    this.stop();
+    const bot = this.config, generation = this.generation;
     if (this.closed || !bot?.enabled) return;
     this.status = 'connecting';
     try {
       const token = await this.secrets.get(ref(bot.botId));
-      if (this.closed || this.config !== bot) return;
+      if (this.closed || this.generation !== generation || this.config !== bot) return;
       if (!token || token.split(':')[0] !== bot.botId) throw unavailable();
       // Identity and webhook ownership were verified at configuration. A newly
       // installed webhook or competing poller yields 409 and stops the loop.
-      this.connect(new TelegramTransport(token, this.fetch), bot);
-    } catch { if (!this.closed && this.config === bot) this.status = 'error'; }
+      this.connect(new TelegramTransport(token, this.fetch), bot, 'connecting');
+    } catch { if (!this.closed && this.generation === generation && this.config === bot) this.status = 'error'; }
   }
 
-  private connect(transport: TelegramTransport, bot: Bot) {
+  private connect(transport: TelegramTransport, bot: Bot, initialStatus: TelegramOverview['status']) {
     this.transport = transport;
     const db = this.store.database;
     const cursor = db.prepare('SELECT next_update,last_update FROM telegram_chat_config WHERE singleton = 1').get()!;
     // Telegram may pick a new random update identifier after a week of inactivity.
     let offset = Date.now() - Number(cursor.last_update) < 7 * 86400_000 ? Number(cursor.next_update) : 0;
-    this.status = 'connected';
+    this.status = initialStatus;
     void transport.poll(() => offset, async update => {
       if (this.transport !== transport) return;
       // Claim before asynchronous admission. Duplicate updates after reconnect
@@ -164,7 +174,13 @@ export class TelegramChat {
       if (this.transport !== transport) return;
       this.status = state;
       if (state === 'conflict' || state === 'error') this.transport = undefined;
-    }).catch(() => { if (this.transport === transport) this.status = 'error'; });
+    }).catch(() => {
+      if (this.transport === transport) {
+        transport.close();
+        this.transport = undefined;
+        this.status = 'error';
+      }
+    });
   }
 
   private route(chat: string): Route | undefined {
@@ -179,7 +195,7 @@ export class TelegramChat {
   }
 
   map(input: TelegramMapping) {
-    if (!this.config?.enabled || this.editing || !input || typeof input.chatId !== 'string'
+    if (this.closed || !this.config?.enabled || this.editing || !input || typeof input.chatId !== 'string'
       || !this.store.database.prepare('SELECT 1 FROM telegram_chat_directory WHERE chat = ?').get(input.chatId)) throw missing();
     const { chatId, operatingProfileId, workspaceId, projectLocation } = input;
     const mapping = JSON.stringify({ chatId, operatingProfileId, workspaceId, projectLocation });
@@ -197,7 +213,7 @@ export class TelegramChat {
   }
 
   unmap(chatId: string) {
-    if (this.editing || typeof chatId !== 'string') throw missing();
+    if (this.closed || this.editing || typeof chatId !== 'string') throw missing();
     this.store.database.prepare('DELETE FROM telegram_chat_routes WHERE chat = ?').run(chatId);
     this.audit('unmap', chatId, 'removed', 'local');
     return this.overview();
@@ -206,9 +222,12 @@ export class TelegramChat {
   private async receive(bot: Bot, transport: TelegramTransport, update: TelegramUpdate) {
     const db = this.store.database;
     const membership = update.my_chat_member;
-    if (membership && String(membership.new_chat_member.user.id) === bot.botId
+    if (membership && Number.isSafeInteger(membership.chat?.id)
+      && String(membership.new_chat_member?.user?.id) === bot.botId
       && ['left', 'kicked'].includes(membership.new_chat_member.status)) {
-      db.prepare('DELETE FROM telegram_chat_directory WHERE chat = ?').run(String(membership.chat.id));
+      const removedChat = String(membership.chat.id);
+      db.prepare('DELETE FROM telegram_chat_directory WHERE chat = ?').run(removedChat);
+      this.audit('directory', removedChat, membership.new_chat_member.status);
       return;
     }
     const m = update.message;
@@ -221,29 +240,40 @@ export class TelegramChat {
       ON CONFLICT(chat) DO UPDATE SET title=excluded.title,kind=excluded.kind`).run(chatId, title, kind);
     const route = this.route(chatId);
     const target = chatId + ':' + (topic ?? 0);
-    const active = () => this.transport === transport && bot.allowedUserIds.includes(actor)
-      && this.route(chatId)?.revision === route?.revision;
+    const connected = () => !this.closed && this.transport === transport && this.config === bot && bot.allowedUserIds.includes(actor);
+    const active = () => connected() && this.route(chatId)?.revision === route?.revision;
     const copy = botMessages[(await this.host.api.getProfile()).preferences.language === 'id' ? 'id' : 'en'];
     if (!active()) return;
-    const respond = (answer: string) => transport.send(prompt, answer, active);
+    const respond = (answer: string, guard = active) =>
+      transport.send(prompt, answer, guard).catch(() => this.audit('send', target, 'failed'));
     if (command === 'help') return respond(copy.help);
     if (!route || !this.valid(route) || m.date < route.since) return respond(copy.review);
     const { revision, mapping } = route;
-    if (command === 'start') return respond(copy.help);
+    const routeValid = () => active() && this.valid(route);
+    if (command === 'start') return respond(copy.help, routeValid);
     if (command === 'status' || command === 'new') {
       const row = db.prepare('SELECT session FROM telegram_chat_sessions WHERE revision = ? AND target = ?').get(revision, target);
       const session = row && await this.host.session(String(row.session));
       if (!active()) return;
-      if (session?.running) return respond(copy.busy);
-      if (command === 'status') return respond(copy.ready);
-      db.prepare('DELETE FROM telegram_chat_sessions WHERE revision = ? AND target = ?').run(revision, target);
-      this.audit('reset', target, 'removed', actor);
-      return respond(copy.fresh);
+      if (!this.valid(route)) return respond(copy.review, active);
+      if (session?.running) return respond(copy.busy, routeValid);
+      if (command === 'status') {
+        const healthy = !session || (session.telegramOrigin && session.workspaceId === (mapping.workspaceId ?? null)
+          && !session.runtime && session.projectLocation === mapping.projectLocation && !session.workspaceReviewRequired
+          && session.operatingProfile?.id === mapping.operatingProfileId && session.options?.permissionMode === 'ask');
+        return respond(healthy ? copy.ready : copy.error, routeValid);
+      }
+      if (row) {
+        db.prepare('DELETE FROM telegram_chat_sessions WHERE revision = ? AND target = ? AND session = ?')
+          .run(revision, target, String(row.session));
+        this.audit('reset', target, 'removed', actor);
+      }
+      return respond(copy.fresh, routeValid);
     }
-    if (!text) return respond(copy.help);
+    if (!text) return respond(copy.help, routeValid);
     await this.native.submit({
       revision, mapping, actor, target, text, copy, metadata: { chatId },
-      authorized: () => active() && this.valid(route),
+      authorized: routeValid,
       deliver: (answer, current, worker) => transport.send(prompt, answer, current, worker),
       failure: action => this.audit(action, target, 'failed'),
     });

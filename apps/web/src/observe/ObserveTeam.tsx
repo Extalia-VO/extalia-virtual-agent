@@ -4,14 +4,17 @@ import type {
   ObserveTeamRequest,
   ObserveTeamSnapshot,
   TeamPolicy,
+  TeamQuotaWindow,
   TeamRun,
   TeamRuntime,
   TeamStep,
   TeamTarget,
 } from '@extalia/platform';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Messages } from '../i18n';
 import { Icon } from '../ui/Icon';
+import { AgentAppLogo } from '../ui/OriginMark';
+import { Select } from '../ui/Select';
 import './observeTeam.css';
 
 export type ObserveTeamHost = AgentHostApi & {
@@ -19,6 +22,7 @@ export type ObserveTeamHost = AgentHostApi & {
 };
 
 export interface ObserveTeamProps {
+  active?: boolean;
   t: Messages;
   agents: ObserveTeamHost;
   workspaceId: string;
@@ -142,34 +146,6 @@ export function staleTargets(policy: TeamPolicy, runtimes: readonly TeamRuntime[
   return result;
 }
 
-export function runtimeSelectionState(runtime: TeamRuntime, workers: readonly TeamTarget[]): 'none' | 'partial' | 'all' {
-  if (!runtime.models.length) return 'none';
-  const selected = new Set(workers.filter(worker => worker.id === runtime.id).map(worker => worker.model));
-  let count = 0;
-  for (const model of runtime.models) {
-    if (selected.has(model)) count += 1;
-  }
-  if (count === 0) return 'none';
-  if (count === runtime.models.length) return 'all';
-  return 'partial';
-}
-
-export function toggleRuntimeModels(workers: readonly TeamTarget[], runtime: TeamRuntime): TeamTarget[] {
-  const state = runtimeSelectionState(runtime, workers);
-  const kept = workers.filter(worker => worker.id !== runtime.id || !runtime.models.includes(worker.model));
-  if (state === 'all') return kept;
-  const existing = new Set(kept.map(targetKey));
-  const added: TeamTarget[] = [];
-  for (const model of runtime.models) {
-    const next = { id: runtime.id, model };
-    if (!existing.has(targetKey(next))) {
-      added.push(next);
-      existing.add(targetKey(next));
-    }
-  }
-  return [...kept, ...added];
-}
-
 export function toggleWorkerModel(workers: readonly TeamTarget[], target: TeamTarget): TeamTarget[] {
   const key = targetKey(target);
   const exists = workers.some(item => targetKey(item) === key);
@@ -206,11 +182,7 @@ export function policiesEqual(a: TeamPolicy, b: TeamPolicy): boolean {
 }
 
 export function applySupervisorChange(policy: TeamPolicy, supervisor: TeamTarget | null): TeamPolicy {
-  if (!supervisor) return { supervisor: null, workers: [] };
-  return {
-    supervisor,
-    workers: policy.workers.filter(worker => worker.id !== supervisor.id),
-  };
+  return { supervisor, workers: supervisor ? policy.workers : [] };
 }
 
 export function canSaveTeamPolicy(input: {
@@ -257,34 +229,76 @@ function formatRunError(t: Messages, error: TeamRun['error']): string | null {
   return t.observeTeam.errors[error] ?? t.observeTeam.errors.generic;
 }
 
-function IndeterminateCheckbox({
-  checked,
-  indeterminate,
-  disabled,
-  ariaLabel,
-  onChange,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  disabled?: boolean;
-  ariaLabel: string;
-  onChange: () => void;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate;
-  }, [indeterminate]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={checked}
-      aria-checked={indeterminate ? 'mixed' : checked}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      onChange={onChange}
-    />
-  );
+function TeamDiscoverySkeleton() {
+  return <div className="observe-team-skeleton" aria-hidden="true">
+    {[3, 1, 3].map((rows, index) => (
+      <div key={index} className="observe-team-section">
+        <span />
+        {Array.from({ length: rows }, (_, row) => <span key={row} />)}
+      </div>
+    ))}
+  </div>;
+}
+
+// Display history has no models and is never used to authorize a selection.
+interface QuotaRow {
+  id: string;
+  name: string;
+  quota: (TeamQuotaWindow & { previous?: boolean })[];
+  previous?: boolean;
+}
+
+export function quotaRows(snapshot: ObserveTeamSnapshot, previous: QuotaRow[] = []): QuotaRow[] {
+  const rows: QuotaRow[] = [];
+  for (const runtime of snapshot.runtimes) {
+    const { id, name } = runtime;
+    const known = previous.find(row => row.id === id);
+    const quota: QuotaRow['quota'] = [...(runtime.quota ?? [])];
+    if (!runtime.issue || runtime.issue === 'unavailable') {
+      for (const old of known?.quota ?? []) {
+        if (!quota.some(q => q.scope === old.scope && q.window === old.window)) {
+          quota.push({ ...old, previous: true });
+        }
+      }
+    }
+    if (quota.length || (!runtime.issue && runtime.models.length)) rows.push({ id, name, quota });
+  }
+  if (snapshot.discoveryPartial) {
+    for (const row of previous) {
+      if (!snapshot.runtimes.some(r => r.id === row.id || r.name === row.name)) {
+        rows.push({ ...row, previous: true });
+      }
+    }
+  }
+  return rows;
+}
+
+function TeamQuota({ t, runtime }: { t: Messages; runtime: QuotaRow }) {
+  const copy = t.observeTeam;
+  const windows = runtime.quota?.filter(q => Number.isFinite(q.remainingPercent));
+  return <div className="observe-team-quota">
+    <strong className="observe-team-agent"><AgentAppLogo app={runtime.name} />{runtime.name}
+      {runtime.previous && <small>{copy.previous}</small>}
+    </strong>
+    {!windows?.length && <span className="observe-team-muted">{copy.quotaUnknown}</span>}
+    {windows?.map(q => {
+      const remaining = Math.max(0, Math.min(100, q.remainingPercent));
+      const tone = remaining <= 10 ? 'critical' : remaining <= 25 ? 'low' : remaining <= 50 ? 'medium' : 'high';
+      const label = [copy.quotaScope[q.scope], copy.quotaWindow[q.window]].filter(Boolean).join(' ');
+      const percent = (remaining > 0 && remaining < 1 ? '<1' : Math.floor(remaining)) + '%';
+      return <div key={q.scope + q.window} className="observe-team-window" data-tone={tone}>
+        <div><span>{label}</span><b>{percent}</b></div>
+        <div className="observe-team-meter" role="meter" aria-label={[runtime.name, label, copy.quotaLeft].join(' · ')}
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining} aria-valuetext={percent}>
+          <span style={{ width: remaining + '%' }} />
+        </div>
+        {q.previous && !runtime.previous && <small>{copy.previous}</small>}
+        {q.resetAt && <small>{copy.quotaReset} {new Date(q.resetAt).toLocaleString(copy.quotaLocale, {
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+        })}</small>}
+      </div>;
+    })}
+  </div>;
 }
 
 function StepNode({ t, step, openByDefault = false }: { t: Messages; step: TeamStep; openByDefault?: boolean }) {
@@ -476,6 +490,8 @@ export interface ObserveTeamViewProps {
   expandedIds: ReadonlySet<string>;
   loading: boolean;
   refreshing: boolean;
+  discoveryFailed?: boolean;
+  quotaHistory?: QuotaRow[];
   saving: boolean;
   starting: boolean;
   stopping: boolean;
@@ -485,7 +501,6 @@ export interface ObserveTeamViewProps {
   hasWorkspace: boolean;
   onRefresh: () => void;
   onSupervisorChange: (target: TeamTarget | null) => void;
-  onToggleRuntime: (runtime: TeamRuntime) => void;
   onToggleWorkerModel: (target: TeamTarget) => void;
   onToggleExpand: (runtimeId: string) => void;
   onRemoveStale: (entry: StaleTeamTarget) => void;
@@ -538,20 +553,19 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const unavailable = staleTargets(draft, runtimes);
   const paused = unavailable.filter(item => teamTargetPaused(runtimes, item.target));
   const stale = unavailable.filter(item => !teamTargetPaused(runtimes, item.target));
-  const usage = runtimes.filter(item => item.quota?.length || (!item.issue && item.models.length));
-  const otherRuntimes = draft.supervisor
-    ? ready.filter(runtime => runtime.id !== draft.supervisor?.id)
-    : ready;
+  const usage = props.quotaHistory ?? (snapshot ? quotaRows(snapshot) : []);
+  const checking = props.loading || props.refreshing;
+  const unverified = busy || checking || Boolean(props.discoveryFailed);
   const selectedSupervisorRuntime = draft.supervisor
     ? ready.find(runtime => runtime.id === draft.supervisor?.id)
     : undefined;
-  const saveAllowed = canSaveTeamPolicy({ snapshot, draft, running, busy });
+  const saveAllowed = canSaveTeamPolicy({ snapshot, draft, running, busy: unverified });
   const startAllowed = canStartTeamRun({
     snapshot,
     draft,
     goal,
     running,
-    busy,
+    busy: unverified,
     editMode,
     editPaths: parsedEditPaths.paths,
     editPathsError: parsedEditPaths.error,
@@ -568,7 +582,9 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
     <section className="observe-team" aria-label={copy.title}>
       <header className="observe-team-header">
         <div className="observe-team-header-status">
-          <span className="observe-team-muted">{copy.available(ready.length)}</span>
+          <span role="status" className="observe-team-muted">
+            {checking ? copy.loading : props.discoveryFailed ? copy.scanFailed : copy.available(ready.length)}
+          </span>
           {running && <span className="observe-team-pill live">{copy.polling}</span>}
         </div>
         <div className="observe-team-header-actions">
@@ -577,7 +593,8 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             className="observe-team-icon-btn"
             aria-label={props.refreshing ? copy.refreshing : copy.refresh}
             title={copy.refresh}
-            disabled={props.refreshing || props.loading}
+            aria-busy={checking}
+            disabled={checking || busy}
             onClick={props.onRefresh}
           >
             <Icon name="refresh" />
@@ -585,6 +602,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         </div>
       </header>
 
+      {snapshot?.discoveryPartial && !props.discoveryFailed && (
+        <p className="observe-team-alert warn" role="status">{copy.partial}</p>
+      )}
+      {props.discoveryFailed && snapshot && (
+        <p className="observe-team-alert warn" role="alert">{copy.lastKnown}</p>
+      )}
       {props.error && (
         <div className="observe-team-alert error" role="alert">
           {props.error}
@@ -596,34 +619,21 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         </div>
       )}
 
-      {props.loading && !snapshot ? (
-        <p className="observe-team-muted">{copy.loading}</p>
+      {!snapshot ? (
+        checking && <TeamDiscoverySkeleton />
       ) : (
         <>
           {usage.length > 0 && (
-            <div className="observe-team-section">
+            <div className="observe-team-section" aria-busy={checking}>
               <div className="observe-team-section-head"><h4>{copy.quotaLeft}</h4></div>
-              {usage.map(item => (
-                <div key={item.id} className="observe-team-quota">
-                  <strong>{item.name}</strong>
-                  {!item.quota?.length && <span className="observe-team-muted">{copy.quotaUnknown}</span>}
-                  {item.quota?.map((q, index) => (
-                    <span key={index} className={q.remainingPercent <= 20 ? 'low' : undefined}>
-                      {copy.quotaScope[q.scope]} {copy.quotaWindow[q.window]} · {q.remainingPercent > 0 && q.remainingPercent < 1 ? '<1' : Math.floor(q.remainingPercent)}%
-                      {q.resetAt && <small>{copy.quotaReset} {new Date(q.resetAt).toLocaleString(copy.quotaLocale, {
-                        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                      })}</small>}
-                    </span>
-                  ))}
-                </div>
-              ))}
+              {usage.map(item => <TeamQuota key={item.id} t={t} runtime={item} />)}
             </div>
           )}
           {paused.length > 0 && (
             <div className="observe-team-alert warn" role="status">
               <strong>{copy.quotaPaused}</strong>
               {paused.map(item => (
-                <div key={targetKey(item.target)} className="observe-team-stale-item">
+                <div key={item.role + targetKey(item.target)} className="observe-team-stale-item">
                   <span>{item.role === 'supervisor' ? copy.roleSupervisor : copy.roleWorker} · {item.target.model}</span>
                   <button type="button" className="observe-team-stale-remove" disabled={busy || (running && item.role === 'supervisor')}
                     aria-label={copy.removeInvalid(item.target.model)} onClick={() => props.onRemoveStale(item)}>×</button>
@@ -633,7 +643,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
           )}
           {stale.length > 0 && (
             <div className="observe-team-alert warn" role="alert">
-              <span>{copy.staleWarning}</span>
+              <span>{snapshot.discoveryPartial ? copy.checkSelections : copy.staleWarning}</span>
               <ul className="observe-team-stale-list">
                 {stale.map(entry => {
                   const label = entry.target.model;
@@ -668,59 +678,41 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             ) : (
               <>
                 <div className="observe-team-field">
-                  <select
+                  <Select
                     id="observe-team-supervisor"
                     aria-label={copy.supervisor}
                     value={draft.supervisor?.id ?? ''}
                     disabled={running || busy}
-                    onChange={event => {
-                      const nextId = event.target.value;
-                      if (!nextId) {
-                        props.onSupervisorChange(null);
-                        return;
-                      }
-                      const nextRuntime = ready.find(item => item.id === nextId);
-                      const firstModel = nextRuntime?.models[0];
-                      props.onSupervisorChange(firstModel ? { id: nextId, model: firstModel } : null);
+                    options={[
+                      { value: '', label: copy.supervisorNone },
+                      ...(draft.supervisor && !selectedSupervisorRuntime
+                        ? [{ value: draft.supervisor.id, label: copy.staleBadge, disabled: true }] : []),
+                      ...ready.map(runtime => ({
+                        value: runtime.id, label: runtime.name, leading: <AgentAppLogo app={runtime.name} />,
+                      })),
+                    ]}
+                    onChange={id => {
+                      const model = ready.find(item => item.id === id)?.models[0];
+                      props.onSupervisorChange(model ? { id, model } : null);
                     }}
-                  >
-                    <option value="">{copy.supervisorNone}</option>
-                    {draft.supervisor && !selectedSupervisorRuntime && (
-                      <option value={draft.supervisor.id}>
-                        {draft.supervisor.id} ({copy.staleBadge})
-                      </option>
-                    )}
-                    {ready.map(runtime => (
-                      <option key={runtime.id} value={runtime.id}>
-                        {runtime.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
-
                 {draft.supervisor && (
                   <div className="observe-team-field">
-                    <label htmlFor="observe-team-supervisor-model">{copy.model}</label>
-                    <select
+                    <Select
+                      label={copy.model}
                       id="observe-team-supervisor-model"
                       value={draft.supervisor.model}
-                      disabled={running || busy}
-                      onChange={event => {
-                        if (!draft.supervisor) return;
-                        props.onSupervisorChange({ id: draft.supervisor.id, model: event.target.value });
+                      disabled={running || busy || !selectedSupervisorRuntime}
+                      options={[
+                        ...(!selectedSupervisorRuntime?.models.includes(draft.supervisor.model)
+                          ? [{ value: draft.supervisor.model, label: draft.supervisor.model + ' (' + copy.staleBadge + ')', disabled: true }] : []),
+                        ...(selectedSupervisorRuntime?.models ?? []).map(model => ({ value: model, label: model })),
+                      ]}
+                      onChange={model => {
+                        if (draft.supervisor) props.onSupervisorChange({ id: draft.supervisor.id, model });
                       }}
-                    >
-                      {!selectedSupervisorRuntime?.models.includes(draft.supervisor.model) && (
-                        <option value={draft.supervisor.model}>
-                          {draft.supervisor.model} ({copy.staleBadge})
-                        </option>
-                      )}
-                      {selectedSupervisorRuntime?.models.map(model => (
-                        <option key={model} value={model}>
-                          {model}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
                 )}
               </>
@@ -733,12 +725,11 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               <h4>{copy.workers}</h4>
             </div>
             <p className="observe-team-muted">{copy.workersHint}</p>
-            {otherRuntimes.length === 0 ? (
+            {ready.length === 0 ? (
               <p className="observe-team-muted">{copy.noWorkers}</p>
             ) : (
               <ul className="observe-team-runtime-list">
-                {otherRuntimes.map(runtime => {
-                  const state = runtimeSelectionState(runtime, draft.workers);
+                {ready.map(runtime => {
                   const selectedModels = new Set(
                     draft.workers.filter(worker => worker.id === runtime.id).map(worker => worker.model),
                   );
@@ -747,32 +738,19 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                   return (
                     <li
                       key={runtime.id}
-                      className={`observe-team-runtime${state !== 'none' ? ' selected' : ''}`}
+                      className={`observe-team-runtime${selectedCount ? ' selected' : ''}`}
                     >
-                      <div className="observe-team-runtime-row">
-                        <label className="observe-team-runtime-check">
-                          <IndeterminateCheckbox
-                            checked={state === 'all'}
-                            indeterminate={state === 'partial'}
-                            disabled={busy || !hasSupervisor}
-                            ariaLabel={copy.selectAllModels(runtime.name)}
-                            onChange={() => props.onToggleRuntime(runtime)}
-                          />
-                          <span className="observe-team-runtime-name">{runtime.name}</span>
-                        </label>
+                      <button type="button" className="observe-team-runtime-row"
+                        aria-expanded={expanded}
+                        aria-label={copy.expandRuntime(runtime.name) + ', ' + copy.selectedCount(selectedCount, runtime.models.length)}
+                        onClick={() => props.onToggleExpand(runtime.id)}>
+                        <AgentAppLogo app={runtime.name} />
+                        <span className="observe-team-runtime-name">{runtime.name}</span>
                         <span className="observe-team-runtime-count">
                           {copy.selectedCount(selectedCount, runtime.models.length)}
                         </span>
-                        <button
-                          type="button"
-                          className="observe-team-expand"
-                          aria-expanded={expanded}
-                          aria-label={copy.expandRuntime(runtime.name)}
-                          onClick={() => props.onToggleExpand(runtime.id)}
-                        >
-                          <Icon name="chevron" />
-                        </button>
-                      </div>
+                        <Icon name="chevron" />
+                      </button>
                       {expanded && (
                         <ul className="observe-team-models">
                           {runtime.models.map(model => {
@@ -820,7 +798,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               <ul className="observe-team-issues">
                 {issues.map(runtime => (
                   <li key={runtime.id} className="observe-team-issue-item">
-                    <strong>{runtime.name}</strong>
+                    <strong className="observe-team-agent"><AgentAppLogo app={runtime.name} />{runtime.name}</strong>
                     <span className="observe-team-issue-badge">
                       {runtime.issue ? copy.issues[runtime.issue] : copy.issues.unavailable}
                     </span>
@@ -944,7 +922,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   );
 }
 
-export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
+export function ObserveTeam({ t, agents, workspaceId, active = true }: ObserveTeamProps) {
   const trimmedWorkspaceId = workspaceId.trim();
   const hasWorkspace = trimmedWorkspaceId.length > 0;
   const rpc = agents.observeTeam;
@@ -959,6 +937,9 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(hasWorkspace && supported);
   const [refreshing, setRefreshing] = useState(false);
+  const [discoveryFailed, setDiscoveryFailed] = useState(false);
+  const [quotaHistory, setQuotaHistory] = useState<QuotaRow[]>([]);
+  const currentRead = useRef<symbol | null>(null);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -980,87 +961,78 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
   }, [snapshot, draft]);
 
   const applySnapshot = useCallback((next: ObserveTeamSnapshot, preserveDraft: boolean) => {
+    setDiscoveryFailed(false);
+    setQuotaHistory(old => quotaRows(next, old));
     setSnapshot(next);
     if (!preserveDraft) {
       setDraft({ supervisor: next.supervisor, workers: next.workers });
     }
   }, []);
 
-  useEffect(() => {
+  const running = hasRunningRun(snapshot);
+  const mutating = saving || starting || stopping || Boolean(undoingRunId);
+
+  // A delayed read must never replace a newer refresh, policy save or stop.
+  const discover = useCallback(async (action: 'read' | 'refresh', background = false) => {
     if (!hasWorkspace || !rpc) return;
-    let active = true;
-    rpc({ action: 'read', workspaceId: trimmedWorkspaceId })
-      .then(next => {
-        if (!active || !mountedRef.current) return;
-        applySnapshot(next, false);
-        setError(null);
-      })
-      .catch(() => {
-        if (!active || !mountedRef.current) return;
-        setError(t.observeTeam.errors.generic);
-      })
-      .finally(() => {
-        if (!active || !mountedRef.current) return;
+    const request = Symbol();
+    currentRead.current = request;
+    if (!background) setRefreshing(true);
+    try {
+      const next = await rpc({ action, workspaceId: trimmedWorkspaceId });
+      if (currentRead.current === request) applySnapshot(next, dirtyRef.current);
+    } catch {
+      if (currentRead.current === request) setDiscoveryFailed(true);
+    } finally {
+      if (currentRead.current === request) {
         setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [applySnapshot, hasWorkspace, rpc, t.observeTeam.errors.generic, trimmedWorkspaceId]);
-
-  const running = useMemo(() => hasRunningRun(snapshot), [snapshot]);
+        setRefreshing(false);
+      }
+    }
+  }, [applySnapshot, hasWorkspace, rpc, trimmedWorkspaceId]);
 
   useEffect(() => {
-    if (!hasWorkspace || !rpc || !running) return;
-    let active = true;
-    const timer = setInterval(() => {
-      rpc({ action: 'read', workspaceId: trimmedWorkspaceId })
-        .then(next => {
-          if (!active || !mountedRef.current) return;
-          applySnapshot(next, dirtyRef.current);
-        })
-        .catch(() => {
-          if (!active || !mountedRef.current) return;
-          setError(t.observeTeam.errors.generic);
-        });
-    }, POLL_INTERVAL_MS);
+    if (!active || mutating) return;
+    // Coalesce rapid tab changes and StrictMode's mount / unmount probe.
+    const timer = setTimeout(() => { void discover('read'); }, 0);
     return () => {
-      active = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      currentRead.current = null;
     };
-  }, [applySnapshot, hasWorkspace, rpc, running, t.observeTeam.errors.generic, trimmedWorkspaceId]);
+  }, [active, discover, mutating]);
 
   const handleRefresh = useCallback(() => {
-    if (!hasWorkspace || !rpc) return;
-    setRefreshing(true);
     setError(null);
     setNotice(null);
-    rpc({ action: 'refresh', workspaceId: trimmedWorkspaceId })
-      .then(next => {
-        if (!mountedRef.current) return;
-        applySnapshot(next, dirtyRef.current);
-      })
-      .catch(() => {
-        if (!mountedRef.current) return;
-        setError(t.observeTeam.errors.generic);
-      })
-      .finally(() => {
-        if (!mountedRef.current) return;
-        setRefreshing(false);
-      });
-  }, [applySnapshot, hasWorkspace, rpc, t.observeTeam.errors.generic, trimmedWorkspaceId]);
+    void discover('refresh');
+  }, [discover]);
 
   useEffect(() => {
-    if (!snapshot || running || refreshing || saving || starting || stopping || undoingRunId) return;
-    const now = Date.now();
-    const resets = snapshot.runtimes.flatMap(item => item.quota ?? [])
-      .filter(q => q.remainingPercent === 0 && q.resetAt)
-      .map(q => Date.parse(q.resetAt!) - now).filter(ms => ms > 0);
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') handleRefresh();
-    }, Math.min(300_000, ...resets.map(ms => Math.max(10_000, ms + 1500))));
-    return () => clearInterval(timer);
-  }, [snapshot, running, refreshing, saving, starting, stopping, undoingRunId, handleRefresh]);
+    if (!active || refreshing || mutating) return;
+    if (!snapshot) {
+      if (!discoveryFailed) return;
+      const retry = setTimeout(() => { void discover('refresh'); }, 30_000);
+      return () => clearTimeout(retry);
+    }
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      const now = Date.now();
+      const resets = snapshot.runtimes.flatMap(item => item.quota ?? [])
+        .filter(q => q.remainingPercent === 0 && q.resetAt)
+        .map(q => Date.parse(q.resetAt!) - now).filter(ms => ms > 0);
+      const delay = running ? POLL_INTERVAL_MS : Math.min(snapshot.discoveryPartial || discoveryFailed ? 30_000 : 300_000, ...resets.map(ms => Math.max(10_000, ms + 1500)));
+      timer = setTimeout(async () => {
+        if (document.visibilityState === 'visible') await discover(running ? 'read' : 'refresh', running);
+        if (!disposed) schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [active, snapshot, running, refreshing, mutating, discover, discoveryFailed]);
 
   const handleSavePolicy = useCallback(() => {
     if (!hasWorkspace || !rpc || !snapshot) return;
@@ -1113,9 +1085,6 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
       })
       .catch(() => {
         if (!mountedRef.current) return;
-        void rpc({ action: 'read', workspaceId: trimmedWorkspaceId }).then(next => {
-          if (mountedRef.current) applySnapshot(next, true);
-        }).catch(() => undefined);
         setError(editMode ? t.observeTeam.errors.editStart : t.observeTeam.errors.generic);
       })
       .finally(() => {
@@ -1196,6 +1165,8 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
       expandedIds={expandedIds}
       loading={loading}
       refreshing={refreshing}
+      discoveryFailed={discoveryFailed}
+      quotaHistory={quotaHistory}
       saving={saving}
       starting={starting}
       stopping={stopping}
@@ -1207,10 +1178,6 @@ export function ObserveTeam({ t, agents, workspaceId }: ObserveTeamProps) {
       onSupervisorChange={supervisor => {
         setNotice(null);
         setDraft(prev => applySupervisorChange(prev, supervisor));
-      }}
-      onToggleRuntime={runtime => {
-        setNotice(null);
-        setDraft(prev => ({ ...prev, workers: toggleRuntimeModels(prev.workers, runtime) }));
       }}
       onToggleWorkerModel={target => {
         setNotice(null);

@@ -9,7 +9,7 @@ import { setCampusOverview } from '../src/office/scene/environment/overviewLod';
 type Frame = { camera: OrthographicCamera; clock: { elapsedTime: number }; size: { height: number } };
 const hooks = vi.hoisted(() => ({
   frame: (_: Frame) => {}, effects: [] as (() => void | (() => void))[], cleanups: [] as (() => void)[],
-  scene: undefined as Scene | undefined, tick: vi.fn(), project: vi.fn(() => 24), bake: vi.fn(), liveBeams: 6,
+  scene: undefined as Scene | undefined, tick: vi.fn(), project: vi.fn(() => 24), bake: vi.fn(), liveBeams: 6, profile: 'normal',
 }));
 vi.mock('react', async original => ({ ...await original<typeof ReactTypes>(),
   useMemo: (make: () => unknown) => make(), useEffect: (effect: () => void | (() => void)) => { hooks.effects.push(effect); },
@@ -24,8 +24,13 @@ vi.mock('@react-three/fiber', () => ({
 vi.mock('../src/office/scene/Environment', () => ({ useSolarEnvironment: () => ({
   state: { factors: { interiorLightFactor: 1, exteriorLightFactor: 1, nightFactor: 1 } }, lightsOn: false,
 }) }));
-vi.mock('../src/office/scene/environment/renderBudget', () => ({ getRenderBudget: () => ({ liveBeams: hooks.liveBeams, shadowRefreshSeconds: 0.5 }) }));
-vi.mock('../src/office/scene/interior/prefabs/screens/screenTextureHost', () => ({ screenTextures: { tick: hooks.tick } }));
+vi.mock('../src/office/scene/environment/renderBudget', () => ({
+  getRenderBudget: () => ({ liveBeams: hooks.liveBeams, shadowRefreshSeconds: 0.5 }),
+  getGraphicsProfile: () => hooks.profile,
+}));
+vi.mock('../src/office/scene/interior/prefabs/screens/screenTextureHost', () => ({
+  screenTextures: { tick: hooks.tick }, streamScreenTextures: vi.fn(), screenResidencyStats: vi.fn(),
+}));
 vi.mock('../src/office/scene/interior/prefabs/screens/screenView', () => ({ setScreenView: vi.fn(), projectedPanelHeight: hooks.project }));
 vi.mock('../src/office/scene/interior/lighting/fixtureIrradiance', () => ({
   IRRADIANCE_GRID_DIMENSIONS: [1, 1, 1], IRRADIANCE_GRID_MIN: [0, 0, 0], IRRADIANCE_GRID_MAX: [1, 1, 1],
@@ -46,7 +51,7 @@ function frame(time: number) {
 const lights = (group: Group) => group.children.filter((child): child is SpotLight => child instanceof SpotLight);
 
 beforeEach(() => {
-  vi.stubGlobal('window', {}); hooks.scene = new Scene(); hooks.liveBeams = 6;
+  vi.stubGlobal('window', {}); hooks.scene = new Scene(); hooks.liveBeams = 6; hooks.profile = 'normal';
   hooks.tick.mockClear(); hooks.project.mockClear(); hooks.bake.mockClear(); setCampusOverview(false);
 });
 afterEach(() => { hooks.cleanups.splice(0).reverse().forEach(cleanup => cleanup()); setCampusOverview(false); vi.unstubAllGlobals(); });
@@ -91,5 +96,14 @@ describe('hidden live-light pools', () => {
     expect(hooks.project).toHaveBeenCalled();
     expect(lights(group).find(light => light.intensity > 0)!.position.x).toBe(4);
     expect(group.visible).toBe(true);
+
+    hooks.profile = 'light'; hooks.project.mockClear(); frame(0.04);
+    expect(group.visible).toBe(false);
+    expect(hooks.project).not.toHaveBeenCalled();
+    expect(hooks.tick).toHaveBeenCalledTimes(5);
+    expect(lights(group).every(light => light.intensity === 0)).toBe(true);
+    screen.position.x = 6; hooks.profile = 'normal'; frame(0.05);
+    expect(group.visible).toBe(true);
+    expect(lights(group).find(light => light.intensity > 0)!.position.x).toBe(6);
   });
 });

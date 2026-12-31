@@ -590,7 +590,7 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
   // Reveal after first load/failure, then retain the composer through renderer retries
   // so its local draft and attachment state never unmount with the 3D scene.
   const showDock = Boolean(!observeOnly && agents && state && (dockRevealed || loadStage === 'ready' || renderFailed || effectiveDisplayMode === '2d'));
-  const showLeadBar = overlay.model.leads.shown.length > 0;
+  const showLeadBar = effectiveDisplayMode === '3d' && overlay.model.leads.shown.length > 0;
   return <PortraitPositionContext value={positions}><div className="office-page">
     <div className="office-toolbar">
       <Select aria-label={t.office.activeWorkspace} value={workspaceId ?? 'all'} options={[{ value: 'all', label: t.office.defaultWorkspace }, ...(state?.workspaces ?? []).map(workspace => ({ value: workspace.id, label: workspace.name }))]}
@@ -598,7 +598,8 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
       <Select id={sourceFilterId} aria-label={t.office.sourceFilter.label} value={sourceFilter} options={OFFICE_SOURCE_FILTERS.map(value => ({ value, label: t.office.sourceFilter[value] }))}
         onChange={setSourceFilter} />
       <button ref={viewModeToggleRef} type="button" className="office-tool-button" aria-pressed={effectiveDisplayMode === '2d'} onClick={() => effectiveDisplayMode === '2d' ? switchTo3D() : switchTo2D()}><Icon name="monitor" /><span>{effectiveDisplayMode === '2d' ? t.office.viewMode.switchTo3d : t.office.viewMode.switchTo2d}</span></button>
-      <OfficeTools t={t} source={overlay.source} rooms={overlay.rooms} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
+      <OfficeTools t={t} source={effectiveDisplayMode === '3d' ? overlay.source : { ...overlay.source, rooms: [] }}
+        rooms={effectiveDisplayMode === '3d' ? overlay.rooms : []} currentRoom={roomFocus?.roomId} boardOpen={boardOpen} boardId={boardId} boardCount={overlay.model.board.length}
         onAgent={findAgent} onRoom={focusRoom} onToggleBoard={() => setBoardOpen(value => !value)} />
       {agents && <button type="button" className="office-tool-button" title={t.agentApps.title} onClick={onOpenAgentSettings ?? onOpenSettings}>
         <Icon name="terminal" /><span>{t.agentApps.officeButton}</span>
@@ -626,12 +627,15 @@ export function OfficePage({ t, language, agents, hostDisconnected = false, stat
           language={language}
           reason={renderFailed ? 'webgl-unavailable' : 'manual-2d'}
           agents={officeAgents}
+          selectedId={selectedId}
+          appearances={looks.appearances}
+          onSelect={id => dispatch({ type: 'select', characterId: id })}
           sessions={visible}
           workspaces={state?.workspaces ?? []}
           statusLabelOf={agent => agentStatusLabel(t, agent, language)}
           approvalFor={agent => approvalById(agent.pendingApprovalId)}
           renderApprovalActions={approval => <ApprovalActions t={t} approval={approval} compact />}
-          onOpenSession={agent => openDialog(agent, 'messages', null)}
+          onOpenSession={agent => openDialog(agent, 'messages', 'studio:session')}
           emptyMessage={!presences.length ? emptyMessage : composer.noneActive}
           emptyAction={filteredOut ? { label: t.office.sourceFilter.reset, onClick: resetSource }
             : board.earlierCount ? { label: composer.showOffline(board.earlierCount), onClick: revealOffline } : undefined}

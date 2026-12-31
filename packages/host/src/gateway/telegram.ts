@@ -1060,9 +1060,10 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
 
   /** Signs an authenticated transport receipt verifiable by `verifyTransportReceipt`. */
   signTransportReceipt(connectorId: string, transportMode: TelegramTransportMode, digest: string): string {
-    const payload = `${connectorId}:${transportMode}:${digest}`;
+    const shortDigest = digest.slice(0, 16);
+    const payload = `${connectorId}:${transportMode}:${shortDigest}`;
     const sig = createHmac('sha256', this.receiptSigningSecret).update(payload).digest('hex');
-    return `tgv1.${transportMode}.${digest.slice(0, 16)}.${sig.slice(0, 32)}`;
+    return `tgv1.${transportMode}.${shortDigest}.${sig.slice(0, 32)}`;
   }
 
   /** Verifies a transport receipt minted by this adapter instance. */
@@ -1074,7 +1075,13 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     if (mode !== 'webhook' && mode !== 'polling') return false;
     const state = this.getTransportState(event.connectorId);
     if (!state || state.transportMode !== mode) return false;
-    return parts[2]!.length === 16 && parts[3]!.length === 32;
+    const [, , shortDigest, providedSig] = parts;
+    if (!shortDigest || !providedSig || shortDigest.length !== 16 || providedSig.length !== 32) return false;
+    const expectedSig = createHmac('sha256', this.receiptSigningSecret)
+      .update(`${event.connectorId}:${mode}:${shortDigest}`)
+      .digest('hex')
+      .slice(0, 32);
+    return constantTimeStringEqual(providedSig, expectedSig);
   }
 
   /**
@@ -1255,9 +1262,11 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
       return true;
     }
 
-    const mentionToken = `@${botIdentity.botUsername.toLowerCase()}`;
-    if (text.toLowerCase().includes(mentionToken)) {
-      return true;
+    if (botIdentity.botUsername) {
+      const escaped = botIdentity.botUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(?:^|\\s)@${escaped}(?=$|[^A-Za-z0-9_])`, 'i').test(text)) {
+        return true;
+      }
     }
 
     if (message.reply_to_message?.from && String(message.reply_to_message.from.id) === botIdentity.botId) {
@@ -1349,8 +1358,13 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
       }
 
       // Never use forwarded original sender for authorization; always attribute to current actor.
-      const actorId = msg.from ? String(msg.from.id) : msg.sender_chat ? `chat:${msg.sender_chat.id}` : 'unknown';
-      const actorKind = msg.from?.is_bot ? 'bot' : msg.from ? 'human' : 'unknown';
+      const anonymousAdmin = isTelegramAnonymousAdmin(msg);
+      const actorId = anonymousAdmin
+        ? (msg.sender_chat ? `chat:${msg.sender_chat.id}` : msg.from ? String(msg.from.id) : 'unknown')
+        : msg.from ? String(msg.from.id) : msg.sender_chat ? `chat:${msg.sender_chat.id}` : 'unknown';
+      const actorKind = anonymousAdmin
+        ? (msg.from?.is_bot ? 'bot' : 'unknown')
+        : msg.from?.is_bot ? 'bot' : msg.from ? 'human' : 'unknown';
 
       const mediaCheck = evaluateTelegramMedia(msg, this.mediaPolicy);
       const rawText = msg.text ?? msg.caption;
@@ -1585,6 +1599,22 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         ok: false,
         code: 'ANONYMOUS_ADMIN_REFUSED',
         text: 'Anonymous group administrators cannot run this command. Disable anonymous mode and link your personal Extalia account first.',
+      };
+    }
+
+    if (ctx.isForwarded && ctx.command !== 'start' && ctx.command !== 'help') {
+      this.store.recordAudit({
+        actor: `external:${ctx.externalActorId}`,
+        action: `telegram.command.${ctx.command}`,
+        resource: `connector:${ctx.connectorId}`,
+        outcome: 'denied',
+        reason: 'Forwarded Telegram messages cannot run privileged commands.',
+        at: ctx.now,
+      });
+      return {
+        ok: false,
+        code: 'FORWARDED_MESSAGE_REFUSED',
+        text: 'Forwarded messages cannot run this command. Send the command directly from your linked Telegram account.',
       };
     }
 
@@ -2329,20 +2359,17 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
     now: string;
   }): void {
     this.lastTransportError = input.reason;
-    this.store.transaction(() => {
-      if (input.bindingId) {
-        this.store.database.prepare(
-          `UPDATE gateway_bindings
-           SET state = 'destination-lost', updated_at = ?
-           WHERE id = ? AND state = 'active'`,
-        ).run(input.now, input.bindingId);
-      } else {
-        this.store.database.prepare(
-          `UPDATE gateway_bindings
-           SET state = 'destination-lost', updated_at = ?
-           WHERE connector_id = ? AND channel_id = ? AND state = 'active'`,
-        ).run(input.now, input.connectorId, input.chatId);
-      }
+    const affectedBindingIds = this.store.transaction(() => {
+      // Cancel exactly the bindings transitioned here. A stale status card
+      // must never disable another connector or an unrelated chat.
+      const rows = this.store.database.prepare(
+        `UPDATE gateway_bindings
+         SET state = 'destination-lost', updated_at = ?
+         WHERE connector_id = ? AND channel_id = ? AND state = 'active'
+           AND (? IS NULL OR id = ?)
+         RETURNING id`,
+      ).all(input.now, input.connectorId, input.chatId, input.bindingId ?? null, input.bindingId ?? null);
+      if (input.bindingId !== undefined && !rows.length) return [];
 
       this.store.database.prepare(
         `UPDATE gateway_routes
@@ -2358,15 +2385,18 @@ export class TelegramGatewayAdapter implements GatewayAdapter {
         reason: input.reason,
         at: input.now,
       });
+      return rows.map(row => String(row.id));
     });
 
-    if (this.outbox && input.bindingId) {
-      this.outbox.cancelPendingForBinding({
-        targetBindingId: input.bindingId,
-        reason: input.reason,
-        actor: 'host:telegram',
-        now: input.now,
-      });
+    if (this.outbox) {
+      for (const targetBindingId of affectedBindingIds) {
+        this.outbox.cancelPendingForBinding({
+          targetBindingId,
+          reason: input.reason,
+          actor: 'host:telegram',
+          now: input.now,
+        });
+      }
     }
   }
 
@@ -2470,9 +2500,19 @@ export class TelegramBotApi {
       parsed = (await response.json()) as typeof parsed;
     } catch {
       throw new TelegramApiError(
-        response.status >= 500 ? 'retryable' : 'invalid-response',
+        response.status === 429 ? 'rate-limited' : response.status >= 500 ? 'retryable' : 'invalid-response',
         `Telegram ${method} returned non-JSON response (HTTP ${response.status}).`,
         response.status,
+        response.status === 429 ? 5 : undefined,
+      );
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new TelegramApiError(
+        response.status === 429 ? 'rate-limited' : response.status >= 500 ? 'retryable' : 'invalid-response',
+        `Telegram ${method} returned invalid JSON response (HTTP ${response.status}).`,
+        response.status,
+        response.status === 429 ? 5 : undefined,
       );
     }
 

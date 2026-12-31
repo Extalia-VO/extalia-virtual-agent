@@ -1,4 +1,6 @@
-import { Component, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useFrame } from "@react-three/fiber";
+import { tintFacadePane } from "./environment/facadeTint";
+import { Component, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useGLTF } from "@react-three/drei";
 import { Color, DoubleSide, MeshPhysicalMaterial, MeshStandardMaterial, type Group, type Material, type Mesh, type Object3D } from "three";
 import { useSolarEnvironment } from "./Environment";
@@ -134,6 +136,19 @@ export function useLiveModel(name: CampusModelName, url: string): LiveModel {
   const night = state.factors.exteriorLightFactor;
   const windowGlow = state.factors.interiorLightFactor * (1 - state.factors.daylightFactor);
   const model = useMemo(() => createLiveModel(scene), [scene]);
+  const glazing = useMemo(() => name === "extalia-shell"
+    ? model.facadeGlass.map(pane => ({ pane, color: pane.color.clone(), opacity: pane.opacity })) : [], [model, name]);
+  const previous = useRef({ tint: 0, night: -1, glazing });
+  useFrame(({ scene: current }) => {
+    if (!glazing.length) return;
+    const tint = current.userData.officeFacadeTint ?? 0;
+    const last = previous.current;
+    if (glazing === last.glazing && tint === last.tint && (!tint || last.night === night)) return;
+    for (const { pane, color, opacity } of glazing) tintFacadePane(pane, color, opacity, tint, night);
+    last.tint = tint;
+    last.night = night;
+    last.glazing = glazing;
+  });
   useEffect(() => updateLiveModelLighting(model, night, windowGlow), [model, night, windowGlow]);
   useEffect(() => {
     setStatus(name, "ready");

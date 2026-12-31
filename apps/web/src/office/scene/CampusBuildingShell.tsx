@@ -1,5 +1,7 @@
+import { useFrame } from "@react-three/fiber";
+import { tintFacadePane } from "./environment/facadeTint";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { BufferGeometry, CanvasTexture, DoubleSide, ExtrudeGeometry, type InstancedMesh, Object3D, RepeatWrapping, SRGBColorSpace } from "three";
+import { BufferGeometry, CanvasTexture, Color, type MeshPhysicalMaterial, DoubleSide, ExtrudeGeometry, type InstancedMesh, Object3D, RepeatWrapping, SRGBColorSpace } from "three";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { cutPath, offsetPolyline, pointsAlong, roundCorners, sweepBand, thickPolyline, type PathCut, type Plan } from "./facadeSweep";
 import { facadeFrames, facadeFrameShape, FACADE_PAVILION_EDGE } from "./facadeElevation";
@@ -42,6 +44,22 @@ const WARM_LIGHT = "#ffe0a7";
 
 type Span = [number, number];
 
+// The procedural backup uses the same tint as the Blender shell, with its
+// own daylight-dependent alpha restored exactly on exit.
+function useFacadePane(corner: boolean) {
+  const { state: { factors } } = useSolarEnvironment();
+  const ref = useRef<MeshPhysicalMaterial>(null);
+  const color = useMemo(() => new Color(corner ? "#87abc0" : "#6b94ae"), [corner]);
+  const opacity = (corner ? 0.38 : 0.4) + factors.daylightFactor * (corner ? 0.27 : 0.32);
+  const last = useRef(0);
+  useFrame(({ scene }) => {
+    const tint = scene.userData.officeFacadeTint ?? 0;
+    if (ref.current && (tint || last.current)) tintFacadePane(ref.current, color, opacity, tint, factors.exteriorLightFactor);
+    last.current = tint;
+  });
+  return { ref, color, opacity };
+}
+
 function BlueGlass({
   position,
   size,
@@ -55,6 +73,7 @@ function BlueGlass({
   night: number;
   corner?: boolean;
 }) {
+  const pane = useFacadePane(corner);
   // Occupied floors read as lit windows after dark; switched-off lights leave the glass dark.
   const { state } = useSolarEnvironment();
   const windowGlow = state.factors.interiorLightFactor * (1 - state.factors.daylightFactor);
@@ -64,13 +83,12 @@ function BlueGlass({
       <meshPhysicalMaterial
         emissive="#ffd29c"
         emissiveIntensity={windowGlow * 0.16}
-        color={corner ? "#87abc0" : "#6b94ae"}
+        {...pane}
         roughness={0.16}
         metalness={0}
         clearcoat={0.45}
         clearcoatRoughness={0.1}
         transparent
-        opacity={(corner ? 0.38 : 0.4) + state.factors.daylightFactor * (corner ? 0.27 : 0.32)}
         // Alpha glazing avoids a second full-scene transmission render in overview.
         transmission={0}
         ior={1.46}
@@ -428,6 +446,7 @@ function createCladdingTexture(): CanvasTexture {
 }
 
 function ContinuousEnvelope({ night }: { night: number }) {
+  const pane = useFacadePane(false);
   const parts = useMemo(() => ({ envelope: buildFacadeEnvelope(), parapet: buildParapet() }), []);
   const cladding = useMemo(() => createCladdingTexture(), []);
   const mullions = useRef<InstancedMesh>(null);
@@ -460,8 +479,8 @@ function ContinuousEnvelope({ night }: { night: number }) {
         <mesh name="facade-caps" geometry={parts.envelope.cap} castShadow receiveShadow>{capMaterial}</mesh>
         <mesh name="facade-cap-lights" geometry={parts.envelope.glow} userData={{ officeDynamic: true }}>{glowMaterial}</mesh>
         <mesh name="facade-band-glass" geometry={parts.envelope.glass} userData={{ officeMaterialDynamic: "facade-glass:band" }}>
-          <meshPhysicalMaterial emissive="#ffd29c" emissiveIntensity={windowGlow * 0.16} color="#6b94ae" roughness={0.16} metalness={0}
-            clearcoat={0.45} clearcoatRoughness={0.1} transparent opacity={0.4 + state.factors.daylightFactor * 0.32} transmission={0} ior={1.46} depthWrite={false} side={DoubleSide} />
+          <meshPhysicalMaterial emissive="#ffd29c" emissiveIntensity={windowGlow * 0.16} {...pane} roughness={0.16} metalness={0}
+            clearcoat={0.45} clearcoatRoughness={0.1} transparent transmission={0} ior={1.46} depthWrite={false} side={DoubleSide} />
         </mesh>
         <instancedMesh ref={mullions} args={[undefined, undefined, parts.envelope.mullions.length]} castShadow userData={{ officeDynamic: true }}>
           <boxGeometry args={[0.075, 1.4, 0.11]} />

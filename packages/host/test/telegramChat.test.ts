@@ -196,3 +196,30 @@ it('refuses webhook takeover, never retries ambiguous sends and splits Unicode t
   expect(chunks.every(chunk => chunk.length <= 65 && !/[\uD800-\uDBFF]$/u.test(chunk))).toBe(true);
   transport.close();
 });
+
+it('removes chat routes on bot kick and blocks revoked senders after access changes', async () => {
+  const h = await setup();
+  await h.send(event(1, '/start@ExampleBot'));
+  await h.host.mapTelegramChat!(h.mapping);
+  await h.send(event(2, '/ask@ExampleBot first check'));
+  expect((await h.wait(2)).text).toBe('Final answer.');
+  expect(h.requests).toHaveLength(1);
+  await h.send({
+    update_id: 3,
+    my_chat_member: {
+      chat: { id: -777, type: 'supergroup', is_forum: true, title: 'Sample' },
+      from: { id: 99, is_bot: false },
+      date: Math.floor(Date.now() / 1000),
+      new_chat_member: { user: { id: 88, is_bot: true }, status: 'kicked' },
+    },
+  });
+  expect((await h.host.telegramOverview!()).chats).toEqual([]);
+  await h.send(event(4, '/ask@ExampleBot after kick'));
+  expect((await h.wait(3)).text).toContain('Telegram');
+  expect(h.requests).toHaveLength(1);
+  await h.host.mapTelegramChat!(h.mapping);
+  await h.host.configureTelegram!({ enabled: true, allowedUserIds: ['100'] });
+  await h.send(event(5, '/ask@ExampleBot revoked sender'));
+  expect(h.sent).toHaveLength(3);
+  expect(h.requests).toHaveLength(1);
+});

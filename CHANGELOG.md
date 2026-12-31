@@ -16,6 +16,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.395] - 2026-12-30
+
+- Observe Team keeps drafts across inspector tabs, shows loading placeholders and labels previous quota readings. Failed checks no longer cache an empty list for five minutes.
+- Workspace and supervisor choices use shared dropdowns. Agent icons and colored quota meters distinguish providers and remaining limits. Select each worker model individually, including models from the supervisor’s own application.
+
+## [0.4.394] - 2026-12-30
+
+- Light graphics now use the same authored models for moving and parked cars as Normal. Wheel detail still follows screen size and Light keeps its traffic cap.
+- Normal preserves each tree's trunk, branching and leaf texture at building scale. Distant crowns use fewer, wider sprays and restore all leaves on approach.
+
+## [0.4.393] - 2026-12-30
+
+- Distant Office trees now share a leafy canopy texture. Light graphics darken the glass at building scale and reveal the furnished rooms as the camera approaches. Normal keeps the original glass.
+- Discord and Telegram recheck access when a team or bot changes. Telegram verifies delivery source receipts, rejects forwarded privileged commands and removes chat assignments when the bot leaves.
+- WhatsApp Business alerts recognize recipient number changes and keep delivery receipts tied to the sending configuration, even when an earlier send timed out.
+
+- Office 3D now tests interior visibility against opaque walls and floors. The shadow pass keeps objects that can cast into the camera view, including objects beyond its edges.
+- Distant chairs, cars, trees and skyline buildings use cheaper geometry. Nearby views retain the original models. Floor batches and the city backdrop leave memory after a short grace period, while navigation and traffic continue.
+- Smart screens promote previews to full resolution at reading distance. Supported GPUs can use compressed previews for stable content.
+- Use simpler room, tree and character geometry at building scale. Zoom in for detail. The FPS readout now offers Auto, Normal and Light graphics on Web and Desktop.
+- Explore the 2D Office from a fixed angle without WebGL. Select an agent at a desk, check current work or pending approvals and open the session.
+
 ## [0.4.392] - 2026-12-29
 
 - Switch between Discord, Telegram and WhatsApp in Gateway settings. Search the server, team, workspace and project lists by name, ID or path. Only selecting a listed option changes the destination.

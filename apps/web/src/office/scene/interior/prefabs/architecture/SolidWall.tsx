@@ -22,7 +22,7 @@ export function SolidWall({
         <group rotation={[0, alongZ ? Math.PI / 2 : 0, 0]}>
           <ArchitecturePart model="architecture-solid-wall" wallColor={color}
             modelScale={[length / profile.width, height / profile.height, thickness / profile.depth]}>
-            <mesh castShadow receiveShadow>
+            <mesh name="office-solid-wall" castShadow receiveShadow>
               <boxGeometry args={[length, height, thickness]} />
               <meshStandardMaterial color={color} roughness={0.94} />
             </mesh>
@@ -37,7 +37,7 @@ export function SolidWall({
           </ArchitecturePart>
         </group>
       ) : (
-        <mesh castShadow receiveShadow>
+        <mesh name="office-solid-wall" castShadow receiveShadow>
           <boxGeometry args={size} />
           <meshStandardMaterial color={color} roughness={0.94} />
         </mesh>

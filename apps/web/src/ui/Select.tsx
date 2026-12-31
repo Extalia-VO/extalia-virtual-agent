@@ -8,6 +8,7 @@ export interface SelectOption<T extends string = string> {
   readonly label: string;
   readonly description?: string;
   readonly icon?: IconName;
+  readonly leading?: ReactNode;
   readonly flag?: 'en' | 'id';
   readonly badge?: string;
   readonly disabled?: boolean;
@@ -77,6 +78,7 @@ export function Select<T extends string = string>({
           aria-invalid={invalid || undefined}
         >
           <div className="glass-select-trigger-content">
+            {selectedOption?.leading}
             {selectedOption?.flag && (
               <span className="glass-select-flag" aria-hidden="true">
                 <FlagIcon language={selectedOption.flag} />
@@ -117,6 +119,7 @@ export function Select<T extends string = string>({
                     renderOption(option)
                   ) : (
                     <div className="glass-select-option-template">
+                      {option.leading}
                       {option.flag && (
                         <span className="glass-select-flag" aria-hidden="true">
                           <FlagIcon language={option.flag} />

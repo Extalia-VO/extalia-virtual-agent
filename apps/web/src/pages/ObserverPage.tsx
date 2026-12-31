@@ -21,6 +21,7 @@ import { LibraryTranscript } from '../library/LibraryTranscript';
 import { NativeSessionPicker } from '../library/NativeSessionPicker';
 import { LIVE_SELECTION_LIMIT, nativeSelectableIds, useNativeDiscovery, useOperationScope } from '../library/nativeDiscovery';
 import { Icon } from '../ui/Icon';
+import { Select } from '../ui/Select';
 import { MessageFileProvider } from '../chat/MessageFilePreview';
 import { useSessionEvents } from '../chat/useSessionEvents';
 import { projectTranscript, type WorkerItem } from '../chat/transcript';
@@ -134,19 +135,27 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   if (selected && chosen !== selected.id) setChosen(selected.id);
   const selectedId = selected ? String(selected.id) : undefined;
   const inspectorState = inspector?.scope === scope && inspector.sessionId === (selectedId ?? '') ? inspector : undefined;
-  const [teamProject, setTeamProject] = useState<{ session?: string; id: string }>();
+  const toolsOpen = inspectorState?.open ?? false;
+  const teamContext = JSON.stringify([
+    state.host?.kind, state.host?.instanceId, state.profile?.id, state.dataDirectory ?? state.storage?.dataDirectory,
+    selectedId, selected?.workspaceId, selected?.observation?.sourceId, selected?.observation?.nativeSessionId,
+  ]);
+  const [openedTeam, setOpenedTeam] = useState<{ scope: typeof scope; context: string; workspaceId?: string }>();
+  const currentTeam = agents.observeTeam && openedTeam?.scope === scope && openedTeam.context === teamContext ? openedTeam : undefined;
+  if (openedTeam && !currentTeam) setOpenedTeam(undefined);
   const teamProjects = state.workspaces.filter(item => item.profileId === state.profile?.id);
-  const projectChoice = teamProject && teamProject.session === selectedId ? teamProject.id : selected?.workspaceId;
-  const teamId = teamProjects.find(item => item.id === projectChoice)?.id
-    ?? (!selected && !projectChoice && teamProjects.length === 1 ? teamProjects[0]?.id : undefined);
-  const teamVisible = !!agents.observeTeam && inspectorState?.view === 'team';
+  const projectChoice = currentTeam?.workspaceId ?? selected?.workspaceId;
+  const teamProject = teamProjects.find(item => item.id === projectChoice)
+    ?? (!selected && !projectChoice && teamProjects.length === 1 ? teamProjects[0] : undefined);
+  const teamVisible = !!currentTeam && inspectorState?.view === 'team';
+  const teamActive = teamVisible && (inspectorWide || toolsOpen) && section === 'sessions' && !mobileList;
   const openTeam = () => {
     if (!toolsOpen && document.activeElement instanceof HTMLElement) inspectorReturnFocus.current = document.activeElement;
+    if (!currentTeam) setOpenedTeam({ scope, context: teamContext });
     setInspector({ scope, sessionId: selectedId ?? '', open: true, view: 'team' });
     setMobileList(false);
     setSection('sessions');
   };
-  const toolsOpen = inspectorState?.open ?? false;
   const toolsSeen = toolsHistory.scope === scope ? toolsHistory.ids : new Set<string>();
   const selectedOutputRevision = selected?.observation?.outputRevision;
   const selectedProjectPath = selected?.observation?.projectPath ? String(selected.observation.projectPath) : undefined;
@@ -263,7 +272,7 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
         {section === 'sessions' && <button type="button" className="button small observe-mobile-list-toggle" aria-label={t.observer.browseSessions} title={t.observer.browseSessions} aria-expanded={mobileList} aria-controls={`${tabsId}-session-list`} onClick={() => setMobileList(!mobileList)}><Icon name="panel" /><span className="observe-toolbar-label">{t.observer.browseSessions}</span></button>}
       </div>
       <div className="observe-page-actions">
-        {agents.observeTeam && <button type="button" className="button small observe-discovery-toggle" aria-label={t.observeTeam.title} title={t.observeTeam.title} aria-expanded={teamVisible && (inspectorWide || toolsOpen)} onClick={openTeam}><Icon name="users" /><span className="observe-toolbar-label">{t.observeTeam.title}</span></button>}
+        {agents.observeTeam && <button type="button" className="button small observe-discovery-toggle" aria-label={t.observeTeam.title} title={t.observeTeam.title} aria-expanded={teamActive} onClick={openTeam}><Icon name="users" /><span className="observe-toolbar-label">{t.observeTeam.title}</span></button>}
         <button type="button" className="button small primary observe-discovery-toggle" aria-label={discoveryOpen ? t.observer.closeDiscovery : t.observer.add} title={discoveryOpen ? t.observer.closeDiscovery : t.observer.add} aria-expanded={discoveryOpen} aria-controls={`${tabsId}-discovery`} onClick={() => { setDiscoveryOpen(!discoveryOpen); setSection('sessions'); }}><Icon name="plus" /><span className="observe-toolbar-label">{discoveryOpen ? t.observer.closeDiscovery : t.observer.add}</span></button>
         {onOpenAgentSettings && <button type="button" className="icon-button small" aria-label={t.pageRoles.manageAgentApps} title={t.pageRoles.manageAgentApps} onClick={onOpenAgentSettings}><Icon name="settings" /></button>}
         {onOpenImport && <button type="button" className="icon-button small" aria-label={t.pageRoles.openImport} title={t.pageRoles.openImport} onClick={onOpenImport}><Icon name="files" /></button>}
@@ -320,7 +329,7 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
             </footer>
           </>}
         </section>
-        {(selected || teamVisible) && <MessageFileProvider key={`inspector:${selected?.id}`} t={t} agents={agents} workspaces={state.workspaces} workspaceId={selected?.workspaceId} projectPath={observation?.projectPath}>
+        {(selected || teamVisible) && (
           <aside className="observe-tools-panel observe-inspector" id={`${tabsId}-tools`} aria-label={t.observer.inspector} onKeyDown={event => { if (event.key === 'Escape' && toolsOpen) { closeInspector(); } }}>
             <header className="observe-tools-heading"><h2>{t.observer.inspector}</h2><button ref={inspectorClose} type="button" className="icon-button small observe-inspector-close" aria-label={t.observer.closeInspector} onClick={closeInspector}><Icon name="close" /></button></header>
             <div className="observe-inspector-tabs" role="group" aria-label={t.observer.inspector}>
@@ -329,16 +338,16 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
               {!!subagents.length && <button type="button" aria-pressed={childVisible} onClick={() => { const worker = selectedWorker ?? subagents.find(({ worker }) => worker.status === 'running')?.worker ?? subagents[0]?.worker; if (worker) openWorker(worker); }}><Icon name="users" />{t.observer.subagents}<span className="badge">{subagents.length}</span></button>}
             </div>
             <div className="observe-inspector-body">
-            {teamVisible ? <>
-              {teamProjects.length > 0 && <label className="observe-team-project">{t.observeTeam.workspace}
-                <select value={teamId ?? ''} onChange={event => setTeamProject({ session: selectedId, id: event.target.value })}>
-                  <option disabled value="">—</option>
-                  {teamProjects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                </select>
-              </label>}
+            {currentTeam && <div className="observe-inspector-team" hidden={!teamVisible}>
+              {teamProjects.length > 0 && <Select className="observe-team-project" label={t.observeTeam.workspace}
+                value={teamProject?.id ?? ''} placeholder="—" options={teamProjects.map(item => ({ value: item.id, label: item.name }))}
+                onChange={workspaceId => setOpenedTeam({ ...currentTeam, workspaceId })} />}
               {!teamProjects.length && onOpenWorkspaces && <button type="button" className="button small" onClick={onOpenWorkspaces}>{t.diagnostics.manageWorkspaces}</button>}
-              {teamId ? <ObserveTeam key={teamId} agents={agents} t={t} workspaceId={teamId} /> : <p className="muted small">{t.observeTeam.noWorkspace}</p>}
-            </> : selected && <>
+              {teamProject ? <ObserveTeam key={JSON.stringify([teamProject.id, teamProject.projectLocation, teamProject.additionalProjectLocations])}
+                agents={agents} t={t} workspaceId={teamProject.id} active={teamActive} /> : <p className="muted small">{t.observeTeam.noWorkspace}</p>}
+            </div>}
+            {/* File preview roots can change independently of the Team workspace. */}
+            {!teamVisible && selected && <MessageFileProvider key={`inspector:${selected.id}`} t={t} agents={agents} workspaces={state.workspaces} workspaceId={selected.workspaceId} projectPath={observation?.projectPath}>
             <DelegationViews items={transcript} key={selected.id} t={t} rows={subagents} events={events} sessionId={selected.id}
               primaryName={observation?.sourceId ? sourceLabel(observation.sourceId) : selected.agentName || t.resourceUsage.mainAgent}
               selectedWorkerId={childVisible ? selectedWorker.id : undefined} onOpenWorker={openWorker}>
@@ -352,10 +361,10 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
               {toolsSeen.has(selected.id) && (controlHub ? <ObservedSessionTools key={`tools:${selected.id}`} t={t} agents={agents} session={selected} disabled={busy} nativeControls={nativeControls} /> : nativeControls)}
               <p className="muted small observe-tools-note"><Icon name="shield" />{t.observer.note}</p>
             </div>}
-            </>}
+            </MessageFileProvider>}
             </div>
           </aside>
-        </MessageFileProvider>}
+        )}
       </div>
     </div>
     <div className="observe-panel observe-pairing-panel" role="tabpanel" id={`${tabsId}-pairing-panel`} aria-labelledby={`${tabsId}-pairing-tab`} hidden={section !== 'pairing'} tabIndex={0}>

@@ -1149,4 +1149,139 @@ describe('Gateway M2 Telegram Bot API Adapter (GW-AT-036..055)', () => {
       store.close();
     }
   });
+
+  it('rejects forged transport receipts, refuses forwarded privileged commands and cancels outbox on chat kick', async () => {
+    const store = await GatewayStore.open(createTempDbPath());
+    try {
+      const routing = new GatewayRoutingService(store);
+      const outbox = new GatewayOutboxService(store);
+      const { fetchImpl } = makeMockFetch(() => ({
+        ok: true,
+        status: 200,
+        json: { ok: true, result: { id: 9006, is_bot: true, username: 'extalia_guard_bot' } },
+      }));
+      const adapter = new TelegramGatewayAdapter({
+        store,
+        routing,
+        outbox,
+        resolveBotToken: () => 'synthetic-token-guard',
+        fetchImpl,
+        now: () => T0,
+      });
+
+      await adapter.verifyAndConfigureConnector({
+        connectorId: 'conn-tg-guard',
+        secretRef: 'keychain:tg-guard',
+        transportMode: 'webhook',
+        webhookSecretToken: 'guard-webhook-secret-token-123456',
+        now: T0,
+      });
+
+      const validReceipt = adapter.signTransportReceipt('conn-tg-guard', 'webhook', '0123456789abcdef0123456789abcdef');
+      const baseEvent = {
+        schema: 'extalia.gateway.inbound.v1' as const,
+        connectorId: 'conn-tg-guard',
+        provider: 'telegram' as const,
+        providerEventId: 'tg-upd-9001',
+        providerAccountId: '9006',
+        channelId: '-100900',
+        externalActorId: '101',
+        actorKind: 'human' as const,
+        kind: 'command' as const,
+        text: '/status',
+        receivedAt: T0,
+        authenticatedTransportReceipt: validReceipt,
+      };
+      expect(adapter.verifyTransportReceipt(baseEvent)).toBe(true);
+      expect(adapter.verifyTransportReceipt({
+        ...baseEvent,
+        authenticatedTransportReceipt: 'tgv1.webhook.0123456789abcdef.00000000000000000000000000000000',
+      })).toBe(false);
+
+      linkUser(routing, 'conn-tg-guard', '9006', '101', 'usr-guard', ['read_status', 'manage_gateway_route']);
+      const registered = new Set(['ws-guard']);
+      const fwdBind = await adapter.handleCommand({
+        connectorId: 'conn-tg-guard',
+        chatId: '-100900',
+        chatType: 'supergroup',
+        externalActorId: '101',
+        isForwarded: true,
+        command: 'bind',
+        args: 'ws-guard',
+        now: T0,
+        registeredWorkspaceIds: registered,
+      });
+      expect(fwdBind.ok).toBe(false);
+      expect(fwdBind.code).toBe('FORWARDED_MESSAGE_REFUSED');
+
+      const fwdHelp = await adapter.handleCommand({
+        connectorId: 'conn-tg-guard',
+        chatId: '-100900',
+        chatType: 'supergroup',
+        externalActorId: '101',
+        isForwarded: true,
+        command: 'help',
+        args: '',
+        now: T0,
+        registeredWorkspaceIds: registered,
+      });
+      expect(fwdHelp.ok).toBe(true);
+
+      const route = routing.createRoute({
+        connectorId: 'conn-tg-guard',
+        providerAccountId: '9006',
+        channelId: '-100900',
+        workspaceId: 'ws-guard',
+        mode: 'reuse-pinned',
+        audience: 'team',
+        registeredWorkspaceIds: registered,
+        now: T0,
+      });
+      const binding = routing.createBinding({
+        routeId: route.id,
+        routeRevision: route.policyRevision,
+        sessionId: 'sess-guard-1',
+        registeredWorkspaceIds: registered,
+        now: T0,
+      });
+      const queued = outbox.enqueue({
+        connectorId: 'conn-tg-guard',
+        targetBindingId: binding.id,
+        targetBindingRevision: binding.policyRevision,
+        reportOrSourceEventId: 'evt-kick-1',
+        senderKind: 'gateway-system',
+        format: 'milestone',
+        messageClass: 'terminal',
+        rawText: 'Pending before kick',
+        now: T0,
+      });
+      expect(outbox.getIntent(queued.intent.id)?.state).toBe('pending');
+
+      // A stale card in another chat must not cancel this destination.
+      adapter.handleDestinationBlocked({
+        connectorId: 'conn-tg-guard', chatId: '-100901', bindingId: binding.id,
+        reason: 'Stale destination', now: T1,
+      });
+      expect(outbox.getIntent(queued.intent.id)?.state).toBe('pending');
+
+      adapter.normalize({
+        connectorId: 'conn-tg-guard',
+        provider: 'telegram',
+        authenticatedTransportReceipt: validReceipt,
+        receivedAt: T1,
+        events: [{
+          update_id: 9002,
+          my_chat_member: {
+            chat: { id: -100900, type: 'supergroup' },
+            from: { id: 101, is_bot: false },
+            date: 1700000100,
+            new_chat_member: { user: { id: 9006, is_bot: true }, status: 'kicked' },
+          },
+        }],
+      });
+      expect(outbox.getIntent(queued.intent.id)?.state).toBe('blocked');
+    } finally {
+      store.close();
+    }
+  });
 });

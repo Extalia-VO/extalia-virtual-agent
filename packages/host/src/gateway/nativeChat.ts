@@ -55,7 +55,9 @@ export function nativeChatBoundary(host: NativeChatHost, m: Destination, missing
   }
   const w = host.workspaces().find(w => w.id === m.workspaceId);
   if (!w || w.mode === 'observe' || w.runtimeId === 'hermes'
-    || (m.projectLocation !== undefined && (!m.projectLocation || ![w.projectLocation, ...w.additionalProjectLocations ?? []].includes(m.projectLocation)))) throw missing();
+    || (m.projectLocation === undefined
+      ? !w.projectLocation
+      : !m.projectLocation || ![w.projectLocation, ...w.additionalProjectLocations ?? []].includes(m.projectLocation))) throw missing();
   return host.boundary(w.id);
 }
 

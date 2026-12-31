@@ -6,14 +6,16 @@ import type { TeamRuntime, TeamTarget } from '@extalia/platform';
 import { ConsultationError, ObserveTeams } from '../src/observeTeam.js';
 
 const codex = { id: 'c', model: 'one' };
+const codexWorker = { id: 'c', model: 'another' };
 const agy = { id: 'a', model: 'two' };
-const inventory = [{ id: 'c', name: 'Codex', models: ['one'] }, { id: 'a', name: 'Antigravity', models: ['two', 'three'] }];
+const inventory = [{ id: 'c', name: 'Codex', models: ['one', 'another'] }, { id: 'a', name: 'Antigravity', models: ['two', 'three'] }];
 const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-function deferredReply() {
-  let resolve!: (value: string) => void;
-  const promise = new Promise<string>(done => { resolve = done; });
-  return { promise, resolve };
+function deferredReply<T = string>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 const workspaceId = 'project';
 async function setup(reverse = false) {
@@ -28,7 +30,9 @@ async function setup(reverse = false) {
   mkdirSync(dataRoot);
   const workspace = { id: workspaceId, profileId: 'default', name: 'Project', projectLocation: project,
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-  const create = () => new ObserveTeams(dataRoot, scope, { ask, discover }, () => ({ dataRoot, workspaces: [workspace] }));
+  const create = () => new ObserveTeams(dataRoot, scope, {
+    ask, discover: async () => ({ runtimes: await discover() }),
+  }, () => ({ dataRoot, workspaces: [workspace] }));
   const host = create();
   const supervisor = reverse ? agy : codex;
   const workers = [reverse ? codex : agy];
@@ -61,13 +65,104 @@ it.each([false, true])('routes clarification and review in either direction, rev
 it('refuses stale, forged, duplicated and cross-project grants', async () => {
   const { ask, save, host, discover, start } = await setup();
   await expect(save(0)).rejects.toThrow();
-  for (const workers of [[codex], [agy, agy], [{ ...agy, model: 'forged' }]])
+  for (const workers of [[codex, codex], [agy, agy], [{ ...codex, model: 'forged' }], [{ ...agy, model: 'forged' }]])
     await expect(save(1, { supervisor: codex, workers })).rejects.toThrow();
   await expect(host.request({ action: 'read', workspaceId: 'elsewhere' })).rejects.toThrow();
   discover.mockResolvedValue([]);
   await expect(start()).rejects.toThrow();
   expect(ask).not.toHaveBeenCalled();
 });
+
+it.each([codex, codexWorker])('dispatches explicitly selected $model as an independent same-provider worker', async worker => {
+  const { host, ask, save, read } = await setup();
+  await save(1, { supervisor: codex, workers: [worker, agy] });
+  ask.mockResolvedValueOnce(delegate).mockResolvedValueOnce('{"action":"result","text":"evidence"}').mockResolvedValueOnce(final);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'private goal' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, worker, codex]);
+  expect(ask.mock.calls[0]?.[1]).toContain(`"index":0,"name":"Codex","model":"${worker.model}"`);
+  expect(ask.mock.calls[1]?.[1]).toContain('Do not use tools or delegate.');
+  expect(ask.mock.calls[1]?.[1]).not.toContain('private goal');
+  expect((await read()).runs[0]?.steps.map(step => step.role)).toEqual(['supervisor', 'worker', 'supervisor']);
+});
+
+it('rejects a delegation response from the same model acting as a worker', async () => {
+  const { host, ask, save, read } = await setup();
+  await save(1, { supervisor: codex, workers: [codex] });
+  ask.mockResolvedValue(delegate);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'review' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.error).toBe('response'));
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it.each(['read', 'refresh', 'save', 'start'] as const)('retries after failed %s discovery without using cached grants', async action => {
+  const { ask, create, discover, host, read, save, start } = await setup();
+  const reader = create();
+  const readAgain = action === 'read' ? () => reader.request({ action: 'read', workspaceId }) : read;
+  discover.mockRejectedValueOnce(new Error('Temporary discovery failure'));
+  const request = {
+    read: readAgain,
+    refresh: () => host.request({ action: 'refresh', workspaceId }),
+    save: () => save(1, { supervisor: codex, workers: [codex] }),
+    start,
+  }[action];
+  await expect(request()).rejects.toThrow('Temporary discovery failure');
+  expect(await readAgain()).toMatchObject({ runtimes: inventory, revision: 1, workers: [agy], runs: [] });
+  expect(discover).toHaveBeenCalledTimes(3);
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('shares in-flight discovery across refresh, read and start without authorizing a missing worker', async () => {
+  const { ask, discover, host, read, start } = await setup();
+  const pending = deferredReply<TeamRuntime[]>();
+  discover.mockReturnValueOnce(pending.promise);
+  const refreshing = host.request({ action: 'refresh', workspaceId });
+  const reading = read();
+  const starting = expect(start()).rejects.toThrow('Invalid team selection');
+  const latest = [inventory[0]!];
+  pending.resolve(latest);
+  expect((await refreshing).runtimes).toEqual(latest);
+  expect((await reading).runtimes).toEqual(latest);
+  await starting;
+  expect(discover).toHaveBeenCalledTimes(2);
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('uses the fresh host catalog before sending a worker task on a running consultation', async () => {
+  const { ask, discover, host, read, start } = await setup();
+  const supervisor = deferredReply();
+  ask.mockReturnValueOnce(supervisor.promise);
+  await start();
+  const pending = deferredReply<TeamRuntime[]>();
+  discover.mockReturnValueOnce(pending.promise);
+  const refreshing = host.request({ action: 'refresh', workspaceId });
+  supervisor.resolve(delegate);
+  pending.resolve([inventory[0]!]);
+  await refreshing;
+  await vi.waitFor(async () => expect((await read()).runs[0]?.error).toBe('permission'));
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it('reports partial inventory and retries it on expiry', async () => {
+  const { discover, host, read } = await setup();
+  const now = vi.spyOn(Date, 'now');
+  try {
+    now.mockReturnValue(45_000);
+    discover.mockResolvedValueOnce([inventory[0]!, { ...inventory[1]!, issue: 'unavailable', models: [] }]);
+    const partial = await host.request({ action: 'refresh', workspaceId });
+    expect(partial.discoveryPartial).toBe(true);
+    expect((await read()).discoveryPartial).toBe(true);
+    expect(discover).toHaveBeenCalledTimes(2);
+    now.mockReturnValue(75_000);
+    const ready = await read();
+    expect(ready).toMatchObject({ runtimes: inventory });
+    expect(ready.discoveryPartial).toBeUndefined();
+    expect(discover).toHaveBeenCalledTimes(3);
+  } finally {
+    now.mockRestore();
+  }
+});
+
 it('never sends revoked work, changes a running supervisor or replays an interrupted goal', async () => {
   const { ask, start, save, create, read } = await setup();
   const deferred = deferredReply();
@@ -91,6 +186,23 @@ it('stops the exact run and ignores late completions', async () => {
   await host.request({ action: 'stop', workspaceId, runId });
   expect(ask.mock.calls[0]?.[2].aborted).toBe(true);
   deferred.resolve(delegate);
+  expect((await read()).runs[0]?.status).toBe('stopped');
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it('stops without waiting for an in-flight discovery that later fails', async () => {
+  const { ask, discover, host, read, start } = await setup();
+  const response = deferredReply();
+  ask.mockReturnValueOnce(response.promise);
+  const runId = (await start()).runs[0]!.id;
+  const pending = deferredReply<TeamRuntime[]>();
+  discover.mockReturnValueOnce(pending.promise);
+  const refreshing = expect(host.request({ action: 'refresh', workspaceId })).rejects.toThrow('Temporary discovery failure');
+  expect((await host.request({ action: 'stop', workspaceId, runId })).runs[0]?.status).toBe('stopped');
+  expect(ask.mock.calls[0]?.[2].aborted).toBe(true);
+  pending.reject(new Error('Temporary discovery failure'));
+  await refreshing;
+  response.resolve(delegate);
   expect((await read()).runs[0]?.status).toBe('stopped');
   expect(ask).toHaveBeenCalledTimes(1);
 });
@@ -192,6 +304,24 @@ it('never changes supervisor or edits with only paused workers', async () => {
   discover.mockResolvedValue([supervisor, inventory[1]!]);
   await expect(start()).rejects.toThrow();
   expect(ask).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('checks account quota before failing over to the exact supervisor model, exhausted=%s', async exhausted => {
+  const { host, ask, discover, save, read } = await setup();
+  await save(1, { supervisor: codex, workers: [agy, codex] });
+  ask.mockResolvedValueOnce(delegate).mockImplementationOnce(async () => {
+    if (exhausted) discover.mockResolvedValue([
+      { ...inventory[0]!, quota: [{ scope: 'account', window: '5h', remainingPercent: 0 }] }, inventory[1]!,
+    ]);
+    throw new ConsultationError('limit', true);
+  }).mockResolvedValueOnce('{"action":"result","text":"evidence"}').mockResolvedValueOnce(final);
+  await host.request({ action: 'start', workspaceId, revision: 2, goal: 'review' });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe(exhausted ? 'failed' : 'completed'));
+  expect(ask.mock.calls.map(([target]) => target)).toEqual(exhausted ? [codex, agy] : [codex, agy, codex, codex]);
+  const run = (await read()).runs[0]!;
+  expect(run.steps[1]?.quotaExhausted).toBe(true);
+  if (exhausted) expect(run.error).toBe('limit');
+  else expect(ask.mock.calls[3]?.[1]).toContain('"handoffs":[{"fromIndex":0,"toIndex":1,"reason":"quota"}]');
 });
 
 it('fails over consultation worker preferring other runtime then best quota and records replacement in question and history', async () => {

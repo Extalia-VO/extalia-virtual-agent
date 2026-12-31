@@ -56,11 +56,61 @@ export function detectInitialRenderBudgetLevel(input?: GpuTierInput | null): num
   return INITIAL_RENDER_BUDGET_LEVEL;
 }
 
+export type GraphicsPreference = 'auto' | 'normal' | 'light';
+export type GraphicsProfile = Exclude<GraphicsPreference, 'auto'>;
+export const GRAPHICS_KEY = 'extalia.office.graphics';
+export const LIGHT_TARGET_FPS = 30;
+export const HIGH_REFRESH_TARGET_FPS = 100;
+// Separate scene cost from pixel probes. A probe must never be credited for changing the light set.
+const LIGHT_BUDGET: RenderBudgetLevel = {
+  ...RENDER_BUDGET_LEVELS[LIGHTWEIGHT_RENDER_BUDGET_LEVEL]!,
+  maxDpr: 1, maxPixels: 1280 * 720, liveBeams: 0, shadowMapSize: 512, shadowRefreshSeconds: 1, trafficCars: 4,
+};
+
+function savedGraphics(): GraphicsPreference {
+  try {
+    const saved = localStorage.getItem(GRAPHICS_KEY);
+    if (saved === 'normal' || saved === 'light') return saved;
+  } catch { /* Unavailable storage uses the in-memory setting. */ }
+  return 'auto';
+}
+
+let preference = savedGraphics();
+let automatic: GraphicsProfile | undefined;
 let level = INITIAL_RENDER_BUDGET_LEVEL;
+export function getGraphicsPreference(): GraphicsPreference { return preference; }
+export function getGraphicsProfile(): GraphicsProfile { return preference === 'auto' ? automatic ?? 'normal' : preference; }
+export function setGraphicsPreference(next: GraphicsPreference): void {
+  if (preference === next) return;
+  preference = next;
+  try { localStorage.setItem(GRAPHICS_KEY, next); } catch { /* Session only. */ }
+  listeners.forEach(listener => listener());
+}
+
+export function initializeGraphics(read: () => GpuTierInput): void {
+  if (automatic !== undefined) return;
+  automatic = detectInitialRenderBudgetLevel(read()) === LIGHTWEIGHT_RENDER_BUDGET_LEVEL ? 'light' : 'normal';
+  if (preference === 'auto') listeners.forEach(listener => listener());
+}
+
+/** Fall back on sustained slow foreground throughput, even if camera motion prevents a DPR trial.
+ * Stay there for the session to avoid cycling between shader sets on borderline hardware. */
+export function observeGraphicsSpeed(slowWindows: number, rawFps: number): number {
+  if (preference !== 'auto' || automatic !== 'normal' || !Number.isFinite(rawFps) || rawFps >= LIGHT_TARGET_FPS || rawFps <= 0) return 0;
+  if (slowWindows + 1 < SLOW_WINDOWS) return slowWindows + 1;
+  automatic = 'light';
+  listeners.forEach(listener => listener());
+  return 0;
+}
+
 const listeners = new Set<() => void>();
 
+/** Normal retains its last proven level while the user switches profiles. */
 export function getRenderBudgetLevel(): number { return level; }
-export function getRenderBudget(): RenderBudgetLevel { return RENDER_BUDGET_LEVELS[level]!; }
+export function getEffectiveRenderBudgetLevel(): number {
+  return getGraphicsProfile() === 'light' ? LIGHTWEIGHT_RENDER_BUDGET_LEVEL : level;
+}
+export function getRenderBudget(): RenderBudgetLevel { return getGraphicsProfile() === 'light' ? LIGHT_BUDGET : RENDER_BUDGET_LEVELS[level]!; }
 export function setRenderBudgetLevel(next: number): void {
   if (!Number.isFinite(next)) return;
   const clamped = Math.max(0, Math.min(RENDER_BUDGET_LEVELS.length - 1, Math.round(next)));
@@ -175,7 +225,7 @@ export function observeBudgetComposition(controller: BudgetController, guard: { 
  * down; periodic restoration can recover sharpness even on CPU-bound <60 Hz views.
  * No sleep, frame skipping or FPS ceiling is introduced here.
  */
-export function updateBudget(controller: BudgetController, sample: BudgetSample, pixelRatio?: (level: number) => number): number {
+export function updateBudget(controller: BudgetController, sample: BudgetSample, pixelRatio?: (level: number) => number, targetFps = TARGET_FPS): number {
   const fps = effectiveBudgetFps(sample);
   if (!Number.isFinite(fps) || fps <= 0) return controller.level;
   const ms = 1000 / fps;
@@ -188,7 +238,7 @@ export function updateBudget(controller: BudgetController, sample: BudgetSample,
     controller.baselineMs = probe.beforeMs; controller.candidateMs = after;
     const improved = probe.beforeMs - after + 1e-6 >= Math.max(2, probe.beforeMs * 0.1);
     const affordable = after <= probe.beforeMs + Math.max(1, probe.beforeMs * 0.05)
-      || after <= 1000 / TARGET_FPS + 1e-6;
+      || after <= 1000 / targetFps + 1e-6;
     if (!stable || (probe.direction === 'down' ? !improved : !affordable)) {
       controller.level = probe.from;
       controller.decision = !stable ? 'unstable' : probe.direction === 'down' ? 'no-response' : 'restore-costly';
@@ -206,8 +256,8 @@ export function updateBudget(controller: BudgetController, sample: BudgetSample,
   }
   controller.history.push(ms);
   if (controller.history.length > PROBE_SAMPLE_WINDOWS) controller.history.shift();
-  controller.slow = fps < TARGET_FPS * 0.95 ? controller.slow + 1 : 0;
-  controller.fast = fps >= TARGET_FPS * 0.97 ? controller.fast + 1 : 0;
+  controller.slow = fps < targetFps * 0.95 ? controller.slow + 1 : 0;
+  controller.fast = fps >= targetFps * 0.97 ? controller.fast + 1 : 0;
   if (!steady(controller.history)) return controller.level;
   const restore = controller.level > 0 && controller.windows >= controller.restoreAfter
     && (controller.fast >= RECOVERY_WINDOWS || controller.windows - controller.lastChange >= PROBE_WINDOWS);

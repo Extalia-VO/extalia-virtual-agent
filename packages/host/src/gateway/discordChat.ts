@@ -20,7 +20,7 @@ interface Message {
   type: number;
   guild_id: string;
   channel_id: string;
-  author?: { id: string; bot?: boolean };
+  author?: { id: string; bot?: boolean; system?: boolean };
   webhook_id?: string;
   content: string;
 }
@@ -65,8 +65,10 @@ export class DiscordChat {
     const row = store.database.prepare('SELECT settings FROM discord_chat_config WHERE singleton = 1').get();
     if (row) {
       const bot = JSON.parse(String(row.settings)) as Bot;
-      if (!snowflake(bot.botId) || !Array.isArray(bot.allowedUserIds) || !bot.allowedUserIds.every(snowflake)
-        || typeof bot.enabled !== 'boolean' || typeof bot.readAllMessages !== 'boolean') throw unavailable();
+      if (!snowflake(bot.botId) || typeof bot.botName !== 'string' || !bot.botName
+        || !Array.isArray(bot.allowedUserIds) || bot.allowedUserIds.length > 100 || !bot.allowedUserIds.every(snowflake)
+        || typeof bot.enabled !== 'boolean' || typeof bot.readAllMessages !== 'boolean'
+        || (bot.enabled && !bot.allowedUserIds.length)) throw unavailable();
       this.config = bot;
     }
   }
@@ -93,11 +95,22 @@ export class DiscordChat {
       if (!token) throw unavailable();
       if (this.generation !== generation) return;
       const rest = this.rest = new DiscordRest(token, this.transport.fetch);
-      const authorized = (id: string) => generation === this.generation && config.allowedUserIds.includes(id);
+      const authorized = (id: string) => generation === this.generation && !this.closed && !this.editing
+        && this.rest === rest && this.config === config && config.allowedUserIds.includes(id);
       const picker = new DiscordPicker(rest, this.host.profiles, this.host.workspaces,
         prompt => prompt.priorRevision !== this.route(prompt)?.revision, async (prompt, mapping) => {
-          if (!authorized(prompt.userId) || prompt.priorRevision !== this.route(prompt)?.revision) return;
-          this.save(mapping, prompt.userId);
+          const canAct = () => authorized(prompt.userId);
+          if (!canAct()) return;
+          const copy = discordMessages[prompt.language];
+          if (prompt.priorRevision !== this.route(prompt)?.revision) {
+            await rest.bot(prompt.target, copy.changed, undefined, canAct).catch(() => this.auditFailure('send', generation));
+            return;
+          }
+          try { this.save(mapping, prompt.userId); }
+          catch {
+            await rest.bot(prompt.target, copy.changed, undefined, canAct).catch(() => this.auditFailure('send', generation));
+            return;
+          }
           if (!prompt.text) return;
           const revision = this.route(prompt)?.revision;
           await this.enqueue(prompt.target, async () => {
@@ -170,7 +183,10 @@ export class DiscordChat {
       if (this.closed) throw paused();
       const next: Bot = { ...identity, enabled: input.enabled, readAllMessages: input.readAllMessages === true, allowedUserIds };
       this.store.transaction(() => {
-        if (previous && previous.botId !== next.botId) this.store.database.prepare('DELETE FROM discord_chat_channels WHERE bot = ?').run(previous.botId);
+        if (previous && previous.botId !== next.botId) {
+          this.store.database.prepare('DELETE FROM discord_chat_channels WHERE bot = ?').run(previous.botId);
+          this.store.database.prepare('DELETE FROM discord_chat_seen WHERE bot = ?').run(previous.botId);
+        }
         this.store.database.prepare('INSERT OR REPLACE INTO discord_chat_config VALUES(1, ?)').run(JSON.stringify(next));
       });
       this.config = next;
@@ -228,12 +244,13 @@ export class DiscordChat {
   }
 
   async assign(rows: DiscordMapping[]) {
+    if (this.closed || this.editing) throw paused();
     const guild = rows?.[0]?.guildId;
     if (!guild || !Array.isArray(rows) || rows.length > 500 || rows.some(row => row?.guildId !== guild)
       || new Set(rows.map(row => row.channelId)).size !== rows.length) throw missing();
     const generation = this.generation;
     const available = new Set((await this.channels(guild)).map(channel => channel.id));
-    if (this.generation !== generation) throw paused();
+    if (this.closed || this.editing || this.generation !== generation) throw paused();
     this.store.transaction(() => {
       for (const row of rows) {
         if (!available.has(row.channelId) || this.route(row)) throw paused();
@@ -244,15 +261,18 @@ export class DiscordChat {
   }
 
   async map(input: DiscordMapping) {
+    if (this.closed || this.editing) throw paused();
     this.validate(input);
     const generation = this.generation;
     const channels = await this.channels(input.guildId);
-    if (generation !== this.generation || !channels.some(row => row.id === input.channelId)) throw missing();
+    if (this.closed || this.editing || generation !== this.generation || !channels.some(row => row.id === input.channelId)) throw missing();
     this.save(input, 'local');
     return this.overview();
   }
   async unmap(guild: string, channel: string) {
+    if (this.closed || this.editing) throw paused();
     this.remove(guild, channel);
+    this.store.recordAudit({ actor: 'local', action: 'discord.chat.unmap', resource: channel, outcome: 'removed', at: new Date().toISOString() });
     return this.overview();
   }
 
@@ -263,7 +283,7 @@ export class DiscordChat {
   }
 
   private async message(m: Message, config: Bot, rest: DiscordRest, picker: DiscordPicker) {
-    if (!m?.author || m.author.bot || m.webhook_id || !config.allowedUserIds.includes(m.author.id)
+    if (!m?.author || m.author.bot || m.author.system || m.webhook_id || !config.allowedUserIds.includes(m.author.id)
       || ![0, 19].includes(m.type) || !snowflake(m.id) || !snowflake(m.guild_id) || !snowflake(m.channel_id)
       || typeof m.content !== 'string' || m.content.length > 4000) return;
     const mention = new RegExp(`<@!?${config.botId}>`, 'gu');
@@ -271,52 +291,67 @@ export class DiscordChat {
     if ((!config.readAllMessages && !mention.test(m.content)) || !text || containsDiscordWebhookUrl(text)) return;
     // Claim before any async operation. Reconnect/replay can never dispatch an accepted message twice.
     if (!this.store.database.prepare('INSERT OR IGNORE INTO discord_chat_seen VALUES(?,?)').run(config.botId, m.id).changes) return;
+    const generation = this.generation;
     return this.enqueue(m.channel_id, async () => {
-      if (this.rest !== rest) return;
+      const active = () => !this.closed && this.rest === rest && this.config === config && config.allowedUserIds.includes(m.author!.id);
+      if (!active()) return;
       const [to, profile] = await Promise.all([rest.destination(m.guild_id, m.channel_id), this.host.api.getProfile()]);
-      if (this.rest !== rest) return;
+      if (!active()) return;
       const route = this.route(to);
       const prompt: IncomingPrompt = { ...to, userId: m.author!.id, priorRevision: route?.revision, text,
         language: profile.preferences.language === 'id' ? 'id' : 'en' };
       const copy = discordMessages[prompt.language];
       const command = text.toLowerCase();
-      if (command === '!help') return rest.bot(prompt.target, copy.help);
-      if (command === '!team') return picker.ask({ ...prompt, text: '' });
+      const sendBot = (content: string, guard = active) =>
+        rest.bot(prompt.target, content, undefined, guard).catch(() => this.auditFailure('send', generation));
+      const askPicker = (item: IncomingPrompt) =>
+        picker.ask(item).catch(() => this.auditFailure('send', generation));
+      if (command === '!help') return sendBot(copy.help);
+      if (command === '!team') return askPicker({ ...prompt, text: '' });
       if (command === '!new') {
-        if (!route || !this.valid(route)) return picker.ask({ ...prompt, text: '' });
+        if (!route || !this.valid(route)) return askPicker({ ...prompt, text: '' });
         const db = this.store.database;
         const row = db.prepare('SELECT session FROM discord_chat_sessions WHERE revision = ? AND target = ?')
           .get(route.revision, to.target);
         if (row) {
           const session = await this.host.session(String(row.session));
-          if (this.rest !== rest || route.revision !== this.route(to)?.revision) return;
-          if (session?.running) return rest.bot(to.target, copy.busy);
+          if (!active() || route.revision !== this.route(to)?.revision) return;
+          if (!this.valid(route)) return askPicker({ ...prompt, text: '' });
+          const routeValid = () => active() && this.route(to)?.revision === route.revision && this.valid(route);
+          if (session?.running) return sendBot(copy.busy, routeValid);
           db.prepare('DELETE FROM discord_chat_sessions WHERE revision = ? AND target = ? AND session = ?')
             .run(route.revision, to.target, String(row.session));
           this.store.recordAudit({ actor: prompt.userId, action: 'discord.chat.reset', resource: to.target,
             outcome: 'saved', at: new Date().toISOString() });
         }
-        return rest.bot(to.target, copy.reset);
+        const routeValid = () => active() && this.route(to)?.revision === route.revision && this.valid(route);
+        return sendBot(copy.reset, routeValid);
       }
-      if (!route || !this.valid(route)) return picker.ask(prompt);
+      if (!route || !this.valid(route)) return askPicker(prompt);
       return this.submit(prompt, rest);
     });
   }
 
   private async submit(prompt: IncomingPrompt, rest: DiscordRest) {
-    if (this.rest !== rest) return;
+    const bot = this.config;
+    if (this.closed || this.rest !== rest || !bot?.allowedUserIds.includes(prompt.userId)) return;
     const route = this.route(prompt);
     if (!route) return;
     const { revision, mapping } = route;
     const copy = discordMessages[prompt.language];
     const generation = this.generation;
-    const bot = this.config!;
+    const active = () => !this.closed && this.rest === rest && this.config === bot && bot.allowedUserIds.includes(prompt.userId);
     const current = () => {
-      if (this.rest !== rest || !bot.allowedUserIds.includes(prompt.userId)) return false;
+      if (!active()) return false;
       try { return this.route(prompt)?.revision === revision && this.valid(route); }
       catch { return false; }
     };
-    if (!current()) return rest.bot(prompt.target, copy.review);
+    if (!current()) {
+      if (active() && this.route(prompt)?.revision === revision) {
+        await rest.bot(prompt.target, copy.review, undefined, active).catch(() => this.auditFailure('send', generation));
+      }
+      return;
+    }
     await this.native.submit({
       revision, mapping, copy, actor: prompt.userId, target: prompt.target, text: prompt.text,
       metadata: { guildId: prompt.guildId, channelId: prompt.channelId },

@@ -180,8 +180,17 @@ new runtime dependency is required for stage 0.
 ## Observe project team
 
 The Team panel works without an existing observed session. Choose a project,
-a supervisor and its model. Expand each other ready application and check the
-models it may receive. A parent checkbox covers only the models listed now.
+a supervisor and its model. Expand a ready application and choose each
+worker model explicitly. Expanding a row never changes permissions. A worker
+can use the supervisor's application or model in a separate call. Workers
+cannot delegate. Changing supervisors retains explicitly chosen workers.
+
+The first scan shows loading placeholders. Refreshes keep the current cards
+and draft in view. Quota meters show the remaining percentage per reported
+window. Missing readings are distinct from zero and previous readings are
+labelled. Display history never grants permission. Failed scans can be retried
+immediately, and partial scans retry after 30 seconds while the panel is active.
+
 Save the selection separately from sending a goal. Changing the supervisor
 requires the current run to finish or stop. Earlier results keep their original
 identities. The ordinary Observe composer keeps its existing destination.

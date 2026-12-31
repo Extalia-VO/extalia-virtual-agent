@@ -16,7 +16,7 @@ interface Interaction {
   token: string;
   guild_id: string;
   channel_id: string;
-  member?: { user?: { id: string } };
+  member?: { user?: { id: string; bot?: boolean } };
   data?: { custom_id?: string; values?: string[] };
 }
 
@@ -59,29 +59,40 @@ export class DiscordPicker {
     }
     if (this.pending.size >= 128) this.pending.delete(this.pending.keys().next().value!);
     this.pending.set(nonce, { prompt, expires: Date.now() + 10 * 60_000, step: 'profile', page: 0, choices: [], revision: 0 });
-    await this.rest.bot(prompt.target, copy.ask, [
-      row(button(`ext:${nonce}:0:open`, copy.choose, 1)),
-    ]);
+    try {
+      await this.rest.bot(prompt.target, copy.ask, [
+        row(button(`ext:${nonce}:0:open`, copy.choose, 1)),
+      ]);
+    } catch (error) {
+      this.pending.delete(nonce);
+      throw error;
+    }
   }
 
   async handle(raw: unknown, authorized: (id: string) => boolean) {
     const input = raw as Interaction;
     const key = input?.data?.custom_id;
     if (input?.type !== 3 || typeof key !== 'string' || !key.startsWith('ext:')) return;
-    const [, nonce, revision, action] = key.split(':');
+    const parts = key.split(':');
+    if (parts.length !== 4) return;
+    const [, nonce, revision, action] = parts;
     const item = this.pending.get(nonce!);
     const copy = discordMessages[item?.prompt.language ?? 'en'];
     const user = input.member?.user?.id;
     const respond = (text: string, components: unknown[] = [], update = false) =>
       this.rest.respond(input.id, input.token, text, components, update);
-    if (!user || !authorized(user) || !item || item.prompt.userId !== user || input.guild_id !== item.prompt.guildId
-      || input.channel_id !== item.prompt.target || item.expires <= Date.now() || String(item.revision) !== revision
-      || this.superseded(item.prompt)) {
+    if (item && (item.expires <= Date.now() || this.superseded(item.prompt))) {
+      this.pending.delete(nonce!);
       return respond(copy.unknown);
     }
-    const spaces = this.workspaces().filter(w => w.mode !== 'observe' && w.runtimeId !== 'hermes');
-    const suggested = suggestDiscordProject(item.prompt.channelName, spaces);
+    if (!user || input.member?.user?.bot || !authorized(user) || !item || item.prompt.userId !== user
+      || input.guild_id !== item.prompt.guildId || input.channel_id !== item.prompt.target
+      || String(item.revision) !== revision) {
+      return respond(copy.unknown);
+    }
     const roots = (space: Workspace) => [space.projectLocation, ...space.additionalProjectLocations ?? []].filter((r): r is string => !!r);
+    const spaces = this.workspaces().filter(w => w.mode !== 'observe' && w.runtimeId !== 'hermes' && roots(w).length > 0);
+    const suggested = suggestDiscordProject(item.prompt.channelName, spaces);
     if (action === 'pick') {
       const index = Number(input.data?.values?.[0]);
       const choice = item.choices[index];
@@ -103,13 +114,19 @@ export class DiscordPicker {
     else if (action === 'cancel') {
       this.pending.delete(nonce!);
       return respond(copy.cancelled, [], true);
-    } else if (action !== 'open' && action !== 'confirm') return;
+    } else if (action === 'open') {
+      if (item.revision !== 0) return;
+    } else if (action === 'confirm') {
+      if (item.step !== 'confirm') return;
+    } else return;
 
     const prefix = `ext:${nonce}:${++item.revision}:`;
     const update = action !== 'open';
     const profile = this.profiles().find(p => p.id === item.profile);
     const workspace = spaces.find(w => w.id === item.workspace);
-    if ((item.profile && !profile) || (item.workspace && !workspace) || (item.project && (!workspace || !roots(workspace).includes(item.project)))) {
+    if ((item.profile && !profile) || (item.workspace && !workspace)
+      || (item.project && (!workspace || !roots(workspace).includes(item.project)))
+      || (item.workspace && !item.project && item.step === 'confirm' && !workspace?.projectLocation)) {
       this.pending.delete(nonce!);
       return respond(copy.changed, [], update);
     }
@@ -138,9 +155,12 @@ export class DiscordPicker {
       }))];
     } else if (workspace) {
       title = copy.project;
-      item.choices = [{ label: copy.defaultFolder }, ...roots(workspace).map(id => ({
-        id, label: folder(id), description: suggested?.projectLocation === id ? copy.suggest : undefined,
-      }))];
+      item.choices = [
+        ...(workspace.projectLocation ? [{ label: copy.defaultFolder }] : []),
+        ...roots(workspace).map(id => ({
+          id, label: folder(id), description: suggested?.projectLocation === id ? copy.suggest : undefined,
+        })),
+      ];
     } else return;
     if (!item.choices.length) return respond(copy.empty, [], update);
     item.page = Math.min(item.page, Math.floor((item.choices.length - 1) / PAGE));

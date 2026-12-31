@@ -393,6 +393,16 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-30) · [Observe Team](prd-observe-supervisor.md#observe-project-team) retains drafts across inspector tabs, labels previous readings, shows discovery and remaining quotas, and supports individual worker models including the supervisor runtime. Verified using simulated providers.
+
+- Implemented locally (Codex, 2026-12-30) · CampusTraffic loads authored vehicles in Light and Normal. Greenery preserves species-specific materials and branches in Normal, using fewer complete leaf cards in the overview and full geometry on approach. Regression coverage in campusTrafficModels and treeLod.
+
+- Implemented locally · Office and Gateway integration. Shared textured canopies restore leaf detail in the overview. Light graphics tint distant glass and restore transparency on approach. Matched camera checks cover daytime orbit, night, the entrance and a furnished floor. The local Gateway walkthrough creates a team, maps a Discord channel and Telegram forum, and checks that incomplete WhatsApp Business setup prevents activation. Receipt reconciliation respects sender ownership and number changes. Provider delivery and WhatsApp Business acceptance remain unverified outside simulation.
+
+- Implemented (Codex, 2026-12-30) · PR #202 adds conservative room and floor visibility, camera-aware shadows, furniture and city detail levels, streamed display textures and render-zone eviction. The [matched camera route](../bench/office-adaptive.md#matched-camera-route) records physical-device checks. The 30 FPS integrated and 60 FPS M3 Max targets remain open.
+
+- Implemented locally (Codex, 2026-12-29) · Office graphics profiles, distance-based building detail and fixed-angle 2D studios. Verified reduced WebGL submissions and keyboard selection, paging and session opening without WebGL. [Measurements and physical-device checks](../bench/office-adaptive.md) track the open 30, 60 and 100 FPS targets.
+
 - In review (Codex, 2026-12-29) · [PR #200](https://github.com/Extalia-VO/extalia-virtual-agent/pull/200) refreshes Gateway in English and Indonesian. Search verified choices, review channel assignments and spending limits, and keep connector-specific drafts separate. The disposable Desktop smoke profile exercises all three provider panels and keyboard selection without submitting credentials.
 
 - In review (Codex, 2026-12-29) · [PR #200](https://github.com/Extalia-VO/extalia-virtual-agent/pull/200) adds reusable starter teams, reviewable Discord category assignments, Telegram topic chat and conditional WhatsApp Business alerts. See the [end-to-end walkthrough](../getting-started/chat-and-teams.md) and [gateway decisions](../adr/0102-discord-channel-teams.md). Next, verify live platform delivery on disposable accounts and perform the responsive accessibility checks before sign-off.

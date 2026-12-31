@@ -45,6 +45,7 @@ export interface TeamRun {
   error?: 'permission' | 'runtime' | 'limit' | 'response';
 }
 export interface ObserveTeamSnapshot extends TeamPolicy {
+  discoveryPartial?: boolean;
   revision: number;
   runtimes: TeamRuntime[];
   runs: TeamRun[];

@@ -1,3 +1,4 @@
+import { hiddenOfficeEffects } from '../interiorVisibility';
 import { useFixedModelTransforms } from "../fixedModelTransforms";
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { useFrame } from '@react-three/fiber';
@@ -65,7 +66,7 @@ function Emission({instance,seed}:{instance:InteriorInstance;seed:number}) {
   useEffect(()=>updateInteriorEmission(instance,factor,0,reducedMotion,seed),[instance,factor,reducedMotion,seed]);
   useFrame(({clock})=>{
     if(reducedMotion||!instance.leds.length||clock.elapsedTime<nextTick.current)return;
-    for(let node=instance.root.parent;node;node=node.parent)if(!node.visible)return;
+    for(let node=instance.root.parent;node;node=node.parent)if(!node.visible||hiddenOfficeEffects.has(node))return;
     nextTick.current=clock.elapsedTime+0.08;
     updateInteriorEmission(instance,factor,clock.elapsedTime,reducedMotion,seed);
   });

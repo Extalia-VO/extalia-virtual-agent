@@ -54,7 +54,8 @@ export function whatsAppHandler(config: EdgeInput): WhatsAppHandler {
           || record(value.metadata).phone_number_id !== config.phoneNumberId) continue;
         for (const msg of items(value.messages)) {
           const system = record(msg.system);
-          const changed = msg.type === 'system' && (msg.from === config.recipient || system.wa_id === config.recipient);
+          const changed = msg.type === 'system'
+            && (msg.from === config.recipient || system.wa_id === config.recipient || system.customer === config.recipient);
           if (changed) { config.message('', 0, true); continue; }
           if (msg.from !== config.recipient || !msg.id || msg.type !== 'text') continue;
           const text = record(msg.text).body;
@@ -62,7 +63,9 @@ export function whatsAppHandler(config: EdgeInput): WhatsAppHandler {
         }
         for (const status of items(value.statuses)) {
           if (status.recipient_id !== config.recipient) continue;
-          const [event] = parseWhatsAppStatusWebhooks({ entry: [{ changes: [{ value: { statuses: [status] } }] }] });
+          const [event] = parseWhatsAppStatusWebhooks({
+            entry: [{ changes: [{ value: { metadata: value.metadata, statuses: [status] } }] }],
+          });
           const id = status.biz_opaque_callback_data;
           if (event) config.receipt(event, typeof id === 'string' ? id : undefined);
         }

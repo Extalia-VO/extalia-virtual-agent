@@ -211,3 +211,64 @@ it('rejects sending a different template from the one authorized by policy', asy
   expect(result).toMatchObject({ kind: 'permanent-blocked', errorCode: 'template_invalid' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it('revokes consent on system identity change including system.customer', async () => {
+  const { monitor, callback, text, sent } = await fixture();
+  const view = await monitor.configure(setup);
+  callback(text(view.challenge!));
+  expect(monitor.overview().status).toBe('active');
+  expect(callback({
+    messages: [{ type: 'system', id: 'wamid.sys', system: { type: 'user_changed_number', customer: setup.recipient } }],
+  })).toBe(200);
+  expect(monitor.overview().status).toBe('revoked');
+  callback(text(view.challenge!));
+  await monitor.notify(report('after-identity-change'));
+  expect(sent).toHaveLength(0);
+});
+
+it('handles colliding wamid correlation without 503 or downgrading earlier delivered receipts', async () => {
+  let calls = 0;
+  let onBeforeResolve = () => {};
+  const { monitor, callback, text, sent, status, store } = await fixture(async () => {
+    calls += 1;
+    if (calls === 1) {
+      onBeforeResolve();
+      return Response.json({ messages: [{ id: 'wamid.race' }] });
+    }
+    throw new Error('timeout');
+  });
+  callback(text((await monitor.configure(setup)).challenge!));
+  onBeforeResolve = () => {
+    const firstCallback = JSON.parse(sent[0]!).biz_opaque_callback_data as string;
+    expect(status('delivered', 'wamid.race', setup.recipient, firstCallback)).toBe(200);
+  };
+  await monitor.notify(report('first'));
+  expect(monitor.overview().receipts[0]?.state).toBe('delivered');
+  await monitor.notify(report('second'));
+  const secondCallback = JSON.parse(sent[1]!).biz_opaque_callback_data as string;
+  expect(status('read', 'wamid.race', setup.recipient, secondCallback)).toBe(200);
+  const rows = store.database.prepare('SELECT report, state, wamid FROM whatsapp_receipts ORDER BY rowid ASC').all();
+  expect(rows).toEqual([
+    { report: 'first', state: 'read', wamid: 'wamid.race' },
+    { report: 'second', state: 'unknown', wamid: null },
+  ]);
+});
+
+it('blocks closed-window alerts without a template at zero reserved cost and rejects weak setup secrets', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { monitor, callback, text, sent } = await fixture();
+  for (const bad of [
+    { verifyToken: 'short-token' },
+    { verifyToken: setup.appSecret },
+    { verifyToken: setup.accessToken },
+    { estimatedCost: setup.workspaceBudgetLimit + 1 },
+  ]) {
+    await expect(monitor.configure({ ...setup, ...bad })).rejects.toThrow();
+  }
+  callback(text((await monitor.configure(setup)).challenge!));
+  vi.setSystemTime(Date.now() + 86_401_000);
+  await monitor.notify(report('window-closed'));
+  expect(sent).toHaveLength(0);
+  expect(monitor.overview().monthlyReserved).toBe(0);
+  expect(monitor.overview().receipts[0]).toMatchObject({ state: 'blocked', reason: 'window' });
+});

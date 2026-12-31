@@ -202,9 +202,12 @@ export class WhatsAppMonitor {
   private receipt(config: Monitor, event: WhatsAppWebhookStatusEvent, callback?: string) {
     if (this.closed || this.config !== config) return;
     const db = this.store.database;
-    const row = db.prepare(`SELECT report, state FROM whatsapp_receipts WHERE ref = ?
-      AND (wamid = ? OR (wamid IS NULL AND callback = ? AND state = 'unknown'))`)
-      .get(config.ref, event.wamid, callback ?? null);
+    const row = db.prepare('SELECT report, state FROM whatsapp_receipts WHERE ref = ? AND wamid = ?')
+      .get(config.ref, event.wamid)
+      ?? (callback ? db.prepare(`SELECT report, state FROM whatsapp_receipts
+        WHERE ref = ? AND wamid IS NULL AND callback = ? AND state = 'unknown'
+        AND NOT EXISTS (SELECT 1 FROM whatsapp_receipts WHERE wamid = ?)`)
+        .get(config.ref, callback, event.wamid) : undefined);
     if (!row) return;
     const change = reconcileWhatsAppStatusWebhook(row.state as WhatsAppDeliveryState, event);
     if (change.updated) db.prepare('UPDATE whatsapp_receipts SET state = ?, wamid = ? WHERE report = ?')

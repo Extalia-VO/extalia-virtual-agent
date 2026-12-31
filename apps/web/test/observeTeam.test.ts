@@ -20,10 +20,9 @@ import {
   parseEditPaths,
   policiesEqual,
   readyRuntimes,
+  quotaRows,
   removeInvalidTarget,
-  runtimeSelectionState,
   staleTargets,
-  toggleRuntimeModels,
   toggleWorkerModel,
 } from '../src/observe/ObserveTeam';
 
@@ -95,7 +94,6 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
     hasWorkspace: true,
     onRefresh: vi.fn(),
     onSupervisorChange: vi.fn(),
-    onToggleRuntime: vi.fn(),
     onToggleWorkerModel: vi.fn(),
     onToggleExpand: vi.fn(),
     onRemoveStale: vi.fn(),
@@ -114,24 +112,14 @@ describe('ObserveTeam helpers', () => {
     expect(issueRuntimes(RUNTIMES).map(r => r.id)).toEqual(['rt-login', 'rt-quota']);
   });
 
-  it('tracks none, partial, and all worker model selection states', () => {
-    const beta = RUNTIMES[1]!;
-    expect(runtimeSelectionState(beta, [])).toBe('none');
-    expect(runtimeSelectionState(beta, [{ id: 'rt-beta', model: 'beta-1' }])).toBe('partial');
-    expect(runtimeSelectionState(beta, [
-      { id: 'rt-beta', model: 'beta-1' },
-      { id: 'rt-beta', model: 'beta-2' },
-    ])).toBe('all');
-
-    const selectedAll = toggleRuntimeModels([{ id: 'rt-beta', model: 'beta-1' }], beta);
-    expect(selectedAll).toEqual([
-      { id: 'rt-beta', model: 'beta-1' },
-      { id: 'rt-beta', model: 'beta-2' },
-    ]);
-    expect(toggleRuntimeModels(selectedAll, beta)).toEqual([]);
-    expect(toggleWorkerModel(selectedAll, { id: 'rt-beta', model: 'beta-1' })).toEqual([
-      { id: 'rt-beta', model: 'beta-2' },
-    ]);
+  it('only changes the explicitly chosen worker, including the supervisor model', () => {
+    const own = BASE_SNAPSHOT.supervisor!;
+    const selected = toggleWorkerModel(BASE_SNAPSHOT.workers, own);
+    expect(selected).toEqual([...BASE_SNAPSHOT.workers, own]);
+    expect(toggleWorkerModel(selected, own)).toEqual(BASE_SNAPSHOT.workers);
+    const draft = applySupervisorChange({ ...BASE_SNAPSHOT, workers: selected }, own);
+    expect(draft.workers).toEqual(selected);
+    expect(canSaveTeamPolicy({ snapshot: BASE_SNAPSHOT, draft, running: false, busy: false })).toBe(true);
   });
 
   it('detects and removes stale selections safely', () => {
@@ -177,7 +165,7 @@ describe('ObserveTeam helpers', () => {
       { supervisor: { id: 'rt-alpha', model: 'alpha-1' }, workers: [{ id: 'rt-beta', model: 'beta-1' }] },
       { id: 'rt-beta', model: 'beta-2' },
     );
-    expect(switched).toEqual({ supervisor: { id: 'rt-beta', model: 'beta-2' }, workers: [] });
+    expect(switched).toEqual({ supervisor: { id: 'rt-beta', model: 'beta-2' }, workers: BASE_SNAPSHOT.workers });
     expect(applySupervisorChange(switched, null)).toEqual({ supervisor: null, workers: [] });
 
     const staleDraft = { supervisor: { id: 'rt-alpha', model: 'missing' }, workers: [] };
@@ -216,10 +204,13 @@ describe('ObserveTeamView rendering', () => {
     expect(renderToStaticMarkup(createElement(ObserveTeam, { t, agents: legacy, workspaceId: 'w1' }))).toContain(t.observeTeam.unavailable);
   });
 
-  it('renders supervisor, auto effort, partial checkbox, setup issues, notices, task tree, and history', () => {
+  it('renders supervisor, auto effort, individual model choices, setup issues, notices, task tree, and history', () => {
     const html = renderView({ expandedIds: new Set(['rt-beta']) });
     expect(html).toContain(t.observeTeam.effortAuto);
-    expect(html).toContain('aria-checked="mixed"');
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain(t.observeTeam.expandRuntime('Alpha'));
+    expect(html).not.toContain('aria-checked="mixed"');
+    expect(html.match(/type="checkbox"/g)).toHaveLength(3);
     expect(html).toContain('observe-team-runtime selected');
     expect(html).toContain('beta-1');
     expect(html).toContain('beta-2');
@@ -239,7 +230,7 @@ describe('ObserveTeamView rendering', () => {
   });
 
   it('disables worker checkboxes when no supervisor is selected', () => {
-    const html = renderView({ draft: { supervisor: null, workers: [] } });
+    const html = renderView({ draft: { supervisor: null, workers: [] }, expandedIds: new Set(['rt-alpha']) });
     expect(html).toContain('disabled=""');
   });
 
@@ -453,4 +444,54 @@ it('shows separate quota windows, keeps a paused worker optional and blocks edit
   expect(html).toContain('&lt;1');
   expect(html).toContain(MESSAGES.id.observeTeam.quotaPaused);
   expect(html).not.toContain(MESSAGES.id.observeTeam.staleWarning);
+});
+
+describe('Observe Team discovery and quota feedback', () => {
+  const codex: TeamRuntime = { id: 'one', name: 'Codex', models: ['model-1', 'model-2'], quota: [
+    { scope: 'account', window: 'weekly', remainingPercent: 90 },
+    { scope: 'account', window: '5h', remainingPercent: 0 },
+  ] };
+  const snapshot = { ...BASE_SNAPSHOT, runtimes: [codex], supervisor: { id: 'one', model: 'model-1' }, workers: [] };
+
+  it('shows a skeleton instead of zero agents on the first check, and retains the cards during a retry', () => {
+    const loading = renderView({ snapshot: null, loading: true });
+    expect(loading).toContain(t.observeTeam.loading);
+    expect(loading).toContain('observe-team-skeleton');
+    expect(loading).not.toContain(t.observeTeam.available(0));
+    const draft = { ...snapshot, workers: [snapshot.supervisor] };
+    for (const state of [{ refreshing: true }, { discoveryFailed: true }]) {
+      const html = renderView({ snapshot, draft, ...state });
+      expect(html).toContain('openai-dark.png');
+      expect(html).toContain('aria-valuenow="90"');
+      expect(html).toContain('aria-valuenow="0"');
+      expect(html).toContain('data-tone="critical"');
+      expect(html).toContain('data-tone="high"');
+      expect(html).toMatch(/disabled="">Save team/);
+      expect(html).toContain(state.discoveryFailed ? t.observeTeam.lastKnown : t.observeTeam.loading);
+    }
+  });
+
+  it('keeps last readings display-only and discards them on account changes or confirmed removal', () => {
+    const previous = quotaRows(snapshot);
+    const missing = quotaRows({ ...snapshot, discoveryPartial: true, runtimes: [] }, previous);
+    expect(missing[0]?.previous).toBe(true);
+    expect(missing[0]).not.toHaveProperty('models');
+    const partial = quotaRows({ ...snapshot, runtimes: [{ ...codex, quota: codex.quota!.slice(1) }] }, previous);
+    expect(partial[0]?.quota).toEqual([codex.quota![1], { ...codex.quota![0], previous: true }]);
+    expect(quotaRows(snapshot, partial)).toEqual(previous);
+    expect(quotaRows({ ...snapshot, runtimes: [] }, previous)).toEqual([]);
+    const changed = { id: 'two', name: 'Codex', models: ['model-1'] };
+    expect(quotaRows({ ...snapshot, discoveryPartial: true, runtimes: [changed] }, previous))
+      .toEqual([{ id: 'two', name: 'Codex', quota: [] }]);
+  });
+
+  it('keeps missing readings distinct from a spent quota and never selects a whole provider', () => {
+    const html = renderView({ snapshot: { ...snapshot, runtimes: [{ ...codex, quota: [] }] },
+      draft: snapshot, expandedIds: new Set(['one']) });
+    expect(html).toContain(t.observeTeam.quotaUnknown);
+    expect(html).not.toContain('role="meter"');
+    expect(html).not.toContain('checked=""');
+    expect(html).toContain('0/2');
+    expect(html).toContain('model-2');
+  });
 });

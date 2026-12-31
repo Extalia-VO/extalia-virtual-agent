@@ -213,6 +213,46 @@ describe('OfficeFallback2D (AC-22 & AC-24)', () => {
     },
   );
 
+  it('uses six illustrated desks per studio and follows a shared selection across studios without a WebGL canvas', () => {
+    const t = MESSAGES.en;
+    const agents = [...Array.from({ length: 6 }, (_, i) => makeAgent(`crew-${i}:primary`)), observedLead];
+    const render = (selectedId: string) => renderToStaticMarkup(createElement(OfficeFallback2D, {
+      t, language: 'en', reason: 'manual-2d', agents, sessions, workspaces, selectedId,
+    }));
+    const room = render(observedLead.id);
+    expect(room).toContain('class="office-studio-room"');
+    expect(room).toContain(t.office.fallback2d.studio(2, 2));
+    expect(room).toContain('aria-pressed="true" data-control="observed"');
+    expect(room).toContain('class="office-portrait-svg"');
+    expect(room).toContain('codex-example');
+    expect(room).not.toContain('<canvas');
+    expect(room).not.toContain('office-fallback-2d-card');
+    expect(room).not.toContain('crew-0');
+    const fallback = render('removed');
+    expect(fallback).toContain(t.office.fallback2d.studio(1, 2));
+    expect(fallback.match(/<button[^>]+office-studio-desk/g)).toHaveLength(6);
+    expect(fallback).not.toContain(observedLead.displayName);
+  });
+
+  it('makes an approval on a later studio reachable and leaves off-shift chairs empty', () => {
+    const t = MESSAGES.id;
+    const agents = [...Array.from({ length: 6 }, (_, i) => makeAgent(`crew-${i}:primary`, {
+      status: 'offline', running: false, nativeStandby: 'off-shift',
+    })), nativeLead];
+    const render = (selectedId?: string) => renderToStaticMarkup(createElement(OfficeFallback2D, {
+      t, language: 'id', reason: 'webgl-unavailable', agents, sessions, workspaces, selectedId,
+      approvalFor: agent => agent.pendingApprovalId === pendingApproval.id ? pendingApproval : undefined,
+    }));
+    const first = render(agents[0]!.id);
+    expect(first).toContain(t.office.fallback2d.approvals(1));
+    expect(first).toContain(t.office.offShift);
+    expect(first).not.toContain('office-portrait-svg');
+    const focused = render();
+    expect(focused).toContain(t.office.fallback2d.studio(2, 2));
+    expect(focused).toContain(pendingApproval.action);
+    expect(focused).toContain('office-portrait-svg');
+  });
+
   it('renders switch-to-3d action when manual 2d mode is active', () => {
     const t = MESSAGES.en;
     const markup = renderToStaticMarkup(
