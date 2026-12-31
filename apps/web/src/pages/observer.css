@@ -71,7 +71,11 @@
 .observe-harness-label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .72rem; white-space: nowrap; }
 .observe-transcript-region { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .observe-transcript-region > .conversation-header { flex: none; margin: 0; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--surface-solid); }
-.observe-transcript-region .conversation-tabs { width: fit-content; margin: 0; }
+.observe-transcript-region .conversation-tabs { width: fit-content; margin: 0; overflow-x: auto; }
+.observe-transcript-region > .conversation-supervisor {
+  flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  padding: 10px clamp(10px, 2vw, 20px) 14px; overflow-y: auto;
+}
 .observe-transcript-region .conversation-tabs [role='tab'] { min-width: 84px; padding: 6px 12px; font-size: .75rem; }
 .observe-transcript-region > .conversation-panel, .observe-transcript-region > .conversation-files { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 20px 20px; scrollbar-width: thin; }
 .observe-transcript-region > [hidden] { display: none; }
@@ -180,6 +184,10 @@
 .observe-composer-region .observe-supervisor-shortcut {
   display: flex; align-items: center; gap: 7px; padding: 4px 8px; min-height: 28px;
   background: transparent; border: 0; border-radius: 7px; color: var(--text); font-size: 12px;
+}
+@media (max-height: 740px) {
+  /* Inspect team is already available in the thread header. */
+  .observe-conversation:has(.conversation-supervisor) .observe-supervisor-shortcut { display: none; }
 }
 .observe-supervisor-shortcut:is(:focus-visible, :hover) { background: var(--sunken); }
 .observe-supervisor-shortcut .icon { flex: none; width: 14px; height: 14px; color: var(--accent); }

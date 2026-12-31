@@ -393,6 +393,20 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-31) · ObserveTeams and SupervisorThread show linked Team prompts and goals only in their watched conversation, including pause and interruption reasons. Verified all three host adapters with fixtures and a Codex loopback browser run through pause, delegation and restart. Live account delivery remains untested.
+
+- Implemented locally (Codex, 2026-12-31) · Move a reviewed text item from the paused Extalia outbox to the same conversation’s supervisor. Reserve before admission and verify lost receipts without replay. Browser simulation verified two replies after restart, one untouched local neighbor and four unchanged Codex prompts. [Observe supervisor](prd-observe-supervisor.md).
+
+- Implemented locally (Codex, 2026-12-31) · The Supervisor tab follows new composer consultations in the originating Observe session. The host validates scope on each read. A two-message browser simulation verified queue position, worker activity, replies after restart and separation between sessions. Native history remains separate. See [Observe supervisor](prd-observe-supervisor.md).
+
+- Implemented locally (Codex, 2026-12-31) · Show verified source goal status beside completed supervisor results. Review the final answer and explicitly complete the same identified Codex goal from Team. Chrome and an isolated Codex server with model fixtures verified cancellation, a stale review after pause, a same-text replacement, retained pending messages, lost responses and restart. Claude Code and Antigravity have read-only result badges.
+
+- Implemented locally (Codex, 2026-12-31) · Optionally link new identified prompts and active goals to unique waiting Team rows per conversation, including goals-only feeds. Require identical recipients and text across two reads. Preserve row IDs and pause for review. Chrome at 390 px, Codex and Claude Code CLIs with local model fixtures, and simulated Antigravity verified linking without watcher sends.
+
+- Implemented (Codex, 2026-12-31) · Render Office signs, tags and bubbles through a single canvas-scoped DOM layer with camera-tracked anchors. Show the active floor title beside the graphics controls. Chrome reproduced 30 nested root cleanup errors before the change and none after remounts, floor changes and movement. Verified the full Office scene at desktop and narrow widths. No FPS benchmark claimed.
+
+- Implemented (Codex, 2026-12-31) · Review Claude Code moves and pending links together in the Team prompt sync panel. Pin the original CLI pairing, observed binding and workspace, refresh permission for every move and remove only verified deliveries. Delayed evidence reconciles one held row without sending the rest. Chrome and an isolated Claude CLI 2.1.352 with a loopback model fixture verified ordered moves, independent rows, stale plans and delayed receipts.
+
 - Implemented (Codex, 2026-12-31) · Review and synchronize selected Team text prompts in queue order. Link unique pending rows in place across Codex, Claude Code and Antigravity. Confirm additions only for writable Codex or Antigravity sessions, pin the owner and model, and verify every append. Keep Team paused for review and stop on uncertainty without replay. Verified with Chrome, isolated Codex and Claude CLIs using local model fixtures, plus simulated Antigravity. Claude additions remain unavailable through this action.
 
 - Implemented (Codex, 2026-12-31) · Link an existing waiting Team row to the selected identified active goal or a paused Codex goal. An explicit save can also create a paused goal in an empty writable Codex conversation. Recheck owner, text, stamp and queue after saving. Tested with an isolated Codex server, a temporary Claude journal and a simulated Antigravity stream. Cross-client writes cannot be made atomic through the current Codex goal endpoint.

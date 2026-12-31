@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  queuedGoalOutcome, validTeamSourceClosure, teamHandoffGrant, validTeamHandoffTarget, validTeamHandoffText, editableTeamCodexSource, linkedCodexGoalState, linkedPromptMissing, linkedTeamQueueOrder, linkedTeamReorder, linkedTeamGoalState, projectLinkedTeamQueueOrder, teamCodexGoalControl, teamSourceInbox, teamSourceText, validatedTeamProgress, validHoldablePrompt, validTeamSourceLink, withdrawableTeamSource,
+  teamGoalResult, queuedGoalOutcome, validTeamSourceClosure, teamHandoffGrant, validTeamHandoffTarget, validTeamHandoffText, editableTeamCodexSource, linkedCodexGoalState, linkedPromptMissing, linkedTeamQueueOrder, linkedTeamReorder, linkedTeamGoalState, projectLinkedTeamQueueOrder, teamCodexGoalControl, teamSourceInbox, teamSourceText, validatedTeamProgress, validHoldablePrompt, validTeamSourceLink, withdrawableTeamSource,
   projectTeamFeedMirror, teamPromptSyncPlan, teamQueueGoalLink, teamFeedKey, teamFeedSnapshot, teamGoalFeedSnapshot, validTeamFeedSource, type TeamFeedSource, type TeamQueuedGoal, type TeamRun, type TeamSourceLink, type ObserveTeamSnapshot,
 } from '../src/observeTeam.js';
 import type { ObservedCodexNativeGoal, ObservedCodexNativeQueueStatus } from '../src/observedCodexNativeQueue.js';
@@ -39,6 +39,49 @@ const observed = (link: TeamSourceLink, status: ObservedCodexNativeGoal['status'
   goal: { objective: goal, status, instanceId: link.goalId, codexCreatedAt: link.codexCreatedAt },
 });
 
+describe('source progress after the supervisor finishes', () => {
+  const supervisor = { id: 'codex', model: 'sample' };
+  const run: TeamRun = { id: 'result', source: codex, status: 'completed', goal, recipients: { supervisor, workers: [] },
+    steps: [{ ...supervisor, role: 'supervisor', status: 'completed', task: goal, text: 'Review the report.', name: 'Supervisor' }] };
+  const team: ObserveTeamSnapshot = { runs: [run], codexGoalCompletion: true, supervisor, workers: [], revision: 1, runtimes: [], queue: [] };
+
+  it('offers a separate review only for a complete, writable active or paused Codex source', () => {
+    for (const state of ['active', 'paused'] as const) {
+      const current = observed(codex, state);
+      expect(teamGoalResult(team, run, 'codex', current)).toEqual({ state, sourceRevision: current.revision });
+      for (const patch of [{ writeEnabled: false }, { revision: undefined }, { truncated: true }, { queueUnavailable: true }])
+        expect(teamGoalResult(team, run, 'codex', { ...current, ...patch })).toEqual({ state });
+    }
+    for (const state of ['usageLimited', 'budgetLimited', 'blocked', 'complete'] as const)
+      expect(teamGoalResult(team, run, 'codex', observed(codex, state))).toEqual({ state });
+    for (const source of [agy, { ...claude, goalId: '11111111-1111-4111-8111-111111111111' }]) {
+      for (const state of ['active', 'complete'] as const)
+        expect(teamGoalResult(team, { ...run, source }, source.sourceId, observed(source, state))).toEqual({ state });
+    }
+  });
+
+  it('does not infer completion from similar text, unverified IDs or a different session', () => {
+    const status = observed(codex, 'active');
+    for (const source of [{ ...codex, codexCreatedAt: 124 }, { ...codex, codexCreatedAt: undefined },
+      { ...codex, threadId: 'other' }, { ...codex, sessionId: 'other' }, { ...claude, itemId: 'prompt' }])
+      expect(teamGoalResult(team, { ...run, source }, 'codex', status)).toBeUndefined();
+    expect(teamGoalResult(team, run, 'claude-code', status)).toBeUndefined();
+    expect(teamGoalResult(team, run, 'codex', { ...status, goal: { ...status.goal!, objective: ' ' + goal } })).toBeUndefined();
+    expect(teamGoalResult(team, { ...run, status: 'failed' }, 'codex', status)).toBeUndefined();
+  });
+
+  it('withholds the action during competing work or without the actual final answer', () => {
+    const status = observed(codex, 'active');
+    for (const patch of [{ codexGoalCompletion: undefined }, { runs: [{ ...run, id: 'newer' }, run] },
+      { runs: [{ ...run, id: 'another', source: undefined, status: 'running' as const }, run] },
+      { queue: [{ id: 'new', source: codex, supervisor, workers: [], goal }] }])
+      expect(teamGoalResult({ ...team, ...patch }, run, 'codex', status)).toEqual({ state: 'active' });
+    for (const patch of [{ recipients: undefined }, { steps: [] }, { steps: [{ ...run.steps[0]!, role: 'worker' as const }] },
+      { steps: [{ ...run.steps[0]!, model: 'other' }] }, { steps: [{ ...run.steps[0]!, text: ' ' }] }])
+      expect(teamGoalResult(team, { ...run, ...patch }, 'codex', status)).toEqual({ state: 'active' });
+  });
+});
+
 describe('reviewing outbound Team prompts', () => {
   const supervisor = { id: 'codex', model: 'sample' };
   const row = (id: string, text: string) => ({ id, goal: text, supervisor, workers: [] });
@@ -59,6 +102,27 @@ describe('reviewing outbound Team prompts', () => {
     expect(teamPromptSyncPlan(team, 'codex', full)?.entries).toHaveLength(3);
     expect(teamPromptSyncPlan(team, 'codex', full, ['local-b', 'local-c'])).toBeUndefined();
     expect(teamPromptSyncPlan(team, 'codex', full, ['local-b'])?.entries).toHaveLength(1);
+  });
+
+  it('offers an explicit Claude transfer only with both host support and a paired grant', () => {
+    const capable = { ...team, queuePromptAppend: undefined, queueClaudeMoveSync: true as const };
+    const revision = 'c'.repeat(64);
+    const paired = { ...status, claudeHandoff: { revision } };
+    const source = { sourceId: 'claude-code', sessionId: 'observed', threadId: 'thread' };
+    const ids = ['local-c', 'local-a', 'local-b'];
+    expect(teamPromptSyncPlan(capable, 'claude-code', paired, ids)).toEqual({
+      source, append: { target: source, revision },
+      entries: [{ itemId: 'local-a', goal: 'First', nativeId: first.id },
+        { itemId: 'local-b', goal: 'Second', move: true }, { itemId: 'local-c', goal: 'Last', move: true }],
+    });
+    expect(teamPromptSyncPlan(team, 'claude-code', paired, ids)).toBeUndefined();
+    expect(teamPromptSyncPlan(capable, 'claude-code', status, ids)).toBeUndefined();
+    expect(teamPromptSyncPlan(capable, 'claude-code', { ...paired, truncated: true }, ids)).toBeUndefined();
+    expect(teamPromptSyncPlan(capable, 'claude-code', { ...paired, claudeHandoff: { revision: 'invalid' } }, ids)).toBeUndefined();
+    expect(teamPromptSyncPlan(capable, 'codex', paired, ids)).toBeUndefined();
+    const duplicate = { ...paired, items: [first, { ...first, id: 'other' }] };
+    expect(teamPromptSyncPlan(capable, 'claude-code', duplicate, ids)).toBeUndefined();
+    expect(teamPromptSyncPlan(capable, 'claude-code', paired, ['local-a'])?.append).toBeUndefined();
   });
 
   it('supports exact read-only Claude links and requires a complete Antigravity queue with a pinned model for new prompts', () => {

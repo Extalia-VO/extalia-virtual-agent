@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import type { AgentHostApi, ObserveTeamSnapshot, PromptQueueStatus, SessionSummary } from '@extalia/platform';
-import { defaultToSupervisor, nativeDraftScope, nativeSubmissionReady, supervisorIdentity, plainNativeText, submitNativeText, submitSupervisorGoal } from '../src/observe/observeDelivery';
+import type { AgentHostApi, ObserveTeamSnapshot, PromptQueueStatus, SessionSummary, TeamFeedSource } from '@extalia/platform';
+import { boundSupervisorDestination, defaultToSupervisor, nativeDraftScope, nativeSubmissionReady, revealSupervisorDelivery, supervisorIdentity, plainNativeText, submitNativeText, submitSupervisorGoal } from '../src/observe/observeDelivery';
 import { createCodexNativeQueueControl, validAntigravityQueueText } from '../src/observe/observedCodexNativeQueueModel';
 import { composerDraftStore } from '../src/chat/composerDrafts';
 
@@ -208,3 +208,135 @@ it.each(['promoted', 'paused', 'wrong route', 'wrong id', 'another host'])(
     expect(observeTeam.mock.calls.map(([input]) => input.action)).toEqual(mode === 'another host' ? ['submit'] : ['submit', 'receipt']);
     if (mode === 'another host') expect(api.observeTeam).not.toHaveBeenCalled();
   });
+
+const conversation: TeamFeedSource = { sourceId: 'codex', sessionId: session.id, threadId };
+
+it.each(['accepted', 'paused', 'rejected', 'missing', 'mismatch', 'unexpectedSource', 'lost'] as const)(
+  'includes conversation in supervisor submit/receipt and verifies exact echo (%s)', async mode => {
+    const observeTeam = vi.fn(async (input: { action: string; id: string }) => {
+      if (mode === 'lost') throw new Error('Missing receipt');
+      return {
+        ...before,
+        workspaceId: 'w',
+        routeKey: 'saved',
+        admission: {
+          id: input.id,
+          state: mode === 'rejected' ? 'rejected' : 'accepted',
+          ...(input.action === 'receipt' ? { verifiedRoute: 'saved' } : {}),
+          ...(mode === 'missing' || mode === 'rejected' ? {}
+            : mode === 'mismatch' ? { conversation: { ...conversation, threadId: 'other' } }
+              : { conversation: { ...conversation } }),
+          ...(mode === 'unexpectedSource' ? { source: { ...conversation, itemId: 'p1' } } : {}),
+        },
+        activity: { queued: 1, paused: mode === 'paused' },
+      };
+    });
+    const outcome = await submitSupervisorGoal(
+      { observeTeam } as unknown as AgentHostApi,
+      { ...target, routeKey: 'saved', conversation },
+      goal,
+      current,
+    );
+    expect(outcome).toBe(mode === 'accepted' || mode === 'paused' ? mode : mode === 'rejected' ? 'failed' : 'unknown');
+    const submission = { action: 'submit', workspaceId: 'w', goal, id: expect.any(String), routeKey: 'saved', conversation };
+    expect(observeTeam).toHaveBeenNthCalledWith(1, submission);
+    if (outcome === 'unknown') {
+      expect(observeTeam).toHaveBeenCalledTimes(2);
+      expect(observeTeam).toHaveBeenNthCalledWith(2, { ...submission, action: 'receipt', id: observeTeam.mock.calls[0]![0].id });
+    } else expect(observeTeam).toHaveBeenCalledTimes(1);
+  });
+
+it.each(['accepted', 'paused', 'mismatch'] as const)('reconciles a lost conversation-bound supervisor reply (%s)', async mode => {
+  const observeTeam = vi.fn(async (input: { action: string; id: string; conversation?: TeamFeedSource }) => {
+    if (input.action === 'submit') throw new Error('Lost reply');
+    return {
+      ...before,
+      workspaceId: 'w',
+      routeKey: 'rotated',
+      admission: {
+        id: input.id,
+        state: 'accepted',
+        verifiedRoute: 'saved',
+        conversation: mode === 'mismatch' ? { ...conversation, sessionId: 'other' } : { ...conversation },
+      },
+      activity: { queued: 1, paused: mode === 'paused' },
+    };
+  });
+  const outcome = await submitSupervisorGoal(
+    { observeTeam } as unknown as AgentHostApi,
+    { ...target, routeKey: 'saved', conversation },
+    goal,
+    current,
+  );
+  expect(outcome).toBe(mode === 'mismatch' ? 'unknown' : mode);
+  expect(observeTeam.mock.calls.map(([input]) => input.action)).toEqual(['submit', 'receipt']);
+  expect(observeTeam.mock.calls[1]![0].conversation).toEqual(conversation);
+});
+
+it('rejects malformed or unrouted conversation bindings before contacting the host and rejects unexpected echoes', async () => {
+  const observeTeam = vi.fn(async (input: { action: string; id: string }) => ({
+    ...before,
+    workspaceId: 'w',
+    routeKey: 'saved',
+    admission: {
+      id: input.id,
+      state: 'accepted',
+      ...(input.action === 'receipt' ? { verifiedRoute: 'saved' } : {}),
+      conversation,
+    },
+    activity: { queued: 1, paused: false },
+  }));
+  const api = { observeTeam } as unknown as AgentHostApi;
+  expect(await submitSupervisorGoal(api, { ...target, conversation }, goal, current)).toBe('failed');
+  expect(await submitSupervisorGoal(api, { ...target, routeKey: 'saved', conversation: { ...conversation, threadId: '' } }, goal, current)).toBe('failed');
+  expect(observeTeam).not.toHaveBeenCalled();
+  // Unbound submission must reject an unexpected conversation echo without resending submit.
+  expect(await submitSupervisorGoal(api, { ...target, routeKey: 'saved' }, goal, current)).toBe('unknown');
+  expect(observeTeam.mock.calls.map(([input]) => input.action)).toEqual(['submit', 'receipt']);
+  expect('conversation' in observeTeam.mock.calls[0]![0]).toBe(false);
+  expect('conversation' in observeTeam.mock.calls[1]![0]).toBe(false);
+});
+
+it('binds conversation/onThread only to the matching eligible observed session without forcing target changes', () => {
+  const onInspect = vi.fn(), onThread = vi.fn();
+  const watched = { ...session, workspaceId: 'w' } as SessionSummary;
+  const bound = { ...target, routeKey: 'saved', conversation, onInspect, onThread };
+  expect(boundSupervisorDestination(watched, bound)).toBe(bound);
+  expect(supervisorIdentity(bound)).toBe(supervisorIdentity({ ...target, routeKey: 'saved', onInspect }));
+  expect(defaultToSupervisor({ ...bound, policy: { ...policy, defaultForObserve: true } }, 'draft', 0)).toBe(false);
+  expect(defaultToSupervisor({ ...bound, policy: { ...policy, defaultForObserve: true } }, '', 1)).toBe(false);
+
+  for (const [candidateSession, candidateDest] of [
+    [{ ...watched, pendingApprovalId: 'approval' }, bound],
+    [{ ...watched, id: 'other' }, bound],
+    [{ ...watched, observation: { ...watched.observation!, nativeSessionId: 'other' } }, bound],
+    [{ ...watched, observation: { ...watched.observation!, status: 'ended' } }, bound],
+    [{ ...watched, observation: { ...watched.observation!, sourceId: 'gemini-cli' } }, bound],
+    [watched, { ...bound, routeKey: undefined }],
+    [watched, { ...target, routeKey: 'saved', onInspect, onThread }],
+  ] as const) {
+    const resolved = boundSupervisorDestination(candidateSession as SessionSummary, candidateDest);
+    expect(resolved).toMatchObject({ workspaceId: 'w', policy, onInspect });
+    expect(resolved?.conversation).toBeUndefined();
+    expect(resolved?.onThread).toBeUndefined();
+  }
+  expect(boundSupervisorDestination({ ...watched, workspaceId: 'other' }, bound)).toBeUndefined();
+});
+
+it('reveals the supervisor thread only on confirmed accepted or paused outcomes and keeps inspector otherwise', () => {
+  for (const outcome of ['accepted', 'paused', 'failed', 'unknown'] as const) {
+    const onInspect = vi.fn(), onThread = vi.fn();
+    revealSupervisorDelivery({ onInspect, onThread }, outcome);
+    if (outcome === 'accepted' || outcome === 'paused') {
+      expect(onThread).toHaveBeenCalledTimes(1);
+      expect(onInspect).not.toHaveBeenCalled();
+    } else {
+      expect(onInspect).toHaveBeenCalledTimes(1);
+      expect(onThread).not.toHaveBeenCalled();
+    }
+
+    const fallbackInspect = vi.fn();
+    revealSupervisorDelivery({ onInspect: fallbackInspect }, outcome);
+    expect(fallbackInspect).toHaveBeenCalledTimes(1);
+  }
+});

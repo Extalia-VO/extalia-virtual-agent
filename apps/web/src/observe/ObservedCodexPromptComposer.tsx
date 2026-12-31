@@ -23,7 +23,7 @@ import {
   type ObservedAttachmentSendLease,
 } from './observedAttachmentDrafts';
 import { CODEX_PROMPT_LIMIT, createObservedCodexPromptControl, supportsObservedPromptQueue, type ObservedCodexPromptControl, type ObservedCodexPromptView } from './observedCodexPromptModel';
-import { defaultToSupervisor, nativeDraftScope, nativeSubmissionReady, plainNativeText, submitNativeText, submitSupervisorGoal, supervisorIdentity, type ObserveDestinations } from './observeDelivery';
+import { boundSupervisorDestination, defaultToSupervisor, nativeDraftScope, nativeSubmissionReady, plainNativeText, revealSupervisorDelivery, submitNativeText, submitSupervisorGoal, supervisorIdentity, type ObserveDestinations } from './observeDelivery';
 import { validAntigravityQueueText } from './observedCodexNativeQueueModel';
 import { validTeamGoal, MAX_TEAM_GOAL_LENGTH } from './observeTeamGoals';
 import { canUseClaudeQueue, submitClaudeQueue, useClaudeQueueGrant, validClaudeQueueText } from './claudePromptQueue';
@@ -118,11 +118,12 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin, d
   const locked = !!disabled || queue.view.disabled;
   const blocked = queue.view.status?.items.some(item => item.state === 'unknown');
   const hasQueue = !!queue.view.status?.items.length || !!queue.view.edit;
-  const showDelivery = (!hasQueue && !queue.view.deliveryItemId) || blocked || queue.view.status?.items.some(item => item.state === 'sending')
+  const showDelivery = (!hasQueue && !queue.view.deliveryItemId)
+    || queue.view.status?.items.some(item => item.state === 'unknown' && !item.supervisorTransfer) || queue.view.status?.items.some(item => item.state === 'sending')
     || [draftState.delivery, queue.view.delivery].some(phase => phase === 'unknown' || phase === 'failed' || phase === 'submitting');
   const c = t.observedCodexNativeQueue;
   const native = destinations?.native;
-  const team = destinations?.team?.workspaceId === session.workspaceId ? destinations?.team : undefined;
+  const team = boundSupervisorDestination(session, destinations?.team);
   const supervisor = team?.policy.supervisor;
   const nativeReady = queue.view.phase === 'ready' && nativeSubmissionReady(session, queue.view.status, native) && !queue.view.edit;
   const choice = draftState.destination?.automatic && !draft && !sending && !chips.length
@@ -260,7 +261,7 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin, d
       if (toClaude) claude.refresh();
       setPausedGoal(result === 'paused');
       direct.finish(result === 'paused' ? 'accepted' : result, { clearDestinationOnAccept: toAntigravityQueue });
-      if (toTeam && authority.current === ticket) team!.onInspect();
+      if (toTeam && authority.current === ticket) revealSupervisorDelivery(team!, result);
       return;
     }
     const lease = draftState.beginSend();
@@ -321,7 +322,7 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin, d
   const showDirectStatus = draftState.direct && draftState.delivery
     && (draftState.delivery !== 'accepted' || !draft && (draftState.direct === route || confirmAntigravity));
   return <>
-    {hasQueue && <PromptQueueContent compact t={t} control={queue.control} view={queue.view} disabled={locked} />}
+    {(hasQueue || team?.conversation) && <PromptQueueContent compact t={t} control={queue.control} view={queue.view} disabled={locked} supervisor={team} />}
     {showDirectStatus && <div className="observed-direct-status" role="status">
       {draftState.delivery === 'unknown' ? <>{c.directUnknown} <button type="button" className="button small" onClick={draftState.allowRetry}>{c.retryDirect}</button></>
         : draftState.delivery === 'failed' ? c.directFailed : draftState.delivery === 'submitting' ? t.observedCodexPrompt.sending

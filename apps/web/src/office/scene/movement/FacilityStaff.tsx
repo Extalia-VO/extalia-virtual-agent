@@ -1,7 +1,7 @@
 import { walkingClearanceFor } from './naturalClearance';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { Html } from '@react-three/drei';
+import { OfficeLabel } from '../OfficeLabel';
 import type { ThreeEvent } from '@react-three/fiber';
 import type { Group } from 'three';
 import type { FurnishedOfficeView } from '../FurnishedFloors';
@@ -122,7 +122,7 @@ function FacilityServiceLine({ npc, seated, language }: { npc: FacilityNpc; seat
   }, [role, npc]);
   const lines = MESSAGES[language].facility.lines;
   const text = role === 'receptionist' ? lines.greet : lines[barServicePhase(elapsed)];
-  return <Html position={[0, (seated ? 1.75 : 2.1) + 0.55, 0]} center zIndexRange={[11, 0]} style={{ pointerEvents: 'none' }}>
+  return <OfficeLabel position={[0, (seated ? 1.75 : 2.1) + 0.55, 0]} center zIndexRange={[11, 0]}>
     <div className="office-facility-bubble">{text}</div>
-  </Html>;
+  </OfficeLabel>;
 }

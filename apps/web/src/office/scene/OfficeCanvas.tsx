@@ -1,6 +1,7 @@
 import { NaturalWalkingClearance } from './movement/NaturalWalkingClearance';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
+import { OfficeLabelLayer } from './OfficeLabel';
 import { officePointerEvents } from './officePointerEvents';
 import { useProgress } from '@react-three/drei';
 import type { OfficeAgent } from '../presence';
@@ -12,7 +13,7 @@ import { StaticCampusBatch } from './StaticCampusBatch';
 import { SceneEnvironment, type LightOverride } from './Environment';
 import { SceneLighting } from './environment/SceneLighting';
 import { AdaptiveRenderBudget, useBudgetPixelRatio } from './environment/AdaptiveRenderBudget';
-import { OfficeRenderStats } from './environment/OfficeRenderStats';
+import { OfficeFloorLabel, OfficeRenderStats } from './environment/OfficeRenderStats';
 import { OfficeContextLifecycle } from './environment/OfficeContextLifecycle';
 import { publishOfficeFps } from './environment/renderStats';
 import type { OfficeContextState } from '../contextRecovery';
@@ -134,7 +135,7 @@ export default function OfficeCanvas({ children, automaticShot, view, viewReques
   }, [onContextState]);
   const dpr = useBudgetPixelRatio(canvas);
   const text = MESSAGES[language].officeUx;
-  return <div style={{ position: 'relative', width: '100%', height: '100%' }}><Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows="percentage" gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
+  const scene = <Canvas ref={setCanvas} events={officePointerEvents} frameloop={context === 'lost' ? 'never' : 'always'} orthographic camera={initialCamera} dpr={dpr} shadows="percentage" gl={{ antialias: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%' }} onPointerMissed={onMiss}>
     <OfficeContextLifecycle onState={contextChanged} />
     <CanvasContinuity />
     <HiddenSceneTransforms />
@@ -174,9 +175,14 @@ export default function OfficeCanvas({ children, automaticShot, view, viewReques
       <CharacterBubbles activities={activities} agents={agents} allocations={allocations} view={view} selectedId={selectedId} reducedMotion={reducedMotion} positions={director} language={language} />
       <PopoverAnchor characterId={popoverId} live={live} view={view} />
     </SceneEnvironment>
-  </Canvas>
+  </Canvas>;
+  return <OfficeLabelLayer>
+    {scene}
     <div className="office-status-strip">
-      <OfficeRenderStats language={language} />
+      <div className="office-view-status">
+        <OfficeRenderStats language={language} />
+        {typeof view === 'number' && <OfficeFloorLabel language={language} floor={view} />}
+      </div>
       {children}
     </div>
     {context !== 'ready' && <div className="office-render-recovery" role="status" aria-live="polite">
@@ -189,5 +195,5 @@ export default function OfficeCanvas({ children, automaticShot, view, viewReques
         </div>}
       </div>
     </div>}
-  </div>;
+  </OfficeLabelLayer>;
 }

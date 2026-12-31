@@ -262,3 +262,21 @@ it('preserves goals-only scope when moving a followed conversation to new recipi
   expect(confirmsQueueRecipients(before, { ...after, sourceFeeds: [{ ...goalFeed, mirror: true }] }, request)).toBe(false);
   expect(teamRecipientRequest(withFeeds(), draft, review.evidence, [], [goalFeed.source])).toBeUndefined();
 });
+
+it('preserves exact-match opt-in on retained feeds and rejects altered or malformed matchWaiting metadata', () => {
+  const matchedMirror = { ...firstFeed, matchWaiting: true as const };
+  const matchedGoal = { ...secondFeed, goalsOnly: true as const, matchWaiting: true as const };
+  const base = withFeeds({ sourceGoalFeed: true, sourceFeedMatching: true, sourceFeeds: [matchedMirror, matchedGoal] });
+  const review = teamRecipientReview(base, draft)!;
+  expect(review.feeds).toEqual([matchedMirror, matchedGoal]);
+  const request = teamRecipientRequest(base, draft, review.evidence, [], [matchedMirror.source, matchedGoal.source])!;
+  const after = { ...accepted(base, request, 'route-two'), sourceFeeds: [matchedMirror, matchedGoal] };
+  expect(confirmsQueueRecipients(base, after, request)).toBe(true);
+  expect(confirmsQueueRecipients(base, { ...after, sourceFeedMatching: undefined }, request)).toBe(false);
+  expect(confirmsQueueRecipients(base, { ...after, sourceFeeds: [firstFeed, matchedGoal] }, request)).toBe(false);
+  expect(confirmsQueueRecipients(base, { ...after, sourceFeeds: [matchedMirror, { ...secondFeed, goalsOnly: true }] }, request)).toBe(false);
+  expect(teamRecipientRequest(withFeeds({ sourceGoalFeed: true, sourceFeeds: [firstFeed, secondFeed] }),
+    draft, review.evidence, [], [matchedMirror.source])).toBeUndefined();
+  expect(teamRecipientReview(withFeeds({ sourceFeeds: [{ ...firstFeed, matchWaiting: false } as unknown as TeamSourceFeed] }),
+    draft)).toBeUndefined();
+});

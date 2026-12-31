@@ -325,6 +325,11 @@ it('follows a stable Antigravity prompt across a reorder without resending or co
     expect((await submit(source, entry.text)).admission?.state).toBe('accepted');
     expect((await submit(source, entry.text)).admission?.state).toBe('rejected');
     const queued = await host.observeTeam!({ action: 'read', workspaceId });
+    const thread = async () => (await host.observeTeam!({ action: 'readSupervisorThread', workspaceId,
+      conversation: { sourceId: 'antigravity', sessionId, threadId: nativeSessionId } })).supervisorThread?.entries;
+    const beforeRead = methods.length;
+    expect(await thread()).toMatchObject([{ linked: 'prompt', status: 'queued', position: 1, goal: entry.text }]);
+    expect(methods).toHaveLength(beforeRead);
     entry.text = 'Revised original prompt';
     const inspected = await host.observeTeam!({ action: 'inspectQueuedSource', workspaceId, revision: queued.revision, itemId: queued.queue![0]!.id });
     expect(inspected.queuedSources).toEqual([{ itemId: queued.queue![0]!.id, state: 'updated', text: entry.text }]);
@@ -333,6 +338,7 @@ it('follows a stable Antigravity prompt across a reorder without resending or co
     const refresh = { action: 'refreshQueuedSource', workspaceId, itemId: item.id, revision: queued.revision, goal: entry.text } as const;
     await expect(host.observeTeam!({ ...refresh, goal: queue[0]!.text })).rejects.toThrow();
     expect(await host.observeTeam!(refresh)).toMatchObject({ queuePaused: true, queue: [{ ...item, goal: entry.text }] });
+    expect(await thread()).toMatchObject([{ id: item.id, linked: 'prompt', goal: entry.text }]);
     expect(methods).not.toContain('SendUserCascadeMessage');
     expect(teamAsk).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
@@ -529,16 +535,23 @@ it('keeps a Codex consultation on hold through the real host until the same goal
     await vi.waitFor(async () => expect((await current()).runs[0]).toMatchObject({ status: 'paused', sourcePaused: true }));
     const held = await current();
     const runId = held.runs[0]!.id;
+    const thread = async () => (await host.observeTeam!({ action: 'readSupervisorThread', workspaceId,
+      conversation: source })).supervisorThread?.entries;
+    expect(await thread()).toEqual([{ id: runId, goal: objective, supervisor: held.supervisor, linked: 'goal',
+      status: 'paused', sourceState: 'paused' }]);
     const resume = () => host.observeTeam!({ action: 'resume', workspaceId, revision: held.revision, runId });
     await expect(resume()).rejects.toThrow();
     await host.setHookPrivacy({ labelsOnly: true });
     status = 'active';
+    await expect(thread()).rejects.toThrow();
     await expect(resume()).rejects.toThrow();
     expect((await current()).runs[0]).toMatchObject({ status: 'paused', sourcePaused: true });
     await host.setHookPrivacy({ labelsOnly: false });
     await resume();
     await vi.waitFor(async () => expect((await current()).runs[0]).toMatchObject({ id: runId, status: 'completed',
       steps: [{ status: 'completed', text: 'The check is complete.' }] }));
+    expect(await thread()).toEqual([{ id: runId, goal: objective, supervisor: held.supervisor, linked: 'goal',
+      status: 'completed', answer: 'The check is complete.' }]);
     expect(teamAsk).toHaveBeenCalledTimes(1);
   } finally {
     teamAsk.mockReset();
@@ -702,9 +715,54 @@ it('uses an open Observe queue refresh to wake its subscribed Team feed before t
       { source: { ...source, goalId }, goal: 'Check the final result', supervisor: saved.supervisor },
       { source: { ...source, itemId: 'event-2' }, goal: 'Write a short report', supervisor: saved.supervisor },
     ]);
+    const thread = (id: string) => host.observeTeam!({ action: 'readSupervisorThread', workspaceId: id, conversation: source });
+    const entries = (await thread(workspaceId)).supervisorThread?.entries;
+    expect(entries).toMatchObject([
+      { linked: 'goal', goal: 'Check the final result', position: 1 },
+      { linked: 'prompt', goal: 'Write a short report', position: 2 },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain(goalId);
+    expect(JSON.stringify(entries)).not.toContain('Already waiting');
+    await expect(thread(otherId)).rejects.toThrow();
     const otherPolicy = await host.observeTeam!({ action: 'policy', workspaceId: otherId });
     expect(JSON.stringify(otherPolicy)).not.toContain(threadId);
     expect(teamAsk).toHaveBeenCalledTimes(asks);
     expect(fetch).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
+});
+
+it('opens a Team conversation only while Claude Code is watched in its own workspace and privacy permits it', async () => {
+  const root = await realpath(await temporary()), home = path.join(root, 'home'), project = path.join(root, 'project');
+  const other = path.join(root, 'other'), threadId = randomUUID();
+  const sessions = path.join(home, '.claude', 'projects', 'project');
+  await mkdir(sessions, { recursive: true }); await mkdir(project); await mkdir(other);
+  const journal = path.join(sessions, threadId + '.jsonl');
+  const original = JSON.stringify({ sessionId: threadId, timestamp: '2026-11-08T00:00:00.000Z', type: 'assistant',
+    cwd: project, message: { content: 'Private transcript', stop_reason: 'end_turn' } }) + '\n';
+  await writeFile(journal, original);
+  const runtime = await createAgentHost({ kind: 'bridge', version: 'test', dataDirectory: path.join(root, 'data'), homeDirectory: home,
+    importHome: home, env: { EXTALIA_SECRET_STORE: 'memory', PATH: '' }, observationIntervalMs: 60_000 });
+  const { host } = runtime;
+  try {
+    const workspaceId = await observeWorkspace(host, project, 'Conversation');
+    const otherId = await observeWorkspace(host, other, 'Unrelated');
+    const scan = await host.scanImports(['claude-code']);
+    const state = await host.observeImports(scan.scanId, [scan.sessions[0]!.id]);
+    const conversation = { sourceId: 'claude-code', sessionId: state.sessions[0]!.id, threadId } as const;
+    await pausedTeam(host, workspaceId);
+    const policy = () => host.observeTeam!({ action: 'policy', workspaceId, threadFor: conversation });
+    const read = (id = workspaceId) => host.observeTeam!({ action: 'readSupervisorThread', workspaceId: id, conversation });
+    const saved = await policy();
+    expect(saved.supervisorThreads).toBe(true);
+    const goal = 'Review these changes';
+    await host.observeTeam!({ action: 'submit', workspaceId, routeKey: saved.routeKey!, conversation, id: randomUUID(), goal });
+    const snapshot = await read();
+    expect(snapshot.supervisorThread?.entries).toMatchObject([{ goal, position: 1, status: 'queued' }]);
+    expect(JSON.stringify(snapshot)).not.toContain('Private transcript');
+    await expect(read(otherId)).rejects.toThrow();
+    await host.setHookPrivacy({ labelsOnly: true });
+    expect((await policy()).supervisorThreads).toBeUndefined();
+    await expect(read()).rejects.toThrow();
+    expect(await readFile(journal, 'utf8')).toBe(original);
   } finally { await runtime.close(); }
 });

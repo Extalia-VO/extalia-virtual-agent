@@ -1,8 +1,8 @@
-import type { AgentHostApi, PromptQueueStatus, SessionSummary, TeamPolicy } from '@extalia/platform';
+import { validTeamFeedSource, type AgentHostApi, type PromptQueueStatus, type SessionSummary, type TeamFeedSource, type TeamPolicy } from '@extalia/platform';
 import { hasQueuedFileTag } from '../chat/promptQueueModel';
 import { canSubmitTeamGoal, hasRunningRun, policiesEqual } from './ObserveTeam';
 import type { CodexNativeQueueControl } from './observedCodexNativeQueueModel';
-import { submitWithReceipt } from './teamAdmission';
+import { sameTeamConversation, submitWithReceipt } from './teamAdmission';
 import { validTeamGoal } from './observeTeamGoals';
 
 export type NativeDestination = {
@@ -16,7 +16,9 @@ export interface SupervisorDestination {
   workspaceId: string;
   policy: TeamPolicy;
   routeKey?: string;
+  conversation?: TeamFeedSource;
   onInspect: () => void;
+  onThread?: () => void;
 }
 
 export interface ObserveDestinations {
@@ -29,6 +31,27 @@ export type DirectOutcome = 'accepted' | 'paused' | 'failed' | 'unknown';
 
 export function supervisorIdentity(team: SupervisorDestination): string {
   return JSON.stringify([team.workspaceId, team.policy.supervisor, team.policy.workers, team.routeKey]);
+}
+
+export function boundSupervisorDestination(session: SessionSummary, destination?: SupervisorDestination): SupervisorDestination | undefined {
+  if (!destination || !session.workspaceId || destination.workspaceId !== session.workspaceId) return undefined;
+  if (destination.conversation === undefined && destination.onThread === undefined) return destination;
+  const conversation = destination.conversation;
+  const matchesSession = validTeamFeedSource(conversation)
+    && session.control === 'observed'
+    && session.observation?.sourceId === conversation.sourceId
+    && session.id === conversation.sessionId
+    && session.observation.nativeSessionId === conversation.threadId
+    && session.observation.watching && session.observation.status === 'watching'
+    && !session.pendingApprovalId;
+  if (matchesSession && destination.routeKey) return destination;
+  const { conversation: _conversation, onThread: _onThread, ...unbound } = destination;
+  return unbound;
+}
+
+export function revealSupervisorDelivery(target: Pick<SupervisorDestination, 'onInspect' | 'onThread'>, outcome: DirectOutcome): void {
+  if (target.onThread && (outcome === 'accepted' || outcome === 'paused')) target.onThread();
+  else target.onInspect();
 }
 
 export function defaultToSupervisor(target: SupervisorDestination | undefined, draft: string, attachments: number): boolean {
@@ -75,7 +98,9 @@ export async function submitSupervisorGoal(agents: AgentHostApi, target: Supervi
   current: () => boolean): Promise<DirectOutcome> {
   const rpc = agents.observeTeam;
   const goal = text.trim();
-  if (!rpc || hasQueuedFileTag(text) || !validTeamGoal(text) || !target.policy.supervisor || !current()) return 'failed';
+  const conversation = target.conversation;
+  if (!rpc || hasQueuedFileTag(text) || !validTeamGoal(text) || !target.policy.supervisor || !current()
+    || (conversation !== undefined && (!validTeamFeedSource(conversation) || !target.routeKey))) return 'failed';
   let submitted = false;
   try {
     const workspaceId = target.workspaceId;
@@ -86,12 +111,15 @@ export async function submitSupervisorGoal(agents: AgentHostApi, target: Supervi
       if (!current() || agents.observeTeam !== rpc) return 'failed';
       submitted = true;
       const { snapshot: after, reconciled } = await submitWithReceipt(rpc.bind(agents),
-        { action: 'submit', workspaceId, routeKey: target.routeKey, id, goal }, () => current() && agents.observeTeam === rpc);
+        { action: 'submit', workspaceId, routeKey: target.routeKey, id, goal, ...(conversation && { conversation }) },
+        () => current() && agents.observeTeam === rpc);
       if (reconciled) return after.activity?.paused ? 'paused' : 'accepted';
       if (after.workspaceId !== workspaceId || after.admission?.id !== id) return 'unknown';
       if (after.admission.state === 'rejected') return 'failed';
       if (after.admission.state !== 'accepted' || after.routeKey !== target.routeKey
-        || !policiesEqual(after, target.policy) || !after.activity) return 'unknown';
+        || !policiesEqual(after, target.policy) || typeof after.activity?.paused !== 'boolean'
+        || !sameTeamConversation(after.admission.conversation, conversation)
+        || after.admission.source !== undefined) return 'unknown';
       return after.activity.paused ? 'paused' : 'accepted';
     }
     const before = await rpc.call(agents, { action: 'read', workspaceId });

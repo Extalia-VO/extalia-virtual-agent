@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { MESSAGES, type Language } from '../../../i18n';
+import { MESSAGES, officeInteriorText, type Language } from '../../../i18n';
 import { getOfficeFps, subscribeOfficeFps } from './renderStats';
 import { getGraphicsPreference, getGraphicsProfile, setGraphicsPreference, subscribeRenderBudget, type GraphicsPreference } from './renderBudget';
 import './officeRenderStats.css';
@@ -23,4 +23,15 @@ export function OfficeRenderStats({ language }: { language: Language }) {
       <option value="light">{graphics.light}</option>
     </select>
   </div>;
+}
+
+const floorNames = {
+  1: 'Workforce & Shared Facilities',
+  2: 'Leadership, Collaboration & Knowledge',
+  3: 'Intelligence & Multi-Engine',
+} as const;
+
+export function OfficeFloorLabel({ language, floor }: { language: Language; floor: keyof typeof floorNames }) {
+  const name = officeInteriorText(language, floorNames[floor]);
+  return <div className="floor-label"><strong>F{floor}</strong><span>{name}</span></div>;
 }

@@ -36,17 +36,30 @@
   text-overflow: ellipsis;
 }
 
-.team-auto-follow-mirror {
+.team-auto-follow-mirror,
+.team-auto-follow-match {
   display: grid;
   gap: 4px;
 }
 
-.team-auto-follow-mirroring {
+.team-auto-follow-mirroring,
+.team-auto-follow-matching {
   color: var(--accent);
 }
 
 .team-auto-follow-mode {
   margin-block: 4px;
+  margin-inline-end: 6px;
+  max-width: 100%;
   white-space: normal;
   text-align: start;
+}
+
+.team-auto-follow-match .observe-team-toggle {
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.team-auto-follow-match .observe-team-toggle input {
+  margin-block-start: 2px;
 }

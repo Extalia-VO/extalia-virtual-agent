@@ -23,7 +23,8 @@ function validFeedSources(sources: readonly TeamFeedSource[]): boolean {
 /** An extra worker may be available in the new policy. Only explicitly selected
  * entries receive the additional grant, even if the old team could still run. */
 export function teamRecipientReview(snapshot: ObserveTeamSnapshot, draft: TeamPolicy) {
-  const { queue, queuePaused, queueFeedReview, sourceFeeds, sourceFeedMirror, sourceGoalFeed, routeKey, workspaceId, revision, runtimes } = snapshot;
+  const { queue, queuePaused, queueFeedReview, sourceFeeds, sourceFeedMirror, sourceGoalFeed, sourceFeedMatching,
+    routeKey, workspaceId, revision, runtimes } = snapshot;
   const supervisor = draft.supervisor;
   if (!idle(snapshot) || !supervisor || !workspaceId?.trim() || !routeKey?.trim() || !Number.isSafeInteger(revision)
     || revision < 0 || revision >= Number.MAX_SAFE_INTEGER || !Array.isArray(queue) || queue.length > MAX_TEAM_QUEUED_GOALS
@@ -41,7 +42,7 @@ export function teamRecipientReview(snapshot: ObserveTeamSnapshot, draft: TeamPo
   const saving = !samePolicy(snapshot, draft);
   const evidence = JSON.stringify([workspaceId, routeKey, revision, snapshot.supervisor, snapshot.workers,
     snapshot.defaultForObserve === true, queue, queuePaused, supervisor, draft.workers, draft.defaultForObserve === true,
-    queueFeedReview === true && [sourceFeeds, sourceFeedMirror === true, sourceGoalFeed === true]]);
+    queueFeedReview === true && [sourceFeeds, sourceFeedMirror === true, sourceGoalFeed === true, sourceFeedMatching === true]]);
   return { evidence, candidates, feeds, saving };
 }
 
@@ -86,7 +87,7 @@ export function confirmsQueueRecipients(before: ObserveTeamSnapshot, after: Obse
     const expectedFeeds = sameTeamRecipients(before, destination) ? before.sourceFeeds!
       : review.feeds.filter(feed => request.retainFeeds?.some(source => sameFeed(feed.source, source)));
     if (after.queueFeedReview !== true || after.sourceFeedMirror !== before.sourceFeedMirror
-      || after.sourceGoalFeed !== before.sourceGoalFeed
+      || after.sourceGoalFeed !== before.sourceGoalFeed || after.sourceFeedMatching !== before.sourceFeedMatching
       || !validTeamFeedRows(currentFeeds) || currentFeeds.length !== expectedFeeds.length
       || !expectedFeeds.every(feed => currentFeeds.some(current => sameTeamFeedSettings(feed, current)))) return false;
   }

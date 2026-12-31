@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PromptQueues, type PromptQueueTarget } from '../src/promptQueue.js';
-import type { PromptQueueChange } from '@extalia/platform';
+import type { PromptAttachment, PromptQueueChange, PromptSupervisorOutcome, PromptSupervisorRoute, TeamFeedSource } from '@extalia/platform';
 
 const cleanups: Array<() => Promise<void>> = [];
 async function waitFor(check: () => boolean | Promise<boolean>) {
@@ -432,5 +432,234 @@ describe('PromptQueues', () => {
     fixture.queues.wake('session-1');
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(callbacks).toBe(1);
+  });
+
+  describe('supervisor transfer', () => {
+    const route: PromptSupervisorRoute = { workspaceId: 'ws-alpha', routeKey: 'a'.repeat(64) };
+    const conversation: TeamFeedSource = { sourceId: 'codex', sessionId: 'session-1', threadId: 'thread-1' };
+    const sampleAttachment: PromptAttachment = { id: 'att_0123456789abcdef01234567', kind: 'text', mimeType: 'text/plain', name: 'note.txt', size: 12 };
+
+    async function makeSupervisor(
+      prepare: (
+        sessionId: string,
+        route: PromptSupervisorRoute,
+        conversation: TeamFeedSource,
+        item: { id: string; text: string },
+        verify: boolean,
+      ) => (() => Promise<PromptSupervisorOutcome>) | undefined,
+    ) {
+      const prepared: Array<{ sessionId: string; route: PromptSupervisorRoute; conversation: TeamFeedSource; item: { id: string; text: string }; verify: boolean }> = [];
+      let steerCalls = 0;
+      const fixture = await make({
+        pollIntervalMs: 0,
+        resolveAttachments: async (_id, ids) => ids.length ? [sampleAttachment] : [],
+        prepareSupervisorTransfer: (sessionId, r, conv, item, verify) => {
+          prepared.push({ sessionId, route: r, conversation: conv, item, verify });
+          return prepare(sessionId, r, conv, item, verify);
+        },
+      });
+      fixture.target.supportsAttachments = true;
+      fixture.target.steering = { identity: 'live-turn', async send() { steerCalls++; return 'sent'; } };
+      return { ...fixture, prepared, get steerCalls() { return steerCalls; } };
+    }
+
+    it('moves only one eligible plain paused prompt to the supervisor, keeps neighbors paused and never dispatches natively', async () => {
+      const fixture = await makeSupervisor(() => async () => 'accepted');
+      const first = (await fixture.change({ action: 'add', text: 'first neighbor', attachmentIds: [] })).items[0]!;
+      const middle = (await fixture.change({ action: 'add', text: 'move this prompt', attachmentIds: [] })).items[1]!;
+      const last = (await fixture.change({ action: 'add', text: 'last neighbor', attachmentIds: [] })).items[2]!;
+      const before = await fixture.queues.status('session-1');
+      expect(before.canMoveToSupervisor).toBe(true);
+      expect(before.supervisorMove).toBeUndefined();
+
+      const moved = await fixture.change({ action: 'moveToSupervisor', itemId: middle.id, route, conversation });
+      expect(moved.paused).toBe(true);
+      expect(moved.supervisorMove).toEqual({ itemId: middle.id, outcome: 'accepted' });
+      expect(moved.items.map(item => item.id)).toEqual([first.id, last.id]);
+      expect(moved.items.every(item => item.state === 'pending' && Array.isArray(item.attachments) && item.attachments.length === 0)).toBe(true);
+      expect((await fixture.queues.status('session-1')).supervisorMove).toBeUndefined();
+      expect(fixture.prepared).toEqual([{ sessionId: 'session-1', route, conversation, item: { id: middle.id, text: 'move this prompt' }, verify: false }]);
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.steerCalls).toBe(0);
+    });
+
+    it('restores pending on rejected supervisor transfer without native dispatch', async () => {
+      const fixture = await makeSupervisor(() => async () => 'rejected');
+      const item = (await fixture.change({ action: 'add', text: 'rejected move', attachmentIds: [] })).items[0]!;
+
+      const moved = await fixture.change({ action: 'moveToSupervisor', itemId: item.id, route, conversation });
+      expect(moved.paused).toBe(true);
+      expect(moved.supervisorMove).toEqual({ itemId: item.id, outcome: 'rejected' });
+      expect(moved.items).toMatchObject([{ id: item.id, state: 'pending', text: 'rejected move', attachments: [] }]);
+      expect(moved.items[0]!.supervisorTransfer).toBeUndefined();
+      const raw = JSON.parse(await readFile(path.join(fixture.root, 'state', 'prompt-queues.json'), 'utf8'));
+      expect(raw.queues[0].items[0].state).toBe('pending');
+      expect(raw.queues[0].items[0].supervisorTransfer).toBeUndefined();
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.steerCalls).toBe(0);
+    });
+
+    it('refuses missing explicit attachments, non-empty attachments, unpaused, non-persistent and unapproved moves before reserving', async () => {
+      let allow = false;
+      const fixture = await makeSupervisor(() => allow ? async () => 'accepted' : undefined);
+      const legacy = (await fixture.change({ action: 'add', text: 'legacy without attachments' })).items[0]!;
+      const withFile = (await fixture.change({ action: 'add', text: 'has file', attachmentIds: [sampleAttachment.id] })).items[1]!;
+      const eligible = (await fixture.change({ action: 'add', text: 'explicit plain', attachmentIds: [] })).items[2]!;
+
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: legacy.id, route, conversation })).rejects.toThrow();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: withFile.id, route, conversation })).rejects.toThrow();
+      expect(fixture.prepared).toHaveLength(0);
+
+      // Unapproved by policy callback returning undefined.
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: eligible.id, route, conversation })).rejects.toThrow();
+      expect(fixture.prepared).toHaveLength(1);
+      expect((await fixture.queues.status('session-1')).items.find(item => item.id === eligible.id)?.state).toBe('pending');
+
+      // Unpaused queue advertises capability for pause hints, but still refuses the move until paused.
+      allow = true;
+      await fixture.change({ action: 'pause', paused: false });
+      const active = await fixture.queues.status('session-1');
+      expect(active.paused).toBe(false);
+      expect(active.canMoveToSupervisor).toBe(true);
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: eligible.id, route, conversation })).rejects.toThrow(/pause/i);
+      expect(fixture.prepared).toHaveLength(1);
+
+      // Non-persistent queue.
+      await fixture.change({ action: 'pause', paused: true });
+      fixture.target.persist = false;
+      expect((await fixture.queues.status('session-1')).canMoveToSupervisor).toBeUndefined();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: eligible.id, route, conversation })).rejects.toThrow();
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.steerCalls).toBe(0);
+    });
+
+    it('rejects malformed or forged moveToSupervisor and verifySupervisor actions', async () => {
+      const fixture = await makeSupervisor(() => async () => 'accepted');
+      const item = (await fixture.change({ action: 'add', text: 'guarded prompt', attachmentIds: [] })).items[0]!;
+
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: item.id, route: { workspaceId: 'ws-alpha', routeKey: 'a'.repeat(64), extra: true } as unknown as PromptSupervisorRoute, conversation })).rejects.toThrow();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: item.id, route: { workspaceId: '', routeKey: 'a'.repeat(64) }, conversation })).rejects.toThrow();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: item.id, route, conversation: { ...conversation, sourceId: 'forged' as TeamFeedSource['sourceId'] } })).rejects.toThrow();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: item.id, route, conversation: { ...conversation, extra: 1 } as unknown as TeamFeedSource })).rejects.toThrow();
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: 'missing-id', route, conversation })).rejects.toThrow();
+      await expect(fixture.change({ action: 'verifySupervisor', itemId: item.id, conversation })).rejects.toThrow();
+      expect(fixture.prepared).toHaveLength(0);
+      expect((await fixture.queues.status('session-1')).items).toMatchObject([{ id: item.id, state: 'pending' }]);
+      expect(fixture.calls).toEqual([]);
+    });
+
+    it('serializes concurrent moveToSupervisor mutations and rejects stale revisions', async () => {
+      let entered = false, release!: (outcome: PromptSupervisorOutcome) => void;
+      const gate = new Promise<PromptSupervisorOutcome>(resolve => { release = resolve; });
+      const fixture = await makeSupervisor(() => async () => { entered = true; return gate; });
+      const item = (await fixture.change({ action: 'add', text: 'race target', attachmentIds: [] })).items[0]!;
+      const neighbor = (await fixture.change({ action: 'add', text: 'keep me', attachmentIds: [] })).items[1]!;
+      const before = await fixture.queues.status('session-1');
+
+      const first = fixture.queues.change('session-1', { revision: before.revision, action: 'moveToSupervisor', itemId: item.id, route, conversation });
+      await waitFor(() => entered);
+      await expect(fixture.queues.change('session-1', { revision: before.revision, action: 'moveToSupervisor', itemId: item.id, route, conversation })).rejects.toThrow('changed');
+      await expect(fixture.queues.change('session-1', { revision: before.revision, action: 'delete', itemId: item.id })).rejects.toThrow('changed');
+      release('accepted');
+      const result = await first;
+      expect(result.supervisorMove).toEqual({ itemId: item.id, outcome: 'accepted' });
+      expect(result.items.map(entry => entry.id)).toEqual([neighbor.id]);
+      expect(result.paused).toBe(true);
+      expect(fixture.prepared).toHaveLength(1);
+      expect(fixture.calls).toEqual([]);
+    });
+
+    it('persists unknown marker across restart, verifies without resubmitting and preserves unknown unless accepted', async () => {
+      let next: () => Promise<PromptSupervisorOutcome> = async () => { throw new Error('Lost Team response'); };
+      const fixture = await makeSupervisor(() => next);
+      const targetItem = (await fixture.change({ action: 'add', text: 'uncertain move', attachmentIds: [] })).items[0]!;
+      const neighbor = (await fixture.change({ action: 'add', text: 'neighbor stays paused', attachmentIds: [] })).items[1]!;
+
+      const unknown = await fixture.change({ action: 'moveToSupervisor', itemId: targetItem.id, route, conversation });
+      expect(unknown.paused).toBe(true);
+      expect(unknown.supervisorMove).toEqual({ itemId: targetItem.id, outcome: 'unknown' });
+      expect(unknown.items[0]).toMatchObject({ id: targetItem.id, state: 'unknown', supervisorTransfer: route });
+      const file = path.join(fixture.root, 'state', 'prompt-queues.json');
+      expect(JSON.parse(await readFile(file, 'utf8')).queues[0].items[0]).toMatchObject({ state: 'unknown', supervisorTransfer: route });
+
+      const restored = await fixture.restart();
+      const afterRestart = await restored.status('session-1');
+      expect(afterRestart.paused).toBe(true);
+      expect(afterRestart.supervisorMove).toBeUndefined();
+      expect(afterRestart.items[0]).toMatchObject({ id: targetItem.id, state: 'unknown', supervisorTransfer: route });
+
+      next = async () => 'unknown';
+      const stillUnknown = await fixture.change({ action: 'verifySupervisor', itemId: targetItem.id, conversation });
+      expect(stillUnknown.supervisorMove).toEqual({ itemId: targetItem.id, outcome: 'unknown' });
+      expect(stillUnknown.items[0]).toMatchObject({ id: targetItem.id, state: 'unknown', supervisorTransfer: route });
+
+      next = async () => 'rejected';
+      const ambiguousRejected = await fixture.change({ action: 'verifySupervisor', itemId: targetItem.id, conversation });
+      expect(ambiguousRejected.supervisorMove).toEqual({ itemId: targetItem.id, outcome: 'rejected' });
+      expect(ambiguousRejected.items[0]).toMatchObject({ id: targetItem.id, state: 'unknown', supervisorTransfer: route });
+
+      next = async () => { throw new Error('Receipt check failed'); };
+      const failedVerify = await fixture.change({ action: 'verifySupervisor', itemId: targetItem.id, conversation });
+      expect(failedVerify.supervisorMove).toEqual({ itemId: targetItem.id, outcome: 'unknown' });
+      expect(failedVerify.items[0]).toMatchObject({ id: targetItem.id, state: 'unknown', supervisorTransfer: route });
+
+      next = async () => 'accepted';
+      const accepted = await fixture.change({ action: 'verifySupervisor', itemId: targetItem.id, conversation });
+      expect(accepted.paused).toBe(true);
+      expect(accepted.supervisorMove).toEqual({ itemId: targetItem.id, outcome: 'accepted' });
+      expect(accepted.items.map(item => item.id)).toEqual([neighbor.id]);
+      expect(accepted.items[0]!.state).toBe('pending');
+      expect(fixture.prepared.map(call => call.verify)).toEqual([false, true, true, true, true]);
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.steerCalls).toBe(0);
+    });
+
+    it('allows generic acknowledge to clear an unknown supervisor transfer after inspection', async () => {
+      const fixture = await makeSupervisor(() => async () => 'unknown');
+      const targetItem = (await fixture.change({ action: 'add', text: 'ack after inspect', attachmentIds: [] })).items[0]!;
+      const neighbor = (await fixture.change({ action: 'add', text: 'remaining neighbor', attachmentIds: [] })).items[1]!;
+
+      await fixture.change({ action: 'moveToSupervisor', itemId: targetItem.id, route, conversation });
+      const acked = await fixture.change({ action: 'acknowledge', itemId: targetItem.id });
+      expect(acked.paused).toBe(true);
+      expect(acked.items.map(item => item.id)).toEqual([neighbor.id]);
+      expect(acked.items[0]!.state).toBe('pending');
+      expect(fixture.calls).toEqual([]);
+    });
+
+    it('refuses moveToSupervisor at receipt capacity before reserving or calling back, preserving all receipts until acknowledged', async () => {
+      const fixture = await makeSupervisor(() => async () => 'unknown');
+      for (let i = 0; i < 20; i++) {
+        await fixture.change({ action: 'add', text: `sent-${i}`, attachmentIds: [] });
+        fixture.target.ready = true;
+        await fixture.change({ action: 'pause', paused: false });
+        fixture.queues.wake('session-1');
+        await waitFor(async () => (await fixture.queues.status('session-1')).items.filter(item => item.state === 'sent').length === i + 1);
+        await fixture.change({ action: 'pause', paused: true });
+      }
+      const added = await fixture.change({ action: 'add', text: 'move after capacity', attachmentIds: [] });
+      const pending = added.items.find(item => item.state === 'pending')!;
+      const sentIdsBefore = added.items.filter(item => item.state === 'sent').map(item => item.id);
+      expect(sentIdsBefore).toHaveLength(20);
+      expect(added.canMoveToSupervisor).toBeUndefined();
+
+      const file = path.join(fixture.root, 'state', 'prompt-queues.json');
+      const diskBefore = await readFile(file, 'utf8');
+      await expect(fixture.change({ action: 'moveToSupervisor', itemId: pending.id, route, conversation })).rejects.toThrow(/receipt/i);
+      expect(fixture.prepared).toHaveLength(0);
+      expect(await readFile(file, 'utf8')).toBe(diskBefore);
+
+      const unchanged = await fixture.queues.status('session-1');
+      expect(unchanged.items.filter(item => item.state === 'sent').map(item => item.id)).toEqual(sentIdsBefore);
+      expect(unchanged.items.find(item => item.id === pending.id)).toMatchObject({ state: 'pending', text: 'move after capacity', attachments: [] });
+
+      const afterAck = await fixture.change({ action: 'acknowledge', itemId: sentIdsBefore[0]! });
+      expect(afterAck.canMoveToSupervisor).toBe(true);
+      const moved = await fixture.change({ action: 'moveToSupervisor', itemId: pending.id, route, conversation });
+      expect(moved.supervisorMove).toEqual({ itemId: pending.id, outcome: 'unknown' });
+      expect(moved.items.filter(item => item.state === 'sent').map(item => item.id)).toEqual(sentIdsBefore.slice(1));
+      expect(moved.items.find(item => item.id === pending.id)).toMatchObject({ state: 'unknown', supervisorTransfer: route });
+      expect(fixture.prepared).toHaveLength(1);
+    });
   });
 });

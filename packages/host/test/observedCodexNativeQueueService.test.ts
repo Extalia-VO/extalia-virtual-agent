@@ -580,6 +580,112 @@ describe('paired goal controls from a linked consultation', () => {
   });
 });
 
+describe('completing a linked Codex goal from Team', () => {
+  const createdAt = 1_700_000_120;
+  const link = { sourceId: 'codex', sessionId: ID, threadId: THREAD, codexCreatedAt: createdAt } as const;
+  const objective = 'Finish the reviewed task';
+  const items = [{ id: 'source-one', text: 'Keep pending prompt', nonTextItems: 0, editable: true }];
+  const owner = (status: 'active' | 'paused' | 'complete' | 'blocked' | 'usageLimited' | 'budgetLimited',
+    patch: Partial<CodexNativeOwnerResult> = {}): CodexNativeOwnerResult => ({
+    items, goal: { objective, status, codexCreatedAt: createdAt }, ownerRevision: `${status}-rev`, ...patch,
+  });
+  const live = () => true;
+
+  it.each(['active', 'paused'] as const)('completes one verified %s goal once while preserving the queue', async initial => {
+    const f = await writableFixture();
+    f.readOwner.mockResolvedValue(owner(initial));
+    const before = await f.service.status(ID);
+    const completed = owner('complete');
+    f.mutate.mockResolvedValueOnce(completed);
+    const send = () => f.service.controlLinkedGoal(link, objective, 'complete', before.revision!, createdAt, live);
+    expect(await send()).toBe('confirmed');
+    expect(f.mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: THREAD }),
+      { action: 'completeGoal', objective, codexCreatedAt: createdAt, revision: before.revision }, `${initial}-rev`, expect.any(Function));
+    f.readOwner.mockResolvedValue(completed);
+    expect(await send()).toBe('changed');
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unpinned, mismatched, truncated, non-writable or non-active/paused goals before dispatch', async () => {
+    const f = await writableFixture();
+    f.readOwner.mockResolvedValue(owner('active'));
+    const { revision } = await f.service.status(ID);
+    const unpinned = { sourceId: 'codex' as const, sessionId: ID, threadId: THREAD };
+    for (const source of [unpinned, { ...link, codexCreatedAt: createdAt + 1 }, { ...link, sourceId: 'claude-code' as const },
+      { ...unpinned, itemId: 'prompt' }, { ...link, threadId: 'other' }]) {
+      expect(await f.service.controlLinkedGoal(source, objective, 'complete', revision!, createdAt, live)).toBe('changed');
+    }
+    for (const [goal, stamp, rev, current] of [
+      ['other', createdAt, revision!, live],
+      [` ${objective}`, createdAt, revision!, live],
+      [objective, createdAt + 1, revision!, live],
+      [objective, 0, revision!, live],
+      [objective, createdAt, '0'.repeat(64), live],
+      [objective, createdAt, revision!, () => false],
+    ] as const) {
+      expect(await f.service.controlLinkedGoal(link, goal, 'complete', rev, stamp, current)).toBe('changed');
+    }
+    for (const stale of [
+      owner('active', { goal: { objective: ` ${objective} `, status: 'active', codexCreatedAt: createdAt } }),
+      owner('active', { truncated: true }),
+      owner('active', { goal: { objective, status: 'active', codexCreatedAt: createdAt, truncated: true } }),
+      owner('active', { ownerRevision: 'other-rev' }),
+      owner('complete'),
+      owner('blocked'),
+      owner('usageLimited'),
+      owner('budgetLimited'),
+      owner('active', { goal: null }),
+    ]) {
+      f.readOwner.mockResolvedValueOnce(stale);
+      expect(await f.service.controlLinkedGoal(link, objective, 'complete', revision!, createdAt, live)).toBe('changed');
+    }
+    f.allow(false);
+    expect(await f.service.controlLinkedGoal(link, objective, 'complete', revision!, createdAt, live)).toBe('changed');
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['still active', owner('active', { ownerRevision: 'next-rev' })],
+    ['paused readback', owner('paused', { ownerRevision: 'next-rev' })],
+    ['cleared goal', owner('complete', { goal: null, ownerRevision: 'next-rev' })],
+    ['replaced stamp', owner('complete', { goal: { objective, status: 'complete', codexCreatedAt: createdAt + 1 } })],
+    ['changed text', owner('complete', { goal: { objective: `${objective} `, status: 'complete', codexCreatedAt: createdAt } })],
+    ['truncated goal', owner('complete', { goal: { objective, status: 'complete', codexCreatedAt: createdAt, truncated: true } })],
+    ['changed queue', owner('complete', { items: [] })],
+    ['truncated queue', owner('complete', { truncated: true })],
+    ['unchanged revision', owner('complete', { ownerRevision: 'active-rev' })],
+    ['lost reply', new CodexNativeMutationError('unknown')],
+    ['generic failure', new Error('dropped')],
+  ] as const)('returns unknown without retry on %s', async (_label, outcome) => {
+    const f = await writableFixture();
+    f.readOwner.mockResolvedValue(owner('active'));
+    const before = await f.service.status(ID);
+    if (outcome instanceof Error) f.mutate.mockRejectedValueOnce(outcome);
+    else f.mutate.mockResolvedValueOnce(outcome);
+    expect(await f.service.controlLinkedGoal(link, objective, 'complete', before.revision!, createdAt, live)).toBe('unknown');
+    expect(await f.service.controlLinkedGoal(link, objective, 'complete', before.revision!, createdAt, live)).toBe('changed');
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each(['workspace', 'auth', 'owner', 'privacy'] as const)('fails closed when %s changes during completion', async change => {
+    const f = await writableFixture(), pending = deferred<CodexNativeOwnerResult>();
+    f.readOwner.mockResolvedValue(owner('active'));
+    const before = await f.service.status(ID);
+    let inScope = true;
+    f.mutate.mockReturnValueOnce(pending.promise);
+    const completion = f.service.controlLinkedGoal(link, objective, 'complete', before.revision!, createdAt, () => inScope);
+    await vi.waitFor(() => expect(f.mutate).toHaveBeenCalledOnce());
+    if (change === 'workspace') inScope = false;
+    if (change === 'auth') f.allow(false);
+    if (change === 'owner') f.change({ ...f.source(), sourceFingerprint: 'replaced-owner' });
+    if (change === 'privacy') { f.privacy(true); f.service.invalidatePrivacy(); }
+    await expect(f.mutate.mock.calls[0]![3]()).resolves.toBe(false);
+    pending.resolve(owner('complete'));
+    expect(await completion).toBe('unknown');
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+});
+
 describe('withdrawing one linked pending Codex prompt', () => {
   const source = { sourceId: 'codex', sessionId: ID, threadId: THREAD, itemId: 'source-one' } as const;
   const goal = 'original waiting text';

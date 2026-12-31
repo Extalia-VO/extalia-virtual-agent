@@ -203,7 +203,7 @@ immediately, and partial scans retry after 30 seconds while the panel is active.
 
 Save the selection separately from sending a goal. Changing the supervisor
 requires the current run to finish or stop. Earlier results keep their original
-identities. Saving a team never redirects ordinary messages to that team.
+identities. New text defaults to the team only with the explicit opt-in below.
 
 For an unpinned session, the composer shows the available destinations. Plain
 text can enter an active Codex turn's queue when the exact server authorizes
@@ -237,6 +237,54 @@ default text destination. Existing drafts, attachments, pinned sessions
 and explicit destinations keep their targets. Changing the selected agents
 resets the opt-in in the editor. A change to saved permissions blocks a
 draft bound to the earlier team until the user chooses a destination.
+
+The **Supervisor** tab in a watched Codex, Antigravity or Claude Code
+conversation shows composer consultations and Team tasks linked to that
+conversation. Linked prompts and goals carry separate labels. Queue
+positions count the entire workspace. Show the last observed reason when
+the original goal paused or a source check interrupted a consultation.
+A failed check can mean that the source changed or became unavailable.
+The tab reads Team state without polling a provider or resuming work.
+Composer admission opens the tab, including when the Team queue is paused. Each
+message starts a separate consultation. Prior turns and provider transcripts
+are never added to the prompt. The tab shows position in the workspace
+queue, review holds, the active worker and the final supervisor answer.
+Use **Inspect team** for controls and individual steps.
+
+The host checks the watched session, source, native thread and workspace
+on each read. A private digest binds the receipt and follows the request
+through queue promotion and restart. Its lifetime follows the existing
+queue and five recent workspace runs. Existing source links also qualify
+when the provider, session and native thread match exactly. An item with
+both bindings appears once. Recovering a failed or interrupted composer
+request carries the original conversation binding to the new queue ID. Unbound history stays in Team.
+Automatic matching skips items belonging to another conversation, and
+manually linking to a different conversation ends the original binding.
+No messages are inserted into the native app by this view.
+
+### Moving a waiting Extalia message to the supervisor
+
+Pause the editable **Extalia queue** in an unpinned watched conversation.
+Select a waiting text message, review its text and the exact supervisor and
+workers, then confirm the move. The destination follows the saved workspace
+policy. Team can run the consultation immediately, or leave it waiting when
+its own queue is paused. The Supervisor tab in the same conversation shows
+the result. Other local messages stay paused. The source application's queue
+and transcript remain unchanged.
+
+Only plain text with an explicit empty attachment list can move. The host
+rejects legacy file references, commands, changed revisions or recipients,
+unavailable conversations and conflicting deliveries. The Bridge requires
+Team administration authority for both admission and receipt checks.
+
+The outbox reserves the original item before Team admission. A confirmed
+admission removes it locally. A refusal retains the pending message.
+Uncertain delivery holds the queue across restarts. **Check receipt** uses
+the original workspace, route, message ID, text and conversation even after
+a team change. It never resends. If no receipt can be verified, inspect
+the original Team history before acknowledging the local item.
+
+### Supervisor routing and receipts
 
 The workspace shortcut reads the latest run status and queue count without
 probing providers or transferring goal text. Both the Team form and composer
@@ -533,6 +581,16 @@ against the same thread, goal, budget and raw pending queue. A later read
 can show the same goal as complete after a lost reply, but cannot attest
 which client completed it. Do not replay the confirmation. No clear or
 replacement is needed. Existing linked work follows native terminal status.
+
+A completed Team consultation shows the source goal status separately
+when the selected session, goal identity and exact objective still match.
+Claude Code and Antigravity remain read-only here. For Codex, the latest
+consultation for that goal can also open the completion review beside
+the final supervisor answer. Require an idle Team and no waiting row
+for the same goal. Pin both revisions, recheck the source on the host
+and consume the reviewed Team revision before writing. Leave the run,
+recipients and queue intact. A lost confirmation requires a fresh read
+of the original session and never triggers an automatic retry.
 
 Claude Code supplies goal status through its session journal. A manual clear
 removes the objective. An evaluated success marks it complete and a failed

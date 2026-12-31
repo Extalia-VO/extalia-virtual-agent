@@ -1,4 +1,4 @@
-import { Html } from '@react-three/drei';
+import { OfficeLabel } from '../OfficeLabel';
 import { cloneElement, isValidElement, type CSSProperties, type ReactNode, type ReactElement } from 'react';
 import type { Point3 } from '../layout';
 import { useInteriorText } from './FurnishedFloorContext';
@@ -27,7 +27,7 @@ export function SceneLabel({ children, position, center = false, style }: {
   children: ReactNode; position: Point3; center?: boolean; style?: CSSProperties;
 }) {
   const translate = useInteriorText();
-  return <Html position={position} center={center} style={{ pointerEvents: 'none', ...style }} zIndexRange={[10, 0]}>
+  return <OfficeLabel position={position} center={center} style={{ pointerEvents: 'none', ...style }} zIndexRange={[10, 0]}>
     {translateChildren(children, translate)}
-  </Html>;
+  </OfficeLabel>;
 }

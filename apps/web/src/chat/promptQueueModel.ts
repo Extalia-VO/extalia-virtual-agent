@@ -1,6 +1,8 @@
 import {
-  ATTACHMENT_ID_PATTERN, IMAGE_MIME_TYPES, MAX_PROMPT_ATTACHMENTS, normalizePromptAttachmentIds,
-  type AgentHostApi, type AttachmentPreview, type ImageMimeType, type PromptAttachment, type PromptQueueChange, type PromptQueueItem, type PromptQueueStatus,
+  ATTACHMENT_ID_PATTERN, IMAGE_MIME_TYPES, MAX_PROMPT_ATTACHMENTS, eligibleSupervisorPrompt, normalizePromptAttachmentIds,
+  validPromptSupervisorRoute, validTeamFeedSource,
+  type AgentHostApi, type AttachmentPreview, type ImageMimeType, type PromptAttachment, type PromptQueueChange,
+  type PromptQueueItem, type PromptQueueStatus, type PromptSupervisorOutcome, type PromptSupervisorRoute, type TeamFeedSource,
 } from '@extalia/platform';
 import { fileToBase64, planAttachments } from './attachments';
 import { presentUserMessage } from './messagePresentation';
@@ -25,6 +27,7 @@ export interface PromptQueueView {
   delivery?: 'submitting' | 'accepted' | 'unknown' | 'failed';
   deliveryItemId?: string;
 }
+export type PromptSupervisorResult = PromptSupervisorOutcome | 'stale' | 'failed';
 export interface PromptQueueDrag { sessionId: string; revision: string; item: PromptQueueItem }
 type Change = PromptQueueChange extends infer T ? T extends PromptQueueChange ? Omit<T, 'revision'> : never : never;
 const attachmentIds = (attachments?: PromptAttachment[]) => attachments?.map(attachment => attachment.id) ?? [];
@@ -32,11 +35,22 @@ const sameAttachments = (attachments: PromptAttachment[] | undefined, ids: strin
   (attachments?.length ?? 0) === ids.length && ids.every((id, index) => attachments![index]!.id === id);
 const confirmedAttachments = (attachments: PromptAttachment[] | undefined, ids: string[] | undefined) =>
   ids === undefined ? attachments === undefined : attachments !== undefined && sameAttachments(attachments, ids);
+const sameRoute = (left?: PromptSupervisorRoute, right?: PromptSupervisorRoute) =>
+  left === undefined ? right === undefined
+    : !!right && left.workspaceId === right.workspaceId && left.routeKey === right.routeKey;
+const neighborsUnmodified = (before: PromptQueueStatus, after: PromptQueueStatus, itemId: string) => {
+  const left = before.items.filter(current => current.id !== itemId);
+  const right = after.items.filter(current => current.id !== itemId);
+  return left.length === right.length && left.every((current, index) => sameItem(right[index], current));
+};
+const hasInFlightOrUnknown = (status?: PromptQueueStatus) =>
+  !!status?.items.some(item => item.state === 'unknown' || item.state === 'sending');
 const validAttachment = (file: PromptAttachment) => !!file && typeof file.id === 'string' && ATTACHMENT_ID_PATTERN.test(file.id)
   && typeof file.name === 'string' && !!file.name.trim() && typeof file.mimeType === 'string'
   && Number.isSafeInteger(file.size) && file.size >= 0 && ['image', 'text', 'file'].includes(file.kind);
 const sameItem = (left: PromptQueueItem | undefined, right: PromptQueueItem) => !!left && left.id === right.id
   && left.text === right.text && left.state === right.state && left.createdAt === right.createdAt
+  && sameRoute(left.supervisorTransfer, right.supervisorTransfer)
   && (left.attachments === undefined) === (right.attachments === undefined)
   && sameAttachments(left.attachments, attachmentIds(right.attachments));
 export const hasQueuedFileTag = (text: string) => /\[Attached file:/i.test(text);
@@ -58,10 +72,14 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
     if (!status || status.sessionId !== sessionId || typeof status.revision !== 'string' || !status.revision && (status.supported || !Array.isArray(status.items) || status.items.length > 0)
       || typeof status.supported !== 'boolean' || typeof status.paused !== 'boolean'
       || status.canSteer !== undefined && typeof status.canSteer !== 'boolean'
+      || status.canMoveToSupervisor !== undefined && status.canMoveToSupervisor !== true
+      || status.supervisorMove !== undefined && (!status.supervisorMove || typeof status.supervisorMove.itemId !== 'string'
+        || !status.supervisorMove.itemId || !['accepted', 'rejected', 'unknown'].includes(status.supervisorMove.outcome))
       || status.supportsAttachments !== undefined && typeof status.supportsAttachments !== 'boolean'
       || !Number.isSafeInteger(status.maxTextLength) || status.maxTextLength < 1 || !Array.isArray(status.items)
       || status.items.some(item => !item || typeof item.id !== 'string' || !item.id || typeof item.text !== 'string'
         || !['pending', 'sending', 'sent', 'unknown'].includes(item.state) || typeof item.createdAt !== 'string'
+        || item.supervisorTransfer !== undefined && (item.state !== 'unknown' || !validPromptSupervisorRoute(item.supervisorTransfer))
         || item.attachments !== undefined && (!Array.isArray(item.attachments) || item.attachments.length > MAX_PROMPT_ATTACHMENTS
           || item.attachments.some(file => !validAttachment(file)) || new Set(attachmentIds(item.attachments)).size !== item.attachments.length))
       || new Set(status.items.map(item => item.id)).size !== status.items.length) throw new Error('Invalid queue status');
@@ -108,6 +126,7 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
   }
   async function change(input: Change, guard: (status: PromptQueueStatus) => boolean = () => true, accepted?: (status: PromptQueueStatus) => void, requireSupported = true, settleSubmission = false) {
     if (!writable(requireSupported)) return false;
+    const isSupervisor = input.action === 'moveToSupervisor' || input.action === 'verifySupervisor';
     const revision = view.status!.revision, ticket = ++epoch;
     const current = () => active && ticket === epoch && !view.disabled;
     let dispatched = false;
@@ -127,12 +146,12 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
       const result = validate(await api.changePromptQueue!(sessionId, { ...input, revision } as PromptQueueChange));
       const stillCurrent = current();
       if (stillCurrent) receive(result);
-      if (stillCurrent || settleSubmission || input.action === 'edit') accepted?.(result);
+      if (stillCurrent || settleSubmission || input.action === 'edit' || isSupervisor) accepted?.(result);
       return stillCurrent || settleSubmission;
     } catch {
-      const unknown = settleSubmission && dispatched;
+      const unknown = (settleSubmission || isSupervisor) && dispatched;
       if (current()) update({ ...view, phase: 'error', notice: unknown ? 'unknown' : 'failed' });
-      if (unknown) update({ ...view, delivery: 'unknown' });
+      if (settleSubmission && unknown) update({ ...view, delivery: 'unknown' });
       return false;
     }
     finally {
@@ -303,6 +322,68 @@ export function createPromptQueueControl(api: AgentHostApi, sessionId: string) {
     acknowledge(item: PromptQueueItem) {
       if (!['sent', 'unknown'].includes(item.state) || !sameItem(view.status?.items.find(current => current.id === item.id), item)) return Promise.resolve();
       return change({ action: 'acknowledge', itemId: item.id }, status => sameItem(status.items.find(current => current.id === item.id), item), undefined, false);
+    },
+    async moveToSupervisor(item: PromptQueueItem, route: PromptSupervisorRoute, conversation: TeamFeedSource,
+      extraGuard?: (status: PromptQueueStatus) => boolean): Promise<PromptSupervisorResult> {
+      if (!writable() || view.edit || !view.status?.paused || !view.status.canMoveToSupervisor
+        || hasInFlightOrUnknown(view.status)
+        || !validPromptSupervisorRoute(route) || !validTeamFeedSource(conversation)
+        || !eligibleSupervisorPrompt(item) || !pendingItem(item)) return 'stale';
+      let outcome: PromptSupervisorOutcome | undefined;
+      let expected: PromptQueueStatus | undefined;
+      const changed = await change(
+        { action: 'moveToSupervisor', itemId: item.id, route: { workspaceId: route.workspaceId, routeKey: route.routeKey }, conversation: { ...conversation } },
+        status => {
+          const ok = status.paused && status.canMoveToSupervisor === true
+            && !hasInFlightOrUnknown(status)
+            && sameItem(status.items.find(current => current.id === item.id), item)
+            && eligibleSupervisorPrompt(status.items.find(current => current.id === item.id)!)
+            && (!extraGuard || extraGuard(status));
+          if (ok) expected = status;
+          return ok;
+        },
+        result => {
+          const direct = result.supervisorMove?.itemId === item.id ? result.supervisorMove.outcome : undefined;
+          const row = result.items.find(current => current.id === item.id);
+          const consistent = !!expected && result.revision !== expected.revision && result.paused
+            && neighborsUnmodified(expected, result, item.id);
+          if (consistent && direct === 'accepted' && !row) outcome = 'accepted';
+          else if (consistent && direct === 'rejected' && row && sameItem(row, item)) outcome = 'rejected';
+          else if (direct === 'unknown' && row?.state === 'unknown' && sameRoute(row.supervisorTransfer, route)) outcome = 'unknown';
+          else outcome = 'unknown';
+        },
+      );
+      if (outcome) return outcome;
+      return view.notice === 'stale' ? 'stale' : view.notice === 'unknown' ? 'unknown' : changed ? 'unknown' : 'failed';
+    },
+    async verifySupervisor(item: PromptQueueItem, conversation: TeamFeedSource,
+      extraGuard?: (status: PromptQueueStatus) => boolean): Promise<PromptSupervisorResult> {
+      const route = item.supervisorTransfer;
+      if (!writable() || view.edit || !view.status?.paused || item.state !== 'unknown'
+        || !route || !validPromptSupervisorRoute(route) || !validTeamFeedSource(conversation)
+        || !sameItem(view.status.items.find(current => current.id === item.id), item)) return 'stale';
+      let outcome: PromptSupervisorOutcome | undefined;
+      let expected: PromptQueueStatus | undefined;
+      const changed = await change(
+        { action: 'verifySupervisor', itemId: item.id, conversation: { ...conversation } },
+        status => {
+          const ok = status.paused
+            && sameItem(status.items.find(current => current.id === item.id), item)
+            && (!extraGuard || extraGuard(status));
+          if (ok) expected = status;
+          return ok;
+        },
+        result => {
+          const direct = result.supervisorMove?.itemId === item.id ? result.supervisorMove.outcome : undefined;
+          const row = result.items.find(current => current.id === item.id);
+          const consistent = !!expected && result.revision !== expected.revision && result.paused
+            && neighborsUnmodified(expected, result, item.id);
+          if (consistent && direct === 'accepted' && !row) outcome = 'accepted';
+          else outcome = 'unknown';
+        },
+      );
+      if (outcome) return outcome;
+      return view.notice === 'stale' ? 'stale' : view.notice === 'unknown' ? 'unknown' : changed ? 'unknown' : 'failed';
     },
     /** Explicit user inspection may unlock a lost local response, never a host receipt. */
     canAllowRetry,

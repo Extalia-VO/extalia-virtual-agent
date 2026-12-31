@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { MAX_TEAM_FEED_KEYS, MAX_TEAM_SOURCE_FEEDS, projectTeamFeedMirror, teamFeedKey, teamFeedSnapshot, teamGoalFeedSnapshot, teamPolicyRetainsGoal, validTeamFeedSource,
+import { MAX_TEAM_FEED_KEYS, MAX_TEAM_SOURCE_FEEDS, projectTeamFeedMirror, sameTeamRecipients, teamFeedKey, teamFeedSnapshot,
+  teamGoalFeedSnapshot, teamPolicyRetainsGoal, teamQueueGoalLink, teamSourceText, validTeamFeedSource, validTeamHandoffText,
   type ObservedCodexNativeGoal, type ObservedCodexNativeQueueStatus, type TeamFeedSource, type TeamPolicy, type TeamQueuedGoal, type TeamSourceLink } from '@extalia/platform';
 
 export interface SavedSourceFeed {
@@ -8,6 +9,7 @@ export interface SavedSourceFeed {
   seen: string[];
   mirror?: true;
   goalsOnly?: true;
+  matchWaiting?: true;
 }
 
 export function feedSourceKey({ sourceId, sessionId, threadId }: TeamFeedSource): string {
@@ -34,8 +36,9 @@ export function validSavedSourceFeeds(feeds: unknown, routeKey: string): feeds i
   const sources = new Set<string>();
   for (const feed of feeds) {
     if (!feed || typeof feed !== 'object' || Array.isArray(feed)
-      || Object.keys(feed).sort().join(',') !== ('goalsOnly' in feed ? 'goalsOnly,routeKey,seen,source'
-        : 'mirror' in feed ? 'mirror,routeKey,seen,source' : 'routeKey,seen,source')
+      || Object.keys(feed).some(key => !['source', 'routeKey', 'seen', 'mirror', 'goalsOnly', 'matchWaiting'].includes(key))
+      || ('goalsOnly' in feed && 'mirror' in feed)
+      || ('matchWaiting' in feed && feed.matchWaiting !== true)
       || ('goalsOnly' in feed && feed.goalsOnly !== true)
       || ('mirror' in feed && feed.mirror !== true)
       || feed.routeKey !== routeKey || !validTeamFeedSource(feed.source) || !Array.isArray(feed.seen) || feed.seen.length > MAX_TEAM_FEED_KEYS
@@ -87,6 +90,37 @@ export function projectFeedRows(queue: TeamQueuedGoal[], policy: TeamPolicy, fee
 }
 
 type FeedSnapshot = NonNullable<ReturnType<typeof teamFeedSnapshot>>;
+
+/** The caller admits candidates from a complete feed snapshot, then repeats
+ * this decision on a fresh read. Normalized text alone cannot establish a link. */
+export function matchingFeedRow(queue: readonly TeamQueuedGoal[],
+  policy: TeamPolicy & { conversationKeys?: Record<string, string> }, feed: SavedSourceFeed,
+  { key, source, goal }: FeedSnapshot['candidates'][number], status?: ObservedCodexNativeQueueStatus): TeamQueuedGoal | undefined {
+  if (!feed.matchWaiting || !status || !validTeamHandoffText(goal) || feedSourceKey(source) !== feedSourceKey(feed.source)
+    || teamFeedKey(source) !== key || teamSourceText(source, status) !== goal) return;
+  const rows = queue.filter(row => row.goal === goal);
+  const row = rows[0];
+  if (!row || rows.length !== 1 || row.source !== undefined || !sameTeamRecipients(policy, row)) return;
+
+  // Identical text in another conversation is not a grant to link its prompt.
+  const origin = policy.conversationKeys?.[row.id];
+  if (origin && origin !== feedKeyDigest(feedSourceKey(source))) return;
+
+  // Include ineligible lookalikes (e.g. attachments) when checking ambiguity.
+  // A goals-only subscription has no authority over the prompt queue.
+  if (!feed.goalsOnly) {
+    const prompts = status.items.filter(item => item.text.trim() === goal);
+    if (source.itemId !== undefined) {
+      if (status.goal?.objective.trim() === goal || prompts.length !== 1 || prompts[0]?.id !== source.itemId
+        || prompts[0].text !== goal) return;
+      return row;
+    }
+    if (prompts.length) return;
+  }
+  if (source.itemId !== undefined) return;
+  const target = teamQueueGoalLink(row, source.sourceId, status);
+  if (target?.kind === 'link' && target.status === 'active' && teamFeedKey(target.source) === key) return row;
+}
 
 export function sameFeedSnapshot(before: FeedSnapshot, after: FeedSnapshot | undefined): boolean {
   return !!after && before.keys.length === after.keys.length && before.candidates.length === after.candidates.length

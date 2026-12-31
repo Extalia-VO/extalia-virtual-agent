@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "extalia-core"
-version = "0.4.449"
+version = "0.4.456"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "extalia-daemon"
-version = "0.4.449"
+version = "0.4.456"
 dependencies = [
  "extalia-core",
  "reqwest",

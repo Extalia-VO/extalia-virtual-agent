@@ -66,7 +66,7 @@ export function TeamRecipientReview({ t, snapshot, draft, review, disabled, titl
       <strong>{copy.feedHeading}</strong>
       <p className="observe-team-muted">{copy.recipientFeedScope}</p>
       <ul className="observe-team-queue-list">
-        {feeds.map(({ source, mirror, full, goalsOnly }, index) => {
+        {feeds.map(({ source, mirror, full, goalsOnly, matchWaiting }, index) => {
           const name = sourceLabel(source.sourceId);
           const checked = feedSelected(source);
           return <li key={JSON.stringify(source)}>
@@ -78,6 +78,7 @@ export function TeamRecipientReview({ t, snapshot, draft, review, disabled, titl
             </label>
             <small>{confirming && !checked ? copy.recipientFeedStop
               : goalsOnly ? copy.feedGoalsFollowing : mirror ? copy.feedMirroring : copy.feedStart}</small>
+            {matchWaiting && (!confirming || checked) && <small>{copy.feedMatching}</small>}
             {full && (!confirming || checked) && <small>{copy.feedFull}</small>}
           </li>;
         })}

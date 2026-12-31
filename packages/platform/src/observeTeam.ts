@@ -1,3 +1,4 @@
+import type { PromptQueueItem, PromptSupervisorRoute } from './promptQueue.js';
 import { utf8Bytes } from './utf8Bytes.js';
 import type { ObservedCodexNativeQueueStatus } from './observedCodexNativeQueue.js';
 
@@ -52,6 +53,8 @@ export interface TeamSourceFeed {
   mirror?: true;
   /** Follow identified goals independently, without importing or editing prompts. */
   goalsOnly?: true;
+  /** Link a newly observed item only to a unique, exact waiting Team row. */
+  matchWaiting?: true;
   full?: true;
 }
 
@@ -434,6 +437,21 @@ export function validTeamHandoffTarget(input: unknown): input is TeamHandoffTarg
     : target.sourceId === 'antigravity' && validId(target.model) && keys === 'model,sessionId,sourceId,threadId';
 }
 
+export function validPromptSupervisorRoute(value: unknown): value is PromptSupervisorRoute {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).sort().join(',') !== 'routeKey,workspaceId') return false;
+  const { workspaceId, routeKey } = value as PromptSupervisorRoute;
+  return typeof workspaceId === 'string' && !!workspaceId && workspaceId.length <= 200
+    && workspaceId === workspaceId.trim() && !workspaceId.includes('\0')
+    && typeof routeKey === 'string' && /^[a-f0-9]{64}$/.test(routeKey);
+}
+
+/** An absent attachment list can represent a legacy file reference. */
+export function eligibleSupervisorPrompt(item: PromptQueueItem): boolean {
+  return item.state === 'pending' && item.supervisorTransfer === undefined
+    && Array.isArray(item.attachments) && !item.attachments.length && validTeamHandoffText(item.text);
+}
+
 export function validTeamHandoffText(text: string): boolean {
   return typeof text === 'string' && !!text && text === text.trim() && text.length <= 8000
     && !/\0|^[/!]|\[\s*attached\s+file\s*:/iu.test(text) && utf8Bytes(text) <= 16 * 1024;
@@ -456,8 +474,9 @@ export function teamHandoffGrant(goal: string, sourceId: TeamSourceLink['sourceI
 
 export interface TeamPromptSyncPlan {
   source: TeamFeedSource;
-  /** Existing IDs mean link only. Their absence requires a reviewed append grant. */
-  entries: { itemId: string; goal: string; nativeId?: string }[];
+  /** Existing IDs link in place. A paired Claude transfer must explicitly
+   * acknowledge removal from Team because pending journal IDs are synthetic. */
+  entries: { itemId: string; goal: string; nativeId?: string; move?: true }[];
   append?: { target: TeamHandoffTarget; revision: string };
 }
 
@@ -490,12 +509,15 @@ export function teamPromptSyncPlan(snapshot: ObserveTeamSnapshot, sourceId: Team
         || snapshot.heldPrompts?.some(held => overlapsTeamSource(held.item.source, link))
         || runs.some(run => run.status === 'completed' && run.goal === goal && overlapsTeamSource(run.source, link))) continue;
       plan.entries.push({ itemId, goal, nativeId: row.id });
-    } else if (snapshot.queuePromptAppend && sourceId !== 'claude-code') {
+    } else if (sourceId === 'claude-code' ? snapshot.queueClaudeMoveSync : snapshot.queuePromptAppend) {
       const grant = teamHandoffGrant(goal, sourceId, status);
       if (!grant) continue;
       plan.append = grant;
-      plan.entries.push({ itemId, goal });
-      additions++;
+      if (sourceId === 'claude-code') plan.entries.push({ itemId, goal, move: true });
+      else {
+        plan.entries.push({ itemId, goal });
+        additions++;
+      }
     }
   }
   if (!plan.entries.length || (selected && (selected.size !== plan.entries.length || status.items.length + additions > 50))) return;
@@ -677,6 +699,21 @@ export interface TeamEditReceipt {
   beforeHash: string | null;
   afterHash: string;
 }
+/** A scoped text consultation. No provider transcript or worker payload. */
+export interface TeamThreadEntry {
+  id: string;
+  /** A native link in the watched conversation. Provider identifiers stay on the host. */
+  linked?: 'goal' | 'prompt';
+  /** Evidence at the time Team paused or interrupted this consultation. */
+  sourceState?: 'paused' | TeamSourceLimit | 'changed' | TeamSourceOutcome;
+  goal: string;
+  supervisor: TeamTarget;
+  status: TeamRun['status'] | 'queued';
+  position?: number;
+  review?: true;
+  worker?: TeamTarget;
+  answer?: string;
+}
 export interface TeamRun {
   source?: TeamSourceLink;
   sourceChanged?: boolean;
@@ -704,6 +741,29 @@ export interface TeamRun {
   steps: TeamStep[];
   error?: 'permission' | 'runtime' | 'limit' | 'response';
 }
+/** A final consultation is evidence to review. Only the source can report
+ * its own outcome, and only the newest consultation for that goal can close it. */
+export function teamGoalResult(snapshot: ObserveTeamSnapshot, run: TeamRun, sourceId: TeamSourceLink['sourceId'] | undefined,
+  status?: ObservedCodexNativeQueueStatus): { state: Exclude<ReturnType<typeof linkedTeamGoalState>, 'changed'>; sourceRevision?: string } | undefined {
+  const { source, goal } = run;
+  if (run.status !== 'completed' || run.sourceChanged || run.sourceOutcome || run.sourceLimit || run.sourcePaused
+    || run.error || run.editPaths || run.applying || run.undone || !identifiedTeamGoal(source) || source.sourceId !== sourceId
+    || !exactQueuedGoalText(source, goal) || status?.goal?.objective !== goal) return;
+  const state = linkedTeamGoalState(source, goal, status);
+  if (state === 'changed') return;
+  const last = run.steps.at(-1);
+  const supervisor = run.recipients?.supervisor;
+  if (sourceId !== 'codex' || !snapshot.codexGoalCompletion || state !== 'active' && state !== 'paused'
+    || !supervisor || !last || last.role !== 'supervisor' || last.status !== 'completed' || !last.text?.trim()
+    || last.id !== supervisor.id || last.model !== supervisor.model || snapshot.queueHandoff
+    || snapshot.runs.some(item => item.status === 'running' || item.status === 'paused')
+    || snapshot.runs.find(item => overlapsTeamSource(item.source, source))?.id !== run.id
+    || snapshot.queue?.some(item => overlapsTeamSource(item.source, source))
+    || status.writeEnabled !== true || typeof status.revision !== 'string' || !/^[a-f0-9]{64}$/.test(status.revision)
+    || !teamFeedSnapshot({ sourceId, sessionId: source.sessionId, threadId: source.threadId }, status)) return { state };
+  return { state, sourceRevision: status.revision };
+}
+
 export function teamCodexGoalControl(run: TeamRun, status?: ObservedCodexNativeQueueStatus) {
   if (!run.source || run.sourceChanged || run.sourceOutcome || run.sourceLimit || run.applying || run.editPaths || !run.recipients?.supervisor
     || status?.writeEnabled !== true || typeof status.revision !== 'string' || !/^[a-f0-9]{64}$/.test(status.revision)
@@ -732,12 +792,14 @@ export interface ObserveTeamSnapshot extends TeamPolicy {
   sourceFeeds?: TeamSourceFeed[];
   sourceFeedMirror?: true;
   sourceGoalFeed?: true;
+  sourceFeedMatching?: true;
   queueGoalLink?: true;
   queueGoalCreate?: true;
   queuePromptLink?: true;
   queuePromptAppend?: true;
-  /** Per-request acknowledgement, never a replay authorization. */
-  promptSyncReceipt?: { linkedIds: string[]; outcome: 'confirmed' | 'changed' | 'unknown' };
+  queueClaudeMoveSync?: true;
+  /** Confirmed prefix in plan order, split by effect. Never replay a receipt. */
+  promptSyncReceipt?: { linkedIds: string[]; movedIds?: string[]; outcome: 'confirmed' | 'changed' | 'unknown' };
   queueHandoffEnabled?: true;
   /** Exact native delivery evidence can clear this hold without another send. */
   queueHandoffRecovery?: true;
@@ -759,6 +821,9 @@ export interface ObserveTeamSnapshot extends TeamPolicy {
   /** The host can edit an exact linked Codex prompt or a paused Codex goal. */
   codexSourceEdit?: true;
   codexGoalControl?: true;
+  /** A separate, explicitly reviewed write from a finished supervisor consultation. */
+  codexGoalCompletion?: true;
+  goalCompletion?: { runId: string; sourceRevision: string; outcome: 'confirmed' | 'changed' | 'unknown' };
   queueSourceWithdrawal?: true;
   queueOrderSync?: true;
   codexOrderSync?: true;
@@ -783,7 +848,9 @@ export interface ObserveTeamSnapshot extends TeamPolicy {
   /** Stable across queue promotions. Changes with the saved policy and workspace scope. */
   routeKey?: string;
   activity?: TeamActivity;
-  admission?: { id: string; state: 'accepted' | 'rejected'; verifiedRoute?: string; source?: TeamSourceLink };
+  supervisorThreads?: true;
+  supervisorThread?: { conversation: TeamFeedSource; entries: TeamThreadEntry[] };
+  admission?: { conversation?: TeamFeedSource; id: string; state: 'accepted' | 'rejected'; verifiedRoute?: string; source?: TeamSourceLink };
   workspaceId?: string;
   discoveryPartial?: boolean;
   revision: number;
@@ -793,13 +860,16 @@ export interface ObserveTeamSnapshot extends TeamPolicy {
   queuePaused?: boolean;
 }
 export type ObserveTeamRequest = { workspaceId: string } & (
-  | { action: 'read' | 'refresh' | 'policy' }
+  | { action: 'read' | 'refresh' }
+  | { action: 'policy'; threadFor?: TeamFeedSource }
+  | { action: 'completeCodexGoal'; revision: number; runId: string; sourceRevision: string }
   | { action: 'controlCodexGoal'; intent: 'pause' | 'resume'; revision: number; runId: string; sourceRevision: string }
   | { action: 'save'; revision: number; policy: TeamPolicy }
   | { action: 'applyQueueRecipients'; revision: number; routeKey: string; itemIds: string[]; policy?: TeamPolicy; retainFeeds?: TeamFeedSource[] }
   | { action: 'start'; revision: number; goal: string; editPaths?: string[] }
-  | { action: 'submit'; source?: TeamSourceLink; routeKey: string; id: string; goal: string; includeQueue?: true }
-  | { action: 'receipt'; source?: TeamSourceLink; routeKey: string; id: string; goal: string }
+  | { action: 'readSupervisorThread'; conversation: TeamFeedSource }
+  | { action: 'submit'; conversation?: TeamFeedSource; source?: TeamSourceLink; routeKey: string; id: string; goal: string; includeQueue?: true }
+  | { action: 'receipt'; conversation?: TeamFeedSource; source?: TeamSourceLink; routeKey: string; id: string; goal: string }
   | { action: 'recoverGoal'; revision: number; runId: string }
   | { action: 'enqueue'; revision: number; goal: string }
   | { action: 'syncQueuedPrompts'; revision: number; plan: TeamPromptSyncPlan }
@@ -807,7 +877,8 @@ export type ObserveTeamRequest = { workspaceId: string } & (
   | { action: 'handoffQueued'; revision: number; itemId: string; target: TeamHandoffTarget; sourceRevision: string; goal: string }
   | { action: 'resolveQueuedHandoff'; revision: number; itemId: string }
   | { action: 'importSourceQueue'; revision: number; routeKey: string; entries: TeamSourceImport[] }
-  | { action: 'startSourceFeed'; revision: number; routeKey: string; source: TeamFeedSource; mirror?: true; goalsOnly?: true }
+  | { action: 'startSourceFeed'; revision: number; routeKey: string; source: TeamFeedSource; mirror?: true; goalsOnly?: true; matchWaiting?: true }
+  | { action: 'setSourceFeedMatching'; revision: number; routeKey: string; source: TeamFeedSource; matchWaiting: boolean }
   | { action: 'setSourceFeedMirror'; revision: number; routeKey: string; source: TeamFeedSource; mirror: boolean }
   | { action: 'stopSourceFeed'; revision: number; routeKey: string; source: TeamFeedSource }
   | { action: 'settleQueuedGoal'; revision: number; itemId: string; outcome: TeamSourceClosure['outcome'] }

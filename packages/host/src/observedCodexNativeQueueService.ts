@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { editableTeamCodexSource, linkedCodexGoalState, teamQueueGoalLink, validTeamFeedSource, validTeamSourceLink, validTeamHandoffTarget, type TeamFeedSource, type TeamHandoffTarget, teamHandoffGrant, validTeamHandoffText, withdrawableTeamSource, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
+import { editableTeamCodexSource, linkedCodexGoalState, linkedTeamGoalState, teamQueueGoalLink, validTeamFeedSource, validTeamSourceLink, validTeamHandoffTarget, type TeamFeedSource, type TeamHandoffTarget, teamHandoffGrant, validTeamHandoffText, withdrawableTeamSource, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { CODEX_NATIVE_GOAL_LIMIT, CodexNativeQueueError, readCodexNativeQueue, type CodexNativeQueueResult } from './codexNativeQueue.js';
 import { canReorderNativeQueue, checkedNativeMutation, codexOwnerContinuity, CodexNativeMutationError, mutateCodexNativeQueue, readCodexNativeQueueOwner,
   readCodexPendingHandoff, validCodexHandoffOperationId, type CodexNativeOwnerResult } from './codexNativeQueueOwner.js';
@@ -306,19 +306,39 @@ export class ObservedCodexNativeQueueService {
     }
   }
 
-  async controlLinkedGoal(source: TeamSourceLink, goal: string, intent: 'pause' | 'resume', revision: string,
+  async controlLinkedGoal(source: TeamSourceLink, goal: string, intent: 'pause' | 'resume' | 'complete', revision: string,
     createdAt: number, current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    const complete = intent === 'complete';
     if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || source.itemId !== undefined
-      || (intent !== 'pause' && intent !== 'resume') || !Number.isSafeInteger(createdAt) || createdAt <= 0
-      || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || !current()) return 'changed';
-    const before = await this.status(source.sessionId, { fresh: true });
-    if (!current() || before.writeEnabled !== true || before.revision !== revision || before.goal?.codexCreatedAt !== createdAt
-      || linkedCodexGoalState(source, goal, before) !== (intent === 'pause' ? 'active' : 'paused')) return 'changed';
+      || (intent !== 'pause' && intent !== 'resume' && !complete) || !Number.isSafeInteger(createdAt) || createdAt <= 0
+      || (complete && source.codexCreatedAt !== createdAt)
+      || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) return 'changed';
+    let revoked = false;
+    const active = () => {
+      revoked ||= !current();
+      return !revoked;
+    };
+    const link = { ...source };
+    if (!active() || this.target(link.sessionId)?.threadId !== link.threadId) return 'changed';
+    const before = await this.status(link.sessionId, { fresh: true });
+    const state = linkedCodexGoalState(link, goal, before);
+    if (!active() || before.writeEnabled !== true || before.revision !== revision || before.goal?.codexCreatedAt !== createdAt
+      || (complete
+        ? (state !== 'active' && state !== 'paused') || before.goal?.objective !== goal || before.truncated || before.queueUnavailable || !Array.isArray(before.items)
+        : state !== (intent === 'pause' ? 'active' : 'paused'))) return 'changed';
+    const input: ObservedCodexNativeQueueMutation = complete
+      ? { action: 'completeGoal', objective: goal, codexCreatedAt: createdAt, revision }
+      : { action: intent === 'pause' ? 'pauseGoal' : 'resumeGoal', revision };
     try {
-      const after = await this.mutate(source.sessionId, { action: intent === 'pause' ? 'pauseGoal' : 'resumeGoal', revision }, current);
-      return current() && after.writeEnabled === true && !!after.revision && after.revision !== revision
-        && after.goal?.codexCreatedAt === createdAt && linkedCodexGoalState(source, goal, after) === (intent === 'pause' ? 'paused' : 'active')
-        ? 'confirmed' : 'unknown';
+      const after = await this.mutate(link.sessionId, input, active);
+      const verified = active() && after.state === 'ready' && after.sessionId === link.sessionId && after.threadId === link.threadId
+        && after.writeEnabled === true && !!after.revision && after.revision !== revision
+        && after.goal?.codexCreatedAt === createdAt
+        && (complete
+          ? linkedTeamGoalState(link, goal, after) === 'complete' && after.goal?.objective === goal
+            && !after.truncated && !after.queueUnavailable && JSON.stringify(after.items) === JSON.stringify(before.items)
+          : linkedCodexGoalState(link, goal, after) === (intent === 'pause' ? 'paused' : 'active'));
+      return verified ? 'confirmed' : 'unknown';
     } catch (error) {
       return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
     }

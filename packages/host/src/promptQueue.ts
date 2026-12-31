@@ -3,9 +3,11 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  ATTACHMENT_ID_PATTERN, IMAGE_MIME_TYPES, MAX_PROMPT_ATTACHMENTS, attachmentLimit, isCredentialFileName,
-  normalizeMimeType, normalizePromptAttachmentIds, sanitizeAttachmentName,
+  ATTACHMENT_ID_PATTERN, IMAGE_MIME_TYPES, MAX_PROMPT_ATTACHMENTS, attachmentLimit, eligibleSupervisorPrompt,
+  isCredentialFileName, normalizeMimeType, normalizePromptAttachmentIds, sanitizeAttachmentName,
+  validPromptSupervisorRoute, validTeamFeedSource, validTeamHandoffText,
   type ImageMimeType, type PromptAttachment, type PromptQueueChange, type PromptQueueItem, type PromptQueueStatus,
+  type PromptSupervisorOutcome, type PromptSupervisorRoute, type TeamFeedSource,
 } from '@extalia/platform';
 import { isNotFound, writeJsonAtomic } from './jsonStore.js';
 
@@ -27,6 +29,14 @@ interface Options {
   resolveAttachments?(id: string, ids: readonly string[], text: string): Promise<PromptAttachment[]>;
   restoreAttachments?(id: string, attachments: readonly PromptAttachment[]): void;
   discardAttachments?(id: string, ids: readonly string[], keepStaged: boolean): Promise<void>;
+  /** Synchronously checks supervisor policy and returns a one-shot commit/receipt closure; undefined refuses before reserving. */
+  prepareSupervisorTransfer?(
+    sessionId: string,
+    route: PromptSupervisorRoute,
+    conversation: TeamFeedSource,
+    item: { id: string; text: string },
+    verify: boolean,
+  ): (() => Promise<PromptSupervisorOutcome>) | undefined;
   /** A reserved dispatch settled; the caller can recheck its other host lifetimes. */
   onIdle?(): void;
   persist?<T>(write: () => Promise<T>): Promise<T>;
@@ -44,6 +54,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ATTACHMENT_TAG = /\[\s*attached\s+file\s*:/iu;
 const string = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0');
 const receipt = (item: PromptQueueItem) => item.state === 'sent' || item.state === 'unknown';
+const sameSupervisorRoute = (left?: PromptSupervisorRoute, right?: PromptSupervisorRoute) =>
+  left !== undefined && right !== undefined && left.workspaceId === right.workspaceId && left.routeKey === right.routeKey;
 const emptyRevision = (id: string, identity: string) => createHash('sha256').update(JSON.stringify([id, identity])).digest('hex');
 function trimReceipts(queue: Queue) {
   while (queue.items.filter(receipt).length > MAX_RECEIPTS) {
@@ -117,7 +129,12 @@ export class PromptQueues {
           || !UUID.test(queue.revision) || typeof queue.paused !== 'boolean' || !Array.isArray(queue.items) || queue.items.length > MAX_PENDING + MAX_RECEIPTS + 1 || queues.queues.has(queue.sessionId)) throw new Error();
         const ids = new Set<string>(), attachmentIds = new Set<string>();
         for (const item of queue.items) {
-          if (!item || typeof item !== 'object' || Object.keys(item).sort().join(',') !== (item.attachments === undefined ? 'createdAt,id,state,text' : 'attachments,createdAt,id,state,text')
+          if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error();
+          const hasTransfer = item.supervisorTransfer !== undefined;
+          const expectedKeys = hasTransfer
+            ? 'attachments,createdAt,id,state,supervisorTransfer,text'
+            : item.attachments === undefined ? 'createdAt,id,state,text' : 'attachments,createdAt,id,state,text';
+          if (Object.keys(item).sort().join(',') !== expectedKeys
             || !UUID.test(item.id) || ids.has(item.id) || !['pending', 'sending', 'sent', 'unknown'].includes(item.state)
             || !string(item.createdAt, 40) || !Number.isFinite(Date.parse(item.createdAt))) throw new Error();
           if (item.attachments !== undefined) {
@@ -126,6 +143,10 @@ export class PromptQueues {
               if (!storedAttachment(attachment) || attachmentIds.has(attachment.id)) throw new Error();
               attachmentIds.add(attachment.id);
             }
+          }
+          if (hasTransfer && (item.state !== 'unknown' || !validPromptSupervisorRoute(item.supervisorTransfer)
+            || !Array.isArray(item.attachments) || item.attachments.length > 0 || !validTeamHandoffText(item.text))) {
+            throw new Error();
           }
           if (!validText(item.text, MAX_TEXT, item.attachments?.length) || item.attachments !== undefined && ATTACHMENT_TAG.test(item.text)) throw new Error();
           ids.add(item.id); characters += item.text.length;
@@ -194,10 +215,22 @@ export class PromptQueues {
     if (queue && changed) { this.touch(queue); await this.save(); }
     return { queue, target, matched };
   }
-  private view(id: string, queue?: Queue, target?: PromptQueueTarget, matched = false): PromptQueueStatus {
+  private view(
+    id: string,
+    queue?: Queue,
+    target?: PromptQueueTarget,
+    matched = false,
+    supervisorMove?: PromptQueueStatus['supervisorMove'],
+  ): PromptQueueStatus {
     const supported = !this.closing && !this.failed && !!target?.available && matched;
+    const canMoveToSupervisor = supported && !!this.options.prepareSupervisorTransfer && !!target?.persist && !!queue?.persist
+      && !queue.items.some(item => item.state === 'sending' || item.state === 'unknown')
+      && queue.items.filter(receipt).length < MAX_RECEIPTS
+      && this.work.get(id)?.itemId === undefined;
     return { sessionId: id, revision: queue?.revision ?? '', supported, paused: queue?.paused ?? true,
       canSteer: supported && !!target?.steering && !queue?.items.some(item => item.state === 'sending' || item.state === 'unknown'),
+      ...(canMoveToSupervisor ? { canMoveToSupervisor: true as const } : {}),
+      ...(supervisorMove ? { supervisorMove } : {}),
       ...(target?.supportsAttachments ? { supportsAttachments: supported } : {}),
       ...(queue?.missingAttachmentItemId ? { missingAttachmentItemId: queue.missingAttachmentItemId } : {}),
       maxTextLength: target?.maxTextLength ?? MAX_TEXT, items: queue ? structuredClone(queue.items) : [],
@@ -209,6 +242,7 @@ export class PromptQueues {
 
   change(id: string, input: PromptQueueChange): Promise<PromptQueueStatus> {
     if (input?.action === 'steer') return this.steer(id, input);
+    if (input?.action === 'moveToSupervisor' || input?.action === 'verifySupervisor') return this.supervisorTransfer(id, input);
     const generation = this.generation(id);
     return this.serial(async () => {
       const { queue, target, matched } = await this.inspect(id, true);
@@ -264,6 +298,9 @@ export class PromptQueues {
         const index = queue.items.findIndex(item => item.id === input.itemId && (input.action === 'delete' ? item.state === 'pending' : receipt(item)));
         if (index < 0) throw new Error(input.action === 'delete' ? 'Only pending prompts can be deleted.' : 'Only sent or unknown local receipts can be acknowledged.');
         const item = queue.items[index]!;
+        if (input.action === 'acknowledge' && this.work.get(id)?.itemId === item.id) {
+          throw new Error('Wait for the current supervisor transfer check to finish before acknowledging.');
+        }
         if (item.state !== 'sent') discardedIds = item.attachments?.map(file => file.id);
         keepStaged = item.state === 'unknown'; // The source may already have received these paths.
         if (queue.missingAttachmentItemId === item.id) delete queue.missingAttachmentItemId;
@@ -366,6 +403,194 @@ export class PromptQueues {
         try { this.options.onIdle?.(); } catch { /* Detached host observer. */ }
       }
       this.wake(id);
+    }
+  }
+  private async supervisorTransfer(
+    id: string,
+    input: Extract<PromptQueueChange, { action: 'moveToSupervisor' | 'verifySupervisor' }>,
+  ): Promise<PromptQueueStatus> {
+    const verify = input.action === 'verifySupervisor';
+    const expectedKeys = verify ? 'action,conversation,itemId,revision' : 'action,conversation,itemId,revision,route';
+    if (!this.options.prepareSupervisorTransfer) throw new Error('Supervisor transfer is unavailable.');
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).sort().join(',') !== expectedKeys
+      || typeof input.revision !== 'string' || typeof input.itemId !== 'string' || !UUID.test(input.itemId)
+      || !validTeamFeedSource(input.conversation) || input.conversation.sessionId !== id
+      || (!verify && !validPromptSupervisorRoute(input.route))) {
+      throw new Error('Invalid supervisor transfer request.');
+    }
+    const conversation: TeamFeedSource = {
+      sourceId: input.conversation.sourceId,
+      sessionId: input.conversation.sessionId,
+      threadId: input.conversation.threadId,
+    };
+    const requestedRoute: PromptSupervisorRoute | undefined = verify
+      ? undefined
+      : { workspaceId: input.route.workspaceId, routeKey: input.route.routeKey };
+    const generation = this.generation(id);
+    let settle!: () => void;
+    const operation: Operation = { done: new Promise<void>(resolve => { settle = resolve; }), generation, retired: false, handed: false };
+    try {
+      const prepared = await this.serial(async () => {
+        if (!this.options.prepareSupervisorTransfer) throw new Error('Supervisor transfer is unavailable.');
+        const { queue, target, matched } = await this.inspect(id, true);
+        if (!queue || !matched || !target?.available || !target.persist || !queue.persist) {
+          throw new Error('The original persistent queue source is unavailable.');
+        }
+        if (!queue.paused) throw new Error('Pause this queue before moving a prompt to the supervisor.');
+        if (input.revision !== queue.revision) throw new Error('The prompt queue changed. Refresh before editing it.');
+        if (generation !== this.generation(id)) throw new Error('The queue was suspended. Refresh before continuing.');
+        if (this.work.get(id)?.itemId !== undefined) throw new Error('Wait for the current prompt queue operation to finish.');
+        if (verify) {
+          if (queue.items.some(entry => entry.state === 'sending' || (entry.state === 'unknown' && entry.id !== input.itemId))) {
+            throw new Error('Inspect and acknowledge other uncertain receipts, or wait for sending, before verifying.');
+          }
+        } else if (queue.items.some(entry => entry.state === 'sending' || entry.state === 'unknown')) {
+          throw new Error('Inspect and acknowledge the unknown receipt, or wait for sending, before moving.');
+        }
+        const item = queue.items.find(entry => entry.id === input.itemId);
+        let route: PromptSupervisorRoute;
+        if (verify) {
+          if (!item || item.state !== 'unknown' || !item.supervisorTransfer || !validPromptSupervisorRoute(item.supervisorTransfer)
+            || !Array.isArray(item.attachments) || item.attachments.length > 0 || !validTeamHandoffText(item.text)) {
+            throw new Error('Only an uncertain supervisor transfer can be verified.');
+          }
+          route = { workspaceId: item.supervisorTransfer.workspaceId, routeKey: item.supervisorTransfer.routeKey };
+        } else {
+          if (queue.items.filter(receipt).length >= MAX_RECEIPTS) {
+            throw new Error('Acknowledge an older receipt before moving a prompt to the supervisor.');
+          }
+          if (!item || !eligibleSupervisorPrompt(item) || item.text.length > target.maxTextLength) {
+            throw new Error('Only a pending plain-text prompt can move to the supervisor.');
+          }
+          route = requestedRoute!;
+        }
+        const transfer = this.options.prepareSupervisorTransfer(id, { ...route }, { ...conversation }, { id: item.id, text: item.text }, verify);
+        if (typeof transfer !== 'function') throw new Error('The supervisor declined this prompt transfer.');
+        if (!verify) {
+          item.state = 'unknown';
+          item.supervisorTransfer = { ...route };
+          this.touch(queue);
+          operation.itemId = item.id;
+          this.work.set(id, operation);
+          await this.save();
+        } else {
+          operation.itemId = item.id;
+          this.work.set(id, operation);
+        }
+        return { identity: queue.identity, route, itemId: item.id, transfer };
+      });
+      if (!verify) {
+        const preflight = await this.serial(async () => {
+          if (operation.retired || this.sealed) throw new Error('Prompt queue is unavailable or the host is closing.');
+          const { queue, target, matched } = this.closing
+            ? { queue: this.queues.get(id), target: undefined, matched: false }
+            : await this.inspect(id);
+          const item = queue?.items.find(entry => entry.id === prepared.itemId && entry.state === 'unknown'
+            && sameSupervisorRoute(entry.supervisorTransfer, prepared.route));
+          if (!queue || !item) {
+            if (this.work.get(id) === operation) this.work.delete(id);
+            return { ready: false as const, view: this.view(id, queue, target, matched, { itemId: prepared.itemId, outcome: 'rejected' }) };
+          }
+          if (this.closing || this.blocked.has(id) || !queue.paused || !target?.available
+            || !target.persist || !queue.persist || !matched || queue.identity !== prepared.identity
+            || operation.generation !== this.generation(id)) {
+            item.state = 'pending';
+            delete item.supervisorTransfer;
+            this.touch(queue);
+            await this.save();
+            if (this.work.get(id) === operation) this.work.delete(id);
+            return { ready: false as const, view: this.view(id, queue, target, matched, { itemId: prepared.itemId, outcome: 'rejected' }) };
+          }
+          operation.handed = true;
+          return { ready: true as const };
+        }, true);
+        if (!preflight.ready) return preflight.view;
+        // A queued suspend/close may run between preflight completion and this continuation.
+        // Keep this last generation/state check and the actual callback invocation synchronous.
+        const current = this.queues.get(id);
+        if (operation.retired || this.closing || this.blocked.has(id) || !current || !current.paused
+          || !current.persist || current.identity !== prepared.identity || operation.generation !== this.generation(id)) {
+          operation.handed = false;
+          return await this.serial(async () => {
+            if (operation.retired || this.sealed) throw new Error('Prompt queue is unavailable or the host is closing.');
+            const queue = this.queues.get(id);
+            const item = queue?.items.find(entry => entry.id === prepared.itemId && entry.state === 'unknown'
+              && sameSupervisorRoute(entry.supervisorTransfer, prepared.route));
+            if (queue && item) {
+              item.state = 'pending';
+              delete item.supervisorTransfer;
+              this.touch(queue);
+              await this.save();
+            }
+            if (this.work.get(id) === operation) this.work.delete(id);
+            const { queue: latest, target, matched } = this.closing
+              ? { queue: this.queues.get(id), target: undefined, matched: false }
+              : await this.inspect(id, true);
+            return this.view(id, latest, target, matched, { itemId: prepared.itemId, outcome: 'rejected' });
+          }, true);
+        }
+      } else {
+        const current = this.queues.get(id);
+        if (operation.retired || this.closing || this.blocked.has(id) || !current || !current.paused
+          || !current.persist || current.identity !== prepared.identity || operation.generation !== this.generation(id)) {
+          return await this.serial(async () => {
+            if (operation.retired || this.sealed) throw new Error('Prompt queue is unavailable or the host is closing.');
+            if (this.work.get(id) === operation) this.work.delete(id);
+            const { queue: latest, target, matched } = this.closing
+              ? { queue: this.queues.get(id), target: undefined, matched: false }
+              : await this.inspect(id, true);
+            return this.view(id, latest, target, matched, { itemId: prepared.itemId, outcome: 'unknown' });
+          }, true);
+        }
+        operation.handed = true;
+      }
+      let outcome: PromptSupervisorOutcome;
+      try {
+        const result = await prepared.transfer();
+        outcome = result === 'accepted' || result === 'rejected' || result === 'unknown' ? result : 'unknown';
+      } catch {
+        outcome = 'unknown';
+      }
+      if (operation.retired || this.sealed) {
+        throw new Error('Prompt queue is unavailable or the host is closing.');
+      }
+      return await this.serial(async () => {
+        if (operation.retired || this.sealed) {
+          throw new Error('Prompt queue is unavailable or the host is closing.');
+        }
+        const queue = this.queues.get(id);
+        const index = queue?.items.findIndex(entry => entry.id === prepared.itemId && entry.state === 'unknown'
+          && sameSupervisorRoute(entry.supervisorTransfer, prepared.route)) ?? -1;
+        if (queue && index >= 0) {
+          const item = queue.items[index]!;
+          if (outcome === 'accepted') {
+            if (queue.missingAttachmentItemId === item.id) delete queue.missingAttachmentItemId;
+            queue.items.splice(index, 1);
+            queue.paused = true;
+            this.touch(queue);
+            if (queue.items.length) this.queues.set(id, queue);
+            else this.queues.delete(id);
+            await this.save();
+          } else if (!verify && outcome === 'rejected') {
+            item.state = 'pending';
+            delete item.supervisorTransfer;
+            queue.paused = true;
+            this.touch(queue);
+            await this.save();
+          }
+        }
+        if (this.work.get(id) === operation) this.work.delete(id);
+        const { queue: latest, target, matched } = this.closing
+          ? { queue: this.queues.get(id), target: undefined, matched: false }
+          : await this.inspect(id, true);
+        return this.view(id, latest, target, matched, { itemId: prepared.itemId, outcome });
+      }, true);
+    } finally {
+      if (this.work.get(id) === operation) this.work.delete(id);
+      settle();
+      if (operation.itemId !== undefined && !operation.retired && !this.closing && !this.isBusy) {
+        try { this.options.onIdle?.(); } catch { /* Detached host observer. */ }
+      }
     }
   }
   private async dispatchOne(id: string, operation: Operation) {

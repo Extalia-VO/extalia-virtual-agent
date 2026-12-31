@@ -737,7 +737,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const observeTeams = new ObserveTeams(layout.state, id => {
     const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
     return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
-  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource, controlTeamCodexGoal, withdrawTeamSource, syncTeamCodexOrder, handoffTeamSource, completedClaudeMove, pendingNativeMove, createTeamCodexGoal, prepareTeamPromptSync);
+  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource, controlTeamCodexGoal, withdrawTeamSource, syncTeamCodexOrder, handoffTeamSource, completedClaudeMove, pendingNativeMove, createTeamCodexGoal, prepareTeamPromptSync, teamSourceScope);
   const idleListeners = new Set<() => void>();
   const runs = new Map<string, Run>();
   let continuityWork = 0;
@@ -1395,7 +1395,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     return outcome === 'confirmed' && nativeItemId ? { outcome, nativeItemId } as const : outcome;
   }
   async function prepareTeamPromptSync(workspaceId: string, target: TeamHandoffTarget, revision: string, queueCurrent: () => boolean) {
-    if (!validTeamHandoffTarget(target) || target.sourceId === 'claude-code') return;
+    if (!validTeamHandoffTarget(target)) return;
     const scope = teamSourceScope(workspaceId, target);
     if (!scope) return;
     const id = target.sessionId;
@@ -1408,7 +1408,8 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (!current()) return;
     const native = target.sourceId === 'antigravity' && await antigravityQueueScope(id);
     const send = target.sourceId === 'codex' ? await observedCodexNativeQueue.prepareTeamPromptSync(target, revision, current)
-      : native && current() ? await nativeAntigravity.prepareTeamPromptSync(native, target, revision, current) : undefined;
+      : target.sourceId === 'claude-code' ? await claudeTeamQueue.prepareTeamPromptSync(target, revision, current)
+        : native && current() ? await nativeAntigravity.prepareTeamPromptSync(native, target, revision, current) : undefined;
     if (!send || !current()) return;
     return async (goal: string, rowRevision: string, rowCurrent: () => boolean, operationId: string) => {
       const outcome = await send(goal, rowRevision, rowCurrent, operationId);
@@ -1450,13 +1451,20 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(source.sessionId);
     return outcome;
   }
-  async function controlTeamCodexGoal(workspaceId: string, source: TeamSourceLink, goal: string, intent: 'pause' | 'resume',
+  async function controlTeamCodexGoal(workspaceId: string, source: TeamSourceLink, goal: string, intent: 'pause' | 'resume' | 'complete',
     revision: string, createdAt: number, runCurrent: () => boolean) {
-    if (!validTeamSourceLink(source) || source.sourceId !== 'codex') return 'changed' as const;
-    const scope = teamSourceScope(workspaceId, source);
-    if (!scope) return 'changed' as const;
-    const current = () => runCurrent() && teamSourceScope(workspaceId, source) === scope;
-    return observedCodexNativeQueue.controlLinkedGoal(source, goal, intent, revision, createdAt, current);
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || source.itemId !== undefined) return 'changed' as const;
+    const link = { ...source };
+    if (intent === 'complete' && (!Number.isSafeInteger(createdAt) || createdAt <= 0 || link.codexCreatedAt !== createdAt))
+      return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, link);
+    if (!scope || !runCurrent()) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !runCurrent() || teamSourceScope(workspaceId, link) !== scope;
+      return !revoked;
+    };
+    return observedCodexNativeQueue.controlLinkedGoal(link, goal, intent, revision, createdAt, current);
   }
   async function createTeamCodexGoal(workspaceId: string, source: TeamFeedSource, goal: string, sourceRevision: string,
     queueCurrent: () => boolean): Promise<ObservedCodexNativeQueueStatus | undefined> {
@@ -1473,7 +1481,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   async function teamSourceCurrent(workspaceId: string, link: TeamSourceLink, goal: string): Promise<boolean> {
     return teamSourceText(link, await readTeamSource(workspaceId, link)) === goal;
   }
-  async function readTeamSource(workspaceId: string, link: TeamSourceLink): Promise<ObservedCodexNativeQueueStatus | undefined> {
+  async function readTeamSource(workspaceId: string, link: TeamSourceLink, reviewClaudeMove = false): Promise<ObservedCodexNativeQueueStatus | undefined> {
     if (!validTeamSourceLink(link) && !validTeamFeedSource(link)) return;
     const scope = teamSourceScope(workspaceId, link);
     if (scope === undefined) return;
@@ -1483,8 +1491,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (link.sourceId === 'codex') {
       status = await observedCodexNativeQueue.status(sessionId, { fresh: true });
     } else if (link.sourceId === 'claude-code') {
-      const snapshot = observations.claudeQueueSnapshot(sessionId, { fresh: true });
-      if (snapshot) status = { sessionId, threadId, state: 'ready', ...snapshot };
+      if (reviewClaudeMove) status = await claudeTeamQueue.status(sessionId, threadId);
+      else {
+        const snapshot = observations.claudeQueueSnapshot(sessionId, { fresh: true });
+        if (snapshot) status = { sessionId, threadId, state: 'ready', ...snapshot };
+      }
     } else {
       const native = await antigravityQueueScope(sessionId);
       if (!native || !current() || !native.canRead()) return;
@@ -2124,6 +2135,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
 
   promptQueues = await PromptQueues.create({
     dataDirectory,
+    prepareSupervisorTransfer: observeTeams.prepareSupervisorTransfer.bind(observeTeams),
     persist: write => persistence.run(write),
     async resolveAttachments(id, ids, text) {
       const pending = new Map(attachments.listPending(id).map(file => [file.id, file]));

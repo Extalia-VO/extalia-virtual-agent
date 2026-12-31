@@ -16,6 +16,34 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.456] - 2026-12-31
+
+- Follow linked goals and queued prompts in the Supervisor tab of the matching Observe session. See the last known reason for a source pause or interruption alongside Team progress and final answers. Recovering a failed composer request keeps it in the original conversation.
+
+## [0.4.455] - 2026-12-31
+
+- Move a reviewed text message from the paused Extalia queue to the saved supervisor in the same Observe session. A missing confirmation can be checked after restart without resending the message or changing the native queue.
+
+## [0.4.454] - 2026-12-31
+
+- Follow text consultations from the Observe composer in the original conversation’s Supervisor tab. See queue position, worker activity and final replies after reopening Extalia. Native transcripts remain separate.
+
+## [0.4.453] - 2026-12-31
+
+- Show the source goal status alongside completed Team consultations. Review the final supervisor answer and explicitly mark the same active or paused Codex goal complete without leaving Team. Preserve pending messages and reject stale confirmations. Claude Code and Antigravity report their own outcomes.
+
+## [0.4.452] - 2026-12-31
+
+- Optionally link a new prompt or active goal from a followed conversation to one waiting Team task with identical text and recipients. Team keeps the task ID and asks for review before dispatch. Ambiguous matches stay separate. Turning off automatic linking preserves existing links.
+
+## [0.4.451] - 2026-12-31
+
+- Keep Office room signs, character names and conversation bubbles in one DOM layer so changing floors or reopening the scene no longer tears down nested React roots during rendering. The current floor title now sits beside the graphics controls and wraps on narrow screens.
+
+## [0.4.450] - 2026-12-31
+
+- Move selected Team prompts to an exclusively paired Claude Code CLI in queue order. The preview distinguishes moves from links to pending messages. Each verified move leaves the paused Team queue. If delivery is uncertain, Team holds the affected row and stops before the next one.
+
 ## [0.4.449] - 2026-12-31
 
 - Select waiting text prompts in a paused Observe Team queue and review them in queue order. Link matching pending prompts in Codex, Claude Code or Antigravity, or confirm additions to a writable Codex or Antigravity conversation. Team keeps its rows paused for review and stops on uncertain delivery without sending again.

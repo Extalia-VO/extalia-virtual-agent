@@ -229,9 +229,13 @@ export class ObservedCliResumeService {
   }
   /** Cheap discovery hint. The queue driver must still check the current target. */
   hasClaudeQueuePairing(id: string): boolean {
+    return this.claudeQueuePairingId(id) !== undefined;
+  }
+  /** Host-only identity for the reviewed pairing, even while the driver is busy. */
+  claudeQueuePairingId(id: string): string | undefined {
     const binding = this.bindings.get(id);
-    return !this.closed && !this.persistenceFailed && binding?.target.family === 'claude'
-      && binding.connected && binding.claudeQueueEnabled === true;
+    if (!this.closed && !this.persistenceFailed && binding?.target.family === 'claude'
+      && binding.connected && binding.claudeQueueEnabled === true) return binding.pairingId;
   }
   async claudeTeamReceipt(id: string, threadId: string, operationId: string, messageId: string,
     text: string): Promise<'confirmed' | 'pending' | 'unknown'> {

@@ -211,4 +211,74 @@ describe('following one native session from Team', () => {
     expect(enrolled).not.toContain(t.observeTeam.feedMirrorTurnOff);
     expect(render(followingGoals)).toContain(t.observeTeam.feedStop);
   });
+
+  it('requires opt-in and a capable host to link exact waiting matches across regular, mirrored and goals-only feeds', () => {
+    const matchCapable = { ...goalMode, sourceFeedMatching: true as const };
+    expect(feedRequest(before, 'startSourceFeed', source, 'codex', status, undefined, undefined, true)).toBeUndefined();
+    expect(feedRequest(matchCapable, 'startSourceFeed', source, 'codex', status, undefined, undefined, false)).toBeUndefined();
+    expect(feedRequest(matchCapable, 'startSourceFeed', source, 'codex', status, undefined, undefined, true))
+      .toEqual({ ...start, matchWaiting: true });
+    expect(feedRequest(matchCapable, 'startSourceFeed', source, 'codex', status, true, undefined, true))
+      .toEqual({ ...start, mirror: true, matchWaiting: true });
+    expect(feedRequest(matchCapable, 'startSourceFeed', source, 'codex', goalOnlySource, undefined, true, true))
+      .toEqual({ ...followGoals, matchWaiting: true });
+
+    const followedGoals = { ...matchCapable, revision: 2, sourceFeeds: [{ source, goalsOnly: true as const }] };
+    const matchedGoals = { ...followedGoals, revision: 3, sourceFeeds: [{ source, goalsOnly: true as const, matchWaiting: true as const }] };
+    const enableGoalsMatch = { ...stop, action: 'setSourceFeedMatching' as const, matchWaiting: true };
+    const disableGoalsMatch = { ...enableGoalsMatch, revision: 3, matchWaiting: false };
+    expect(feedRequest(followedGoals, 'setSourceFeedMatching', source, 'codex', goalOnlySource, undefined, undefined, true))
+      .toEqual(enableGoalsMatch);
+    expect(feedRequest(followedGoals, 'setSourceFeedMatching', source, 'codex', { ...goalOnlySource, goal: undefined },
+      undefined, undefined, true)).toBeUndefined();
+    expect(feedRequest(matchedGoals, 'setSourceFeedMatching', source, undefined, undefined, undefined, undefined, false))
+      .toEqual(disableGoalsMatch);
+    expect(feedRequest(matchedGoals, 'stopSourceFeed', source, undefined, undefined, undefined, undefined, true)).toBeUndefined();
+    expect(feedRequest(matchedGoals, 'setSourceFeedMirror', source, 'codex', status, true)).toBeUndefined();
+  });
+
+  it('preserves mirror, full history, goals-only and other feeds when toggling exact-match linking', async () => {
+    const other = { ...source, threadId: 'other-thread', sessionId: 'other-session' };
+    const peer = { source: other, mirror: true as const, matchWaiting: true as const };
+    const base = { ...before, sourceFeedMirror: true as const, sourceGoalFeed: true as const, sourceFeedMatching: true as const };
+    const mirrored = { ...base, revision: 2, sourceFeeds: [{ source, full: true as const, mirror: true as const }, peer] };
+    const enabled = { ...mirrored, revision: 3, sourceFeeds: [{ source, full: true as const, mirror: true as const, matchWaiting: true as const }, peer] };
+    const mirrorOff = { ...enabled, revision: 4, sourceFeeds: [{ source, full: true as const, matchWaiting: true as const }, peer] };
+    const enableMatch = { ...stop, action: 'setSourceFeedMatching' as const, matchWaiting: true };
+    const disableMirror = { ...stop, action: 'setSourceFeedMirror' as const, revision: 3, mirror: false };
+
+    expect(confirmsFeedChange(mirrored, enabled, enableMatch)).toBe(true);
+    expect(confirmsFeedChange(mirrored, { ...enabled, sourceFeedMatching: undefined }, enableMatch)).toBe(false);
+    expect(confirmsFeedChange(mirrored, { ...enabled, sourceFeeds: [{ source, full: true as const, matchWaiting: true as const }, peer] }, enableMatch)).toBe(false);
+    expect(confirmsFeedChange(mirrored, { ...enabled, sourceFeeds: [enabled.sourceFeeds[0]!, { source: other, mirror: true as const }] }, enableMatch)).toBe(false);
+    expect(confirmsFeedChange(enabled, mirrorOff, disableMirror)).toBe(true);
+    expect(confirmsFeedChange(enabled, { ...mirrorOff, sourceFeeds: [{ source, full: true as const }, peer] }, disableMirror)).toBe(false);
+
+    const startMatched = { ...start, mirror: true as const, matchWaiting: true as const };
+    const started = { ...base, revision: 2, sourceFeeds: [{ source, mirror: true as const, matchWaiting: true as const }] };
+    expect(confirmsFeedChange(base, started, startMatched)).toBe(true);
+    expect(confirmsFeedChange(base, { ...started, sourceFeeds: [{ source, mirror: true as const }] }, startMatched)).toBe(false);
+    expect(confirmsFeedChange(base, { ...started, sourceFeedMatching: undefined }, startMatched)).toBe(false);
+
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce(enabled);
+    expect(await saveFeedChange(rpc, mirrored, enableMatch)).toEqual(enabled);
+    expect(rpc.mock.calls).toEqual([[enableMatch], [{ action: 'read', workspaceId: before.workspaceId }]]);
+  });
+
+  it.each(['en', 'id'] as const)('renders exact-match controls and status for existing and goals-only feeds in %s', language => {
+    const t = MESSAGES[language];
+    const render = (snapshot: ObserveTeamSnapshot, current?: ObservedCodexNativeQueueStatus) =>
+      renderToStaticMarkup(createElement(TeamAutoFollow, { t, snapshot, status: current, sourceId: 'codex', disabled: false,
+        editing: false, onChange: async () => true }));
+    const matchMode = { ...goalMode, sourceFeedMatching: true as const };
+    const enrolled = { ...matchMode, revision: 2, sourceFeeds: [{ source, goalsOnly: true as const }] };
+    const matched = { ...enrolled, sourceFeeds: [{ source, goalsOnly: true as const, matchWaiting: true as const }] };
+    expect(render(enrolled, goalOnlySource)).toContain(t.observeTeam.feedMatchTurnOn);
+    expect(render(enrolled, goalOnlySource)).not.toContain(t.observeTeam.feedMatchConfirm);
+    expect(render(matched)).toContain(t.observeTeam.feedMatching);
+    expect(render(matched)).toContain(t.observeTeam.feedMatchTurnOff);
+    expect(render(matched)).not.toContain(source.threadId);
+    expect(render(matched)).not.toContain(source.sessionId);
+    expect(render(followingGoals, goalOnlySource)).not.toContain(t.observeTeam.feedMatchTurnOn);
+  });
 });

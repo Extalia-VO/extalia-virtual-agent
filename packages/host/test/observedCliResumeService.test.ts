@@ -86,6 +86,21 @@ describe('opt-in Claude queue', () => {
     await f.service.close();
   });
 
+  it('changes the queue pairing identity when the same Claude session is paired again', async () => {
+    const f = await streamFixture();
+    await f.pair();
+    expect(f.service.claudeQueuePairingId(id)).toBeUndefined();
+    await f.pair(true);
+    const original = f.service.claudeQueuePairingId(id);
+    expect(original).toEqual(expect.any(String));
+    expect(original).toBe((await f.service.driverStatus(id))?.bindingId);
+    await f.pair(true);
+    expect(f.service.claudeQueuePairingId(id)).not.toBe(original);
+    await f.service.disconnect(id);
+    expect(f.service.claudeQueuePairingId(id)).toBeUndefined();
+    await f.service.close();
+  });
+
   it('submits later, verbatim UUID messages and settles merged results without replaying an operation', async () => {
     const f = await streamFixture(); await f.pair(true);
     const idle = (await f.service.driverStatus(id))!;

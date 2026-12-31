@@ -2002,7 +2002,11 @@ input[type='file']::file-selector-button {
 .character-timeline p { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .character-timeline .timeline-text { color: var(--text); overflow-wrap: anywhere; }
 .character-timeline small { color: var(--muted); font-variant-numeric: tabular-nums; }
-/* World-space labels (drei Html) size to their text: without nowrap they shrink to one word per line. */
+/* Each label follows a world anchor. Hide it until the first valid projection. */
+.office-label-anchor {
+  position: absolute; top: 0; left: 0; transform-origin: 0 0; pointer-events: none; visibility: hidden;
+}
+/* World-space labels size to their text. Without nowrap they shrink to one word per line. */
 .office-stage .floor-label, .office-stage .room-sign, .office-stage .room-label, .office-stage .corridor-label {
   pointer-events: none; user-select: none; white-space: nowrap;
   padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 10px;

@@ -283,6 +283,7 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
   const busy = otherBusy || !!promptSync?.reviewing;
   const controlsLocked = busy || !!live;
   const queueChangesLocked = controlsLocked || !!queueHandoff;
+  const pauseControlLocked = busy || !!queueHandoff || !!live?.change || followStopped || mirrorBlocked || !!pausedForCodexGoal;
   // Only previously linked slots can move. Do not replay an unconfirmed change, or
   // silently carry a subscription into a new session or edited batch.
   const needsSync = !!live?.change && !busy;
@@ -476,16 +477,16 @@ export function ObserveTeamGoalQueue({ t, items, paused, policy, runtimes, revis
         {copy.queuePaused}
       </span>}
       <button type="button" className="observe-team-btn observe-team-queue-control"
-        disabled={busy || !!queueHandoff || !!live?.change || followStopped || mirrorBlocked || pausedForCodexGoal}
+        disabled={pauseControlLocked}
         aria-describedby={pausedForCodexGoal ? `${id}-codex-resume` : undefined}
         onClick={() => {
-          if (pausedForCodexGoal) return;
+          if (pauseControlLocked || document.hidden) return;
           if (live) {
-            if (busy || document.hidden || live.change || orderPending.current) return;
+            if (orderPending.current) return;
             void onChange({ action: 'resumeQueue', followOrderItemId: live.itemId }, revision).then(ok => {
               if (!ok) { setFollowing(undefined); setFollowStopped(true); }
             });
-          } else if (!followStopped) void onChange({ action: paused ? 'resumeQueue' : 'pauseQueue' });
+          } else void onChange({ action: paused ? 'resumeQueue' : 'pauseQueue' });
         }}>
         <Icon name={paused ? 'play' : 'pause'} />{paused ? copy.resumeQueue : copy.pauseQueue}
       </button>

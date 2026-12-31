@@ -21,7 +21,31 @@
   .office-stage:has(.office-status-strip > :is(.office-follow-status, .office-camera-countdown)) .office-panel { top: 88px; }
 }
 
+/* Keep the level with the graphics control, away from moving room signs. */
+.office-view-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.office-stage .office-view-status .floor-label {
+  min-width: 0;
+  max-width: 158px;
+  line-height: 1.15;
+  padding: 2px 5px;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  text-wrap: balance;
+  overflow: hidden;
+}
+
 .office-render-stats {
+  flex: 0 0 auto;
   max-width: 100%;
   display: flex;
   align-items: center;
