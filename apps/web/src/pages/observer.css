@@ -185,3 +185,11 @@
 .observe-supervisor-shortcut .icon { flex: none; width: 14px; height: 14px; color: var(--accent); }
 .observe-supervisor-shortcut span, .observe-supervisor-shortcut small { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .observe-supervisor-shortcut small { color: var(--muted); margin-inline-start: auto; max-width: 40%; }
+@media (max-width: 680px) {
+  .observe-composer-region .observe-supervisor-shortcut {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 7px; text-align: start;
+  }
+  .observe-supervisor-shortcut .icon { grid-row: 1 / 3; }
+  .observe-supervisor-shortcut .icon:last-child { grid-column: 3; }
+  .observe-supervisor-shortcut small { grid-column: 2; max-width: 100%; margin-inline-start: 0; }
+}

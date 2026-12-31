@@ -65,7 +65,7 @@ export class ObservedClaudeQueueOwner {
   submission(id: string) { return this.submissions.get(id); }
   private writable() { return !this.stopped && !this.closed && !this.draining && this.child.stdin.writable && !this.child.stdin.writableEnded; }
 
-  start(id: string, text: string, authorized: () => Promise<boolean>): Promise<SubmitOutcome> {
+  start(id: string, text: string, authorized: () => Promise<boolean>, beforeWrite: () => boolean): Promise<SubmitOutcome> {
     this.pending.add(id);
     const submit = new Promise<SubmitOutcome>(resolve => {
       const refuse = () => {
@@ -75,7 +75,7 @@ export class ObservedClaudeQueueOwner {
       this.child.once('close', () => resolve(this.spawnFailed ? 'refused' : 'unknown'));
       this.child.once('spawn', () => {
         void authorized().then(allowed => {
-          if (!allowed || !this.writable()) { refuse(); return; }
+          if (!allowed || !this.writable() || !beforeWrite()) { refuse(); return; }
           void this.write(id, text).then(resolve);
         }, refuse);
       });

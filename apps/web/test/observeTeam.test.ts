@@ -14,6 +14,9 @@ import {
   canSubmitTeamGoal,
   canUndoTeamRun,
   confirmsTeamGoalRecovery,
+  confirmsTeamOrder,
+  confirmsTeamWithdrawal, confirmsTeamHandoff,
+  confirmsTeamCodexControl,
   confirmsQueuedSourceReview,
   goalDuration,
   groupStepsChronologically,
@@ -122,6 +125,25 @@ function renderView(overrides: Partial<ObserveTeamViewProps> = {}) {
 }
 
 describe('ObserveTeam helpers', () => {
+  it('keeps a normal save separate from reviewing queued recipients and offers the saved team after a change', () => {
+    const row = { id: 'queued-item', goal: 'Review the status page', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+    const snapshot: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', routeKey: 'route', queuePaused: true,
+      queueRecipientReview: true, queue: [row] };
+    const draft = swapTeamRoles(snapshot, row.workers[0]!);
+    const options = { snapshot, draft, onApplyRecipients: vi.fn() };
+    const changing = renderView(options);
+    expect(changing).toContain(t.observeTeam.recipientSaveOnly);
+    expect(changing).toContain(t.observeTeam.recipientReview(1));
+    expect(changing).not.toContain(t.observeTeam.recipientSave + '</button>');
+    const saved = renderView({ ...options, snapshot: { ...snapshot, ...draft } });
+    expect(saved).toContain(t.observeTeam.recipientReview(1));
+    expect(saved).not.toContain(t.observeTeam.recipientSaveOnly);
+    for (const patch of [{ queuePaused: false }, { queueRecipientReview: undefined }, { queue: [] }]) {
+      expect(renderView({ ...options, snapshot: { ...snapshot, ...patch } })).not.toContain(t.observeTeam.recipientReview(1));
+    }
+    expect(renderView({ ...options, onAcknowledgeDelivery: vi.fn() })).not.toContain(t.observeTeam.recipientReview(1));
+    expect(options.onApplyRecipients).not.toHaveBeenCalled();
+  });
   it('separates ready runtimes from runtimes with setup issues', () => {
     expect(readyRuntimes(RUNTIMES).map(r => r.id)).toEqual(['rt-alpha', 'rt-beta']);
     expect(issueRuntimes(RUNTIMES).map(r => r.id)).toEqual(['rt-login', 'rt-quota']);
@@ -797,13 +819,76 @@ describe('source-linked Team display', () => {
       expect(away).toContain(t.observeTeam.checkSourceResume);
       expect(away).toContain(t.observeTeam.queueOpenSource);
       for (const bad of [{ ...native, goal: { status: 'active' as const, objective: 'Different' } },
-        { ...native, state: 'private' as const }, { ...native, goal: { status: 'complete' as const, objective: goal } }]) {
+        { ...native, state: 'private' as const }, { ...native, goal: { status: 'complete' as const, objective: 'Different' } }]) {
         const changed = renderView({ ...props, sourceSnapshot: bad });
         expect(changed).toContain(t.observeTeam.sourceHoldChanged);
         expect(changed).toMatch(/data-team-goal-hold="changed"[^]*?class="observe-team-btn primary" disabled=""/);
       }
       expect(renderView({ ...props, snapshot: { ...snapshot, runs: [{ ...held, sourcePaused: undefined }] } }))
         .not.toContain('data-team-goal-hold');
+    }
+  });
+
+  it('identifies exact native holds and terminal states while keeping Stop available in both languages', () => {
+    const recipients = { supervisor: snapshot.supervisor!, workers: snapshot.workers };
+    const codexSource = { ...source, codexCreatedAt: 11 };
+    const held = { ...BASE_SNAPSHOT.runs[0]!, source: codexSource, goal, status: 'paused' as const, sourcePaused: true as const, recipients };
+    const goalSnapshot = { ...native, writeEnabled: true, revision: 'a'.repeat(64),
+      goal: { status: 'active' as const, objective: goal, codexCreatedAt: 11 } };
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const props = { t, snapshot: { ...snapshot, codexGoalControl: true as const, runs: [held] }, onControlCodexGoal: vi.fn() };
+      for (const status of ['usageLimited', 'budgetLimited', 'blocked', 'complete'] as const) {
+        const sourceSnapshot = { ...goalSnapshot, goal: { ...goalSnapshot.goal, status } };
+        const html = renderView({ ...props, sourceSnapshot });
+        expect(html).toContain(t.observeTeam.sourceHoldStates[status]);
+        expect(html).toMatch(new RegExp(`data-team-goal-hold="${status}"[^]*?class="observe-team-btn primary" disabled=""`));
+        expect(html).not.toContain(t.observeTeam.codexResumeBoth);
+        expect(html).toContain(t.observeTeam.stop);
+      }
+      const different = renderView({ ...props, sourceSnapshot: { ...goalSnapshot,
+        goal: { ...goalSnapshot.goal, status: 'usageLimited', codexCreatedAt: 12 } } });
+      expect(different).toContain(t.observeTeam.sourceHoldChanged);
+      expect(different).not.toContain(t.observeTeam.sourceHoldStates.usageLimited);
+
+      const antigravitySource = { ...source, sourceId: 'antigravity' as const, goalId: 'a'.repeat(64) };
+      const cancelled = renderView({ ...props, snapshot: { ...props.snapshot, runs: [{ ...held, source: antigravitySource }] },
+        sourceSnapshot: { ...native, goal: { status: 'cancelled', objective: goal, instanceId: antigravitySource.goalId } } });
+      expect(cancelled).toContain(t.observeTeam.sourceHoldStates.cancelled);
+      expect(cancelled).toMatch(/data-team-goal-hold="cancelled"[^]*?class="observe-team-btn primary" disabled=""/);
+    }
+  });
+
+  it('uses a recorded limit away from the source while allowing host verification, and prefers a current active goal', () => {
+    const held = { ...BASE_SNAPSHOT.runs[0]!, source, goal, status: 'paused' as const, sourcePaused: true as const, sourceLimit: 'budgetLimited' as const };
+    const props = { snapshot: { ...snapshot, runs: [held] } };
+    const away = renderView({ ...props, sourceSnapshot: { ...native, sessionId: 'another' }, openSource: () => () => {} });
+    expect(away).toContain(t.observeTeam.sourceHoldStates.budgetLimited);
+    expect(away).toContain(t.observeTeam.queueOpenSource);
+    expect(away).toContain(t.observeTeam.checkSourceResume);
+    expect(away).toMatch(/data-team-goal-hold="budgetLimited"[^]*?class="observe-team-btn primary">/);
+    const active = renderView({ ...props, sourceSnapshot: native });
+    expect(active).toContain(t.observeTeam.sourceHoldReady);
+    expect(active).not.toContain(t.observeTeam.sourceHoldStates.budgetLimited);
+    expect(active).toMatch(/data-team-goal-hold="active"[^]*?class="observe-team-btn primary">/);
+  });
+
+  it('shows source outcomes as interrupted Team history and does not offer recovery', () => {
+    const interrupted = { ...BASE_SNAPSHOT.runs[1]!, source, goal, status: 'interrupted' as const, sourceChanged: true,
+      recipients: { supervisor: snapshot.supervisor!, workers: snapshot.workers } };
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      for (const sourceOutcome of ['blocked', 'complete', 'cancelled'] as const) {
+        const original = sourceOutcome === 'cancelled'
+          ? { ...source, sourceId: 'antigravity' as const, goalId: 'a'.repeat(64) } : source;
+        const run = { ...interrupted, source: original, sourceOutcome };
+        const current = { ...snapshot, runs: [BASE_SNAPSHOT.runs[0]!, run] };
+        const html = renderView({ t, snapshot: current, draft: current, onQueueChange: vi.fn() });
+        expect(html).toContain(t.observeTeam.statuses.interrupted);
+        expect(html).toContain(t.observeTeam.linkedOutcomes[sourceOutcome]);
+        expect(html).not.toContain(t.observeTeam.linkedInterrupted);
+        expect(html).not.toContain(t.observeTeam.recoverGoalReview);
+        expect(canRecoverTeamGoal(current, run, current)).toBe(false);
+        expect(canRecoverTeamGoal(current, interrupted, current)).toBe(true);
+      }
     }
   });
 
@@ -833,6 +918,21 @@ describe('source-linked Team display', () => {
       expect(html).not.toContain('Hidden incoming draft');
       expect(html).toContain('disabled="">' + MESSAGES.en.observeTeam.detachLinkedGoal);
       expect(html).toMatch(/type="submit"[^>]*disabled=""/);
+    }
+  });
+
+  it('shows a linked draft hold or outcome only when the approved source text still matches', () => {
+    for (const t of [MESSAGES.en, MESSAGES.id]) {
+      const props = { t, snapshot: { ...snapshot, runs: [] }, goal, goalSource: source,
+        incomingGoals: [{ key: 'incoming-one', text: goal, source }] };
+      const usageLimited = { ...native, goal: { status: 'usageLimited' as const, objective: goal } };
+      const exact = renderView({ ...props, sourceSnapshot: usageLimited });
+      expect(exact.split(t.observeTeam.linkedStates.usageLimited)).toHaveLength(3);
+      expect(exact).not.toContain(goal);
+      expect(exact).toMatch(/type="submit"[^>]*disabled=""/);
+      const mismatch = renderView({ ...props, sourceSnapshot: { ...usageLimited, goal: { ...usageLimited.goal, objective: 'A different goal' } } });
+      expect(mismatch).toContain(t.observeTeam.linkedStates.changed);
+      expect(mismatch).not.toContain(t.observeTeam.linkedStates.usageLimited);
     }
   });
 
@@ -928,4 +1028,132 @@ it('requires a confirmed, item-specific Codex acknowledgement before dismissing 
     { itemId: item.id, outcome: 'changed' as const }, { itemId: item.id, outcome: 'unknown' as const }]) {
     expect(confirmsQueuedSourceReview(previous, { ...next, sourceEdit }, input, 'workspace')).toBe(false);
   }
+});
+
+it('requires a receipt for the exact linked goal, recipients and Team transition', () => {
+  const source = { sourceId: 'codex', sessionId: 'session-a', threadId: 'thread-a' } as const;
+  const run = { ...BASE_SNAPSHOT.runs[0]!, source, recipients: { supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers },
+    status: 'running' as const };
+  const previous: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, runs: [run], workspaceId: 'workspace', codexGoalControl: true };
+  const held = { ...run, status: 'paused' as const, sourcePaused: true as const };
+  const next: ObserveTeamSnapshot = { ...previous, revision: previous.revision + 1, runs: [held],
+    goalControl: { runId: run.id, intent: 'pause', outcome: 'confirmed' } };
+  const confirms = (patch: Partial<ObserveTeamSnapshot>) =>
+    confirmsTeamCodexControl(previous, { ...next, ...patch }, run.id, 'pause', 'workspace');
+  expect(confirms({})).toBe(true);
+  expect(confirms({ workspaceId: 'other' })).toBe(false);
+  expect(confirms({ revision: previous.revision })).toBe(false);
+  expect(confirms({ goalControl: undefined })).toBe(false);
+  expect(confirms({ goalControl: { ...next.goalControl!, outcome: 'unknown' } })).toBe(false);
+  expect(confirms({ goalControl: { ...next.goalControl!, intent: 'resume' } })).toBe(false);
+  for (const changed of [{ ...held, goal: 'Replaced' }, { ...held, sourcePaused: undefined },
+    { ...held, source: { ...source, sessionId: 'other' } }, { ...held, recipients: { ...run.recipients, workers: [] } }]) {
+    expect(confirms({ runs: [changed] })).toBe(false);
+  }
+  expect(confirmsTeamCodexControl(next, { ...previous, revision: next.revision + 1,
+    goalControl: { runId: run.id, intent: 'resume', outcome: 'confirmed' } }, run.id, 'resume', 'workspace')).toBe(true);
+});
+
+it('accepts a Team move only after both revisions, exact acknowledgement and unchanged neighbours', () => {
+  const row = { id: 'a', goal: 'First', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const moved = { ...row, id: 'b', goal: 'Move' };
+  const previous: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', queueHandoffEnabled: true,
+    queuePaused: true, queue: [row, moved] };
+  const receipt = { itemId: moved.id, outcome: 'confirmed' as const };
+  const next = { ...previous, revision: previous.revision + 2, queue: [row], handoffReceipt: receipt };
+  const confirm = (patch: Partial<ObserveTeamSnapshot>) => confirmsTeamHandoff(previous, { ...next, ...patch }, moved.id, 'workspace', 'confirmed');
+  const held = { ...previous, revision: previous.revision + 1, queueHandoff: { itemId: moved.id,
+    target: { sourceId: 'codex' as const, sessionId: 'watched', threadId: 'thread' } } };
+  expect(confirm({})).toBe(true);
+  for (const patch of [
+    { revision: held.revision }, { workspaceId: 'other' }, { queuePaused: false }, { handoffReceipt: undefined },
+    { handoffReceipt: { ...receipt, itemId: 'other' } }, { handoffReceipt: { ...receipt, outcome: 'unknown' as const } },
+    { queue: [moved] }, { queue: [row, moved] }, { queue: [{ ...row, goal: 'Changed' }] }, { queueHandoff: held.queueHandoff },
+  ]) expect(confirm(patch)).toBe(false);
+  const kept = { ...previous, revision: next.revision };
+  expect(confirmsTeamHandoff(held, kept, moved.id, 'workspace', 'kept')).toBe(true);
+  expect(confirmsTeamHandoff(held, next, moved.id, 'workspace', 'kept')).toBe(false);
+  expect(confirmsTeamHandoff(previous, { ...kept, handoffReceipt: { ...receipt, outcome: 'changed' } }, moved.id, 'workspace', 'changed')).toBe(true);
+});
+
+it('requires an exact receipt, unchanged recipients and the expected paused queue after withdrawal', () => {
+  const row = { id: 'a', goal: 'First', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const last = { ...row, id: 'b', goal: 'Last' };
+  const source = { sourceId: 'codex' as const, sessionId: 'watched', threadId: 'thread', itemId: 'pending' };
+  const linked = { ...row, id: 'linked', source, goal: 'Remove this' };
+  const previous: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', runs: [], sourceLinks: true,
+    queueSourceWithdrawal: true, queuePaused: true, queue: [row, linked, last] };
+  const receipt = { itemId: linked.id, outcome: 'confirmed' as const };
+  const next = { ...previous, revision: previous.revision + 1, queue: [row, last], sourceWithdrawal: receipt };
+  const confirm = (patch: Partial<ObserveTeamSnapshot>) => confirmsTeamWithdrawal(previous, { ...next, ...patch }, linked.id, 'workspace');
+  expect(confirm({})).toBe(true);
+  for (const patch of [
+    { revision: previous.revision }, { workspaceId: 'other' }, { queuePaused: false }, { sourceWithdrawal: undefined },
+    { sourceWithdrawal: { ...receipt, itemId: 'other' } }, { sourceWithdrawal: { ...receipt, outcome: 'unknown' as const } },
+    { queue: [last, row] }, { queue: [row] }, { queue: [row, { ...last, goal: 'Changed' }] },
+    { queue: [{ ...row, workers: [] }, last] }, { queue: [row, { ...last, source }] },
+  ]) expect(confirm(patch)).toBe(false);
+});
+
+it.each(['toTeam', 'toCodex'] as const)('accepts only the exact reviewed order and no changed recipients for %s', direction => {
+  const local = { id: 'local', goal: 'Unrelated', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const linked = (id: string) => ({ ...local, id, goal: 'Review ' + id,
+    source: { sourceId: 'codex' as const, sessionId: 'observed', threadId: 'thread', itemId: 'prompt-' + id } });
+  const a = linked('a'), b = linked('b');
+  const previous: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', queuePaused: true,
+    queue: [a, local, b], sourceLinks: true, queueOrderSync: true, codexOrderSync: true };
+  const status: ObservedCodexNativeQueueStatus = { sessionId: 'observed', threadId: 'thread', state: 'ready',
+    revision: 'b'.repeat(64), writeEnabled: true, reorderEnabled: true,
+    items: [b, a].map(row => ({ id: row.source.itemId, text: row.goal, editable: true, nonTextItems: 0 })) };
+  const input = { action: 'syncQueuedOrder' as const, itemId: a.id, direction, sourceItemIds: status.items.map(row => row.id),
+    ...(direction === 'toCodex' ? { sourceRevision: status.revision } : {}) };
+  const queue = direction === 'toTeam' ? [b, local, a] : [a, local, b];
+  const sourceOrder = { itemId: a.id, direction, outcome: 'confirmed' as const };
+  const next = { ...previous, revision: previous.revision + 1, queue, sourceOrder };
+  const confirm = (patch: Partial<ObserveTeamSnapshot>) => confirmsTeamOrder(previous, { ...next, ...patch }, status, input, 'workspace');
+  expect(confirm({})).toBe(true);
+  for (const patch of [{ queue: [...queue].reverse() }, { queue: [queue[0]!, queue[2]!, local] }, { queuePaused: false },
+    { queue: [queue[0]!, { ...local, workers: [] }, queue[2]!] }, { sourceOrder: undefined }, { workspaceId: 'other' },
+    { revision: previous.revision }, { sourceOrder: { ...sourceOrder, itemId: b.id } },
+    { sourceOrder: { ...sourceOrder, outcome: 'unknown' as const } }]) expect(confirm(patch)).toBe(false);
+  expect(confirmsTeamOrder(previous, next, status, { ...input, sourceItemIds: ['wrong'] }, 'workspace')).toBe(false);
+  expect(confirmsTeamOrder(previous, next, status, { ...input, sourceRevision: 'wrong' }, 'workspace')).toBe(false);
+});
+
+it('confirms an explicitly linked Codex reorder only with the complete writable prompt set and exact paused transition', () => {
+  const local = { id: 'local', goal: 'Keep this slot', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const linked = (id: string, promptId: string) => ({ ...local, id, goal: 'Review ' + id,
+    source: { sourceId: 'codex' as const, sessionId: 'observed', threadId: 'thread', itemId: promptId } });
+  const dragged = linked('dragged', 'prompt-a');
+  const target = linked('target', 'prompt-b');
+  const third = linked('third', 'prompt-c');
+  const tail = { ...local, id: 'tail', goal: 'Keep tail slot' };
+  const previous: ObserveTeamSnapshot = { ...BASE_SNAPSHOT, workspaceId: 'workspace', routeKey: 'route', queue: [dragged, local, target, third, tail],
+    queuePaused: true, sourceLinks: true, queueOrderFollow: true, queueOrderSync: true, codexOrderSync: true, queueLinkedReorder: true };
+  const status: ObservedCodexNativeQueueStatus = { sessionId: 'observed', threadId: 'thread', state: 'ready',
+    revision: 'c'.repeat(64), writeEnabled: true, reorderEnabled: true,
+    items: [dragged, target, third].map(row => ({ id: row.source.itemId, text: row.goal, editable: true, nonTextItems: 0 })) };
+  const input = { action: 'reorderLinkedCodex' as const, itemId: dragged.id, toItemId: target.id, sourceRevision: status.revision! };
+  const reordered = { ...previous, revision: previous.revision + 1, queue: [target, local, dragged, third, tail], queuePaused: true,
+    sourceOrder: { itemId: dragged.id, direction: 'toCodex' as const, outcome: 'confirmed' as const } };
+  const confirm = (patch: Partial<ObserveTeamSnapshot> = {}, reviewed = status) =>
+    confirmsTeamOrder(previous, { ...reordered, ...patch }, reviewed, input, 'workspace');
+
+  expect(confirm()).toBe(true);
+  for (const patch of [
+    { queue: [target, dragged, local, third, tail] },
+    { queue: [target, local, dragged, tail, third] },
+    { queue: [target, local, dragged, { ...third, workers: [] }, tail] },
+    { revision: previous.revision }, { routeKey: 'other' }, { workspaceId: 'other' }, { queuePaused: false },
+    { sourceLinks: undefined }, { queueOrderFollow: undefined }, { queueOrderSync: undefined }, { codexOrderSync: undefined },
+    { queueLinkedReorder: undefined }, { sourceOrder: undefined },
+    { sourceOrder: { itemId: target.id, direction: 'toCodex' as const, outcome: 'confirmed' as const } },
+    { sourceOrder: { itemId: dragged.id, direction: 'toTeam' as const, outcome: 'confirmed' as const } },
+    { sourceOrder: { itemId: dragged.id, direction: 'toCodex' as const, outcome: 'unknown' as const } },
+  ]) expect(confirm(patch)).toBe(false);
+  expect(confirm({}, { ...status, items: status.items.slice(0, 2) })).toBe(false);
+  expect(confirm({}, { ...status, items: status.items.map((item, i) => i ? item : { ...item, editable: false }) })).toBe(false);
+  expect(confirm({}, { ...status, items: status.items.map((item, i) => i ? item : { ...item, nonTextItems: 1 }) })).toBe(false);
+  expect(confirm({}, { ...status, revision: 'wrong' })).toBe(false);
+  expect(confirmsTeamOrder(previous, reordered, status, { ...input, toItemId: 'missing' }, 'workspace')).toBe(false);
 });

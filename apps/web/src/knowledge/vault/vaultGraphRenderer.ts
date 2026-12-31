@@ -66,6 +66,9 @@ const LABEL_POOL = 64;
 const PULSE_IDLE_MS = 15_000;
 const PULSE_HUBS = 6;
 const SIGNAL_MS = 1_100;
+// On selection, relay through a small second ring. Don't light an entire dense vault.
+const MAX_SIGNAL_RELAYS = 32;
+const RELAY_END = 1.66;
 
 /**
  * Light that adds colour and leaves alpha alone: the canvas is transparent over the stage's CSS
@@ -230,7 +233,8 @@ function createBuffers(graph: VaultGraph): Buffers {
       vGraphOpacity = aEdgeOpacity;
       float along = position.y < 0.5 ? 0.0 : 1.0;
       bool firing = uSignal >= 0.0 && aSignalDirection != 0.0;
-      vSignalAlong = firing ? (aSignalDirection > 0.0 ? along : 1.0 - along) : -1.0;
+      float band = abs(aSignalDirection) == 2.0 ? 2.0 : 0.0;
+      vSignalAlong = firing ? band + (aSignalDirection > 0.0 ? along : 1.0 - along) : -1.0;
       vSignalScale = firing ? max(1.0, 4.0 / max(linewidth, 0.25)) : 1.0;`)
     .replace('offset *= linewidth;', 'offset *= linewidth * vSignalScale;');
   lineMaterial.fragmentShader = signalVaryings + 'uniform float uSignalLight;\n' + lineMaterial.fragmentShader.replace(
@@ -240,12 +244,15 @@ function createBuffers(graph: VaultGraph): Buffers {
       float opacity = alpha * vGraphOpacity * graphFeather * 0.82;
       vec3 tint = diffuseColor.rgb;
       if (vSignalAlong >= 0.0) {
-        float distanceToHead = (uSignal - 0.12) / 0.64 - vSignalAlong;
+        bool relay = vSignalAlong > 1.5;
+        float distanceToHead = relay ? (uSignal - 0.80) / 0.62 - (vSignalAlong - 2.0)
+                                     : (uSignal - 0.12) / 0.64 - vSignalAlong;
         float wave = smoothstep(-0.06, 0.0, distanceToHead) * (1.0 - smoothstep(0.0, 0.28, distanceToHead));
         float crest = wave * (1.0 - smoothstep(0.08, 1.0, graphCrossSection));
         vec3 spark = mix(vec3(0.74, 1.0, 1.0), vec3(0.02, 0.18, 0.46), uSignalLight);
         tint = mix(tint, spark, crest);
-        opacity = max(opacity, alpha * min(1.0, 2.4 * vGraphOpacity) * crest);
+        float intensity = relay ? min(0.68, 16.0 * vGraphOpacity) : min(1.0, 2.4 * vGraphOpacity);
+        opacity = max(opacity, alpha * intensity * crest);
       }
       gl_FragColor = vec4(tint, opacity);`,
   );
@@ -297,7 +304,7 @@ export class VaultGraphRenderer {
   private options: GraphOptions | null = null;
   private controls: OrbitLike | null = null;
   private hovered: number | null = null;
-  private signal: { origin: number; start: number } | null = null;
+  private signal: { origin: number; start: number; cascade: boolean; relays: number } | null = null;
   private hasFrame = false;
   private moving = false;
   private simRunning = false;
@@ -443,7 +450,7 @@ export class VaultGraphRenderer {
       buffers.signal.value = -1;
     }
     if (before?.graph === next.graph && next.selected !== null && before.selected !== next.selected) {
-      this.startSignal(next.selected);
+      this.startSignal(next.selected, true);
     }
     const fog = this.ctx.scene.fog as Fog | null;
     if (fog?.color && next.theme?.background) fog.color.set(next.theme.background);
@@ -600,6 +607,21 @@ export class VaultGraphRenderer {
       if (direction) buffers.signalRoles[direction > 0 ? b : a] = 2;
       edgeColour.set(start, e * 6); edgeColour.set(end, e * 6 + 3);
     }
+    // Assign every direct neighbour first, independent of input edge order. The
+    // first visible incoming path claims each second-ring node once, even in cycles.
+    if (this.signal?.cascade) {
+      const roles = buffers.signalRoles;
+      this.signal.relays = 0;
+      for (let e = 0; appearance.showLinks && e < buffers.edgeCount && this.signal.relays < MAX_SIGNAL_RELAYS; e++) {
+        if (!edgeOpacity[e]) continue;
+        const a = graph.edges[e * 2]!, b = graph.edges[e * 2 + 1]!;
+        const direction = roles[a] === 2 && !roles[b] ? 2 : roles[b] === 2 && !roles[a] ? -2 : 0;
+        if (!direction) continue;
+        buffers.signalDirections[e] = direction;
+        roles[direction > 0 ? b : a] = 3;
+        this.signal.relays++;
+      }
+    }
     buffers.core.geometry.attributes.aSignalRole!.needsUpdate = true;
     buffers.lines.geometry.attributes.aSignalDirection!.needsUpdate = true;
     buffers.core.instanceColor!.needsUpdate = true;
@@ -722,9 +744,9 @@ export class VaultGraphRenderer {
     return nearest;
   }
 
-  private startSignal(origin: number) {
+  private startSignal(origin: number, cascade = false) {
     if (!this.buffers || !this.options || this.options.reducedMotion || document.hidden || !this.options.mask[origin]) return;
-    this.signal = { origin, start: performance.now() };
+    this.signal = { origin, start: performance.now(), cascade, relays: 0 };
     this.buffers.signal.value = 0;
   }
 
@@ -790,7 +812,7 @@ export class VaultGraphRenderer {
     if (drag.moved) {
       this.sim?.send(command({ type: 'release', index: drag.index }));
     } else if (event.type === 'pointerup') {
-      this.startSignal(drag.index);
+      this.startSignal(drag.index, true);
       this.restyle();
       this.options?.onSelect(drag.index);
     }
@@ -844,7 +866,7 @@ export class VaultGraphRenderer {
     const { camera, invalidate, gl, scene } = this.ctx;
     if (this.signal) {
       const progress = (performance.now() - this.signal.start) / SIGNAL_MS;
-      if (progress >= 1 || document.hidden) {
+      if (progress >= (this.signal.relays ? RELAY_END : 1) || document.hidden) {
         buffers.signal.value = -1;
         this.signal = null;
       } else {

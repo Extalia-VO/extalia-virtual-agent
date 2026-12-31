@@ -13,6 +13,19 @@ const status = (patch: Partial<ObservedCodexNativeQueueStatus> = {}): ObservedCo
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 const stops: Array<() => void> = [];
+it('preserves Claude move revisions only for complete matching Claude sessions, without Codex write access', () => {
+  const revision = 'a'.repeat(64);
+  const original = status({ claudeHandoff: { revision }, revision, writeEnabled: true, addEnabled: true });
+  const validate = (patch: Partial<ObservedCodexNativeQueueStatus> = {}, provider = 'claude-code') =>
+    validateCodexNativeQueue({ ...original, ...patch }, id, threadId, provider);
+  expect(validate().claudeHandoff).toEqual({ revision });
+  expect(validate().writeEnabled).toBeUndefined();
+  for (const patch of [{ queueUnavailable: true }, { truncated: true }, { claudeHandoff: { revision: 'unknown' } },
+    { state: 'private' as const }]) expect(validate(patch).claudeHandoff).toBeUndefined();
+  expect(validate({}, 'codex').claudeHandoff).toBeUndefined();
+  expect(validate({}, 'antigravity').claudeHandoff).toBeUndefined();
+});
+
 function setup(initial = status()) {
   const api = { observedCodexNativeQueueStatus: vi.fn(async () => initial), queueObservedCodexMessage: vi.fn(), changePromptQueue: vi.fn(), sendPrompt: vi.fn() };
   const control = createCodexNativeQueueControl(api as unknown as AgentHostApi, id, threadId);
@@ -463,6 +476,123 @@ it('offers a separate clear review only for known non-active goals and displays 
   expect(truncated).not.toContain(t.observedCodexNativeQueue.clearGoalReview);
 });
 
+it.each(['active', 'paused'] as const)('offers completion review only for a writable, identified, complete Codex %s goal', lifecycle => {
+  const goal = { objective: 'Finish the reviewed task', status: lifecycle, codexCreatedAt: 1_700_000_123 } as const;
+  const write = vi.fn(async () => status());
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: async () => status(),
+    mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  const t = MESSAGES.en, c = t.observedCodexNativeQueue;
+  const render = (snapshot: ObservedCodexNativeQueueStatus) => renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, control, view: { phase: 'ready', status: snapshot, refreshing: false },
+  }));
+  const review = render(status({ writeEnabled: true, revision: 'r1', goal }));
+  expect(review).toContain(c.completeGoalReview);
+  expect(renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, control, sourceLabel: 'Claude Code', view: { phase: 'ready', status: status({ writeEnabled: true, revision: 'r1', goal }), refreshing: false },
+  }))).not.toContain(c.completeGoalReview);
+  expect(write).not.toHaveBeenCalled();
+  const confirmation = renderToStaticMarkup(createElement(NativeQueueEditor, {
+    t, control, editor: { action: 'completeGoal', objective: goal.objective, codexCreatedAt: goal.codexCreatedAt, revision: 'r1' } as const,
+    revision: 'r1', busy: false, close: () => {},
+  }));
+  expect(confirmation).toContain(c.completeGoalWarning);
+  expect(confirmation).toContain(goal.objective);
+  expect(confirmation).toContain(c.completeGoalConfirm);
+  expect(confirmation).not.toMatch(/<(?:textarea|input)\b/);
+  expect(write).not.toHaveBeenCalled();
+  for (const snapshot of [
+    status({ revision: 'r1', goal }),
+    status({ writeEnabled: true, revision: 'r1', goal: { ...goal, codexCreatedAt: undefined } }),
+    status({ writeEnabled: true, revision: 'r1', goal: { ...goal, truncated: true } }),
+    status({ writeEnabled: true, revision: 'r1', truncated: true, goal }),
+    status({ writeEnabled: true, revision: 'r1', queueUnavailable: true, goal }),
+    status({ writeEnabled: true, revision: 'r1', goal: { ...goal, status: 'blocked' } }),
+    status({ writeEnabled: true, revision: 'r1', goal: { ...goal, status: 'usageLimited' } }),
+    status({ writeEnabled: true, revision: 'r1', goal: { ...goal, status: 'complete' } }),
+  ]) expect(render(snapshot)).not.toContain(c.completeGoalReview);
+});
+
+it('never offers completion for a CLI goal without a positive Codex creation timestamp', () => {
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: async () => status(),
+    mutateObservedCodexNativeQueue: vi.fn() } as unknown as AgentHostApi, id, threadId, 'codex');
+  const t = MESSAGES.en;
+  for (const codexCreatedAt of [undefined, 0, -1]) {
+    const html = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+      t, control, view: { phase: 'ready', refreshing: false, status: status({ writeEnabled: true, revision: 'r1',
+        goal: { objective: 'CLI goal without identity evidence', status: 'active', codexCreatedAt } }) },
+    }));
+    expect(html).not.toContain(t.observedCodexNativeQueue.completeGoalReview);
+  }
+});
+
+it.each([true, false])('reconciles a lost completion reply against the original creation stamp only (matched %s)', async same => {
+  const input = { action: 'completeGoal', revision: 'r1', objective: 'Finish this task', codexCreatedAt: 1_700_000_123 } as const;
+  const goal = { objective: input.objective, codexCreatedAt: input.codexCreatedAt };
+  const initial = status({ writeEnabled: true, revision: 'r1', goal: { ...goal, status: 'paused' } });
+  const current = status({ writeEnabled: true, revision: 'r2',
+    goal: { ...goal, codexCreatedAt: goal.codexCreatedAt + (same ? 0 : 1), status: 'complete' } });
+  const read = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(current).mockResolvedValue(initial);
+  const write = vi.fn().mockRejectedValue(new Error('No reply'));
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: read,
+    mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  expect(await control.mutate(input)).toBe(false);
+  await settle();
+  expect(control.getSnapshot().notice).toBe(same ? 'observedComplete' : 'uncertain');
+  await control.refresh();
+  expect(control.getSnapshot().notice).not.toBe('observedComplete');
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it('completes only the exact reviewed Codex goal and requires a changed revision with unchanged queue items', async () => {
+  const initial = status({ writeEnabled: true, revision: 'r1', goal: { objective: 'Finish this task', status: 'active', codexCreatedAt: 1_700_000_123 } });
+  const completed = status({ writeEnabled: true, revision: 'r2', goal: { objective: 'Finish this task', status: 'complete', codexCreatedAt: 1_700_000_123 } });
+  const write = vi.fn(async () => completed);
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: async () => initial,
+    mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  const input = { action: 'completeGoal', revision: 'r1', objective: 'Finish this task', codexCreatedAt: 1_700_000_123 } as const;
+  expect(await control.mutate(input)).toBe(true);
+  expect(write).toHaveBeenCalledExactlyOnceWith(id, input);
+  expect(control.getSnapshot()).toMatchObject({ notice: 'saved', status: { revision: 'r2', goal: { status: 'complete' }, items: initial.items } });
+});
+
+it.each([
+  { name: 'revision', patch: { revision: 'stale' } },
+  { name: 'objective', patch: { objective: 'Another goal' } },
+  { name: 'creation time', patch: { codexCreatedAt: 1_700_000_124 } },
+])('refuses a stale completion review when its $name changed', async ({ patch }) => {
+  const initial = status({ writeEnabled: true, revision: 'r1', goal: { objective: 'Finish this task', status: 'active', codexCreatedAt: 1_700_000_123 } });
+  const write = vi.fn(async () => initial);
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: async () => initial,
+    mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  const input = { action: 'completeGoal', revision: 'r1', objective: 'Finish this task', codexCreatedAt: 1_700_000_123, ...patch } as const;
+  expect(await control.mutate(input)).toBe(false);
+  expect(control.getSnapshot().notice).toBe('changed');
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'same revision', patch: { revision: 'r1' } },
+  { name: 'different objective', patch: { goal: { objective: 'Different task', status: 'complete' as const, codexCreatedAt: 1_700_000_123 } } },
+  { name: 'wrong goal status', patch: { goal: { objective: 'Finish this task', status: 'paused' as const, codexCreatedAt: 1_700_000_123 } } },
+  { name: 'wrong creation time', patch: { goal: { objective: 'Finish this task', status: 'complete' as const, codexCreatedAt: 1_700_000_124 } } },
+  { name: 'altered queue', patch: { items: [{ id: 'other-entry', text: 'Changed prompt', nonTextItems: 0 }] } },
+])('treats a completion response with $name as uncertain and blocks repeat writes', async ({ patch }) => {
+  const initial = status({ writeEnabled: true, revision: 'r1', goal: { objective: 'Finish this task', status: 'active', codexCreatedAt: 1_700_000_123 } });
+  const response = status({ writeEnabled: true, revision: 'r2', goal: { objective: 'Finish this task', status: 'complete', codexCreatedAt: 1_700_000_123 }, ...patch });
+  const write = vi.fn(async () => response);
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: async () => initial,
+    mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  const input = { action: 'completeGoal', revision: 'r1', objective: 'Finish this task', codexCreatedAt: 1_700_000_123 } as const;
+  expect(await control.mutate(input)).toBe(false);
+  expect(control.getSnapshot().notice).toBe('uncertain');
+  expect(await control.mutate(input)).toBe(false);
+  expect(write).toHaveBeenCalledExactlyOnceWith(id, input);
+});
+
 it.each(['claude-code', 'antigravity'])('does not expose Codex writes on %s', async source => {
   const write = vi.fn();
   const api = { observedNativeQueueStatus: async () => status({ writeEnabled: true, revision: 'r1' }), mutateObservedCodexNativeQueue: write };
@@ -492,7 +622,109 @@ it('offers Team links only for identifiable active goals and complete text promp
   expect(render('Antigravity')).toBe(1);
   expect(render('Antigravity', { goal: antigravityGoal })).toBe(2);
   expect(render('Antigravity', { goal: { ...antigravityGoal, truncated: true } })).toBe(1);
+  expect(render('Claude Code', { goal: { ...goal, instanceId: threadId } })).toBe(2);
   for (const itemId of ['queuedMessages-1', 'queuedUserInputs-0', 'step-12']) {
     expect(render('Antigravity', { items: [{ id: itemId, text: 'By position', nonTextItems: 0 }] })).toBe(0);
   }
 });
+
+it.each([
+  ['codex', 'Codex', 'en'], ['antigravity', 'Antigravity', 'id'], ['claude-code', 'Claude Code', 'en'],
+] as const)('shows distinct Team progress beside exact %s goals and prompts (%s, %s)', (sourceId, sourceLabel, locale) => {
+  const { control } = setup();
+  const t = MESSAGES[locale], c = t.observedCodexNativeQueue;
+  const workspaceId = 'workspace';
+  const snapshot = validateCodexNativeQueue(status({
+    goal: { objective: 'Review native goal', status: 'active',
+      ...(sourceId === 'antigravity' ? { instanceId: antigravityGoal.instanceId }
+        : sourceId === 'claude-code' ? { instanceId: threadId } : {}) },
+    items: ['queued', 'running', 'paused', 'unlinked'].map(id => ({ id, text: `Prompt ${id}`, nonTextItems: 0 })),
+    teamProgress: { workspaceId, sourceId, revision: 7, entries: [
+      { state: 'completed' }, { itemId: 'queued', state: 'queued' }, { itemId: 'running', state: 'running' }, { itemId: 'paused', state: 'paused' },
+    ] },
+  }), id, threadId, sourceId);
+  const render = (workspace?: string, provider = sourceId, disabled = false) => renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, sourceId: provider, sourceLabel, workspaceId: workspace, control, disabled, onTeamGoal: vi.fn(), onFollowSource: vi.fn(),
+    view: { phase: 'ready', refreshing: false, status: snapshot },
+  }));
+  const html = render(workspaceId);
+  const badge = (state: keyof typeof c.teamProgress) => `<span class="native-team-progress" data-state="${state}">${c.teamProgress[state]}</span>`;
+  expect(html).toContain(`${c.statesGoal.active}</strong>${badge('completed')}`);
+  for (const state of ['queued', 'running', 'paused'] as const) expect(html).toContain(`Prompt ${state}</span>${badge(state)}`);
+  expect(html.split('class="native-team-progress"')).toHaveLength(5);
+  expect(html.split(c.followTeam)).toHaveLength(6);
+  expect(render('other-workspace')).not.toContain('native-team-progress');
+  expect(render()).not.toContain('native-team-progress');
+  expect(render(workspaceId, sourceId === 'codex' ? 'antigravity' : 'codex')).not.toContain('native-team-progress');
+  expect(render(workspaceId, sourceId, true)).not.toContain('native-team-progress');
+
+  const progress = snapshot.teamProgress!;
+  const invalid = { ...progress, entries: [...progress.entries, { itemId: 'stale', state: 'running' as const }] };
+  const sanitized = validateCodexNativeQueue({ ...snapshot, teamProgress: invalid }, id, threadId, sourceId);
+  expect(sanitized.teamProgress).toBeUndefined();
+  expect(sanitized.goal).toEqual(snapshot.goal);
+  expect(sanitized.items).toEqual(snapshot.items);
+});
+
+it('shows a Team hold beside the original Codex quota status', () => {
+  const { control } = setup();
+  const t = MESSAGES.id, c = t.observedCodexNativeQueue;
+  const workspaceId = 'workspace';
+  const snapshot = validateCodexNativeQueue(status({ items: [],
+    goal: { objective: 'Observe native quota', status: 'usageLimited', codexCreatedAt: 123 },
+    teamProgress: { workspaceId, sourceId: 'codex', revision: 7, entries: [{ state: 'paused' }] },
+  }), id, threadId, 'codex');
+  const html = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+    t, control, workspaceId, onFollowSource: vi.fn(), view: { phase: 'ready', refreshing: false, status: snapshot },
+  }));
+  expect(html).toContain(`${c.statesGoal.usageLimited}</strong><span class="native-team-progress" data-state="paused">${c.teamProgress.paused}</span>`);
+  expect(html).not.toContain(c.followTeam);
+});
+
+it('retains only valid native Codex creation markers for paired goal review', () => {
+  const project = (codexCreatedAt: number, sourceId = 'codex') => validateCodexNativeQueue(
+    status({ goal: { status: 'active', objective: 'Active objective', codexCreatedAt } }), id, threadId, sourceId).goal;
+  expect(project(123)?.codexCreatedAt).toBe(123);
+  for (const stamp of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) expect(project(stamp)?.codexCreatedAt).toBeUndefined();
+  expect(project(123, 'claude-code')?.codexCreatedAt).toBeUndefined();
+});
+
+it.each(['codex', 'antigravity', 'claude-code'])('supersedes a stale %s poll immediately after a Team write', async sourceId => {
+  const old = deferred<ObservedCodexNativeQueueStatus>();
+  const read = vi.fn(async () => status({ items: [] })).mockReturnValueOnce(old.promise);
+  const api = { observedNativeQueueStatus: read, mutateObservedCodexNativeQueue: vi.fn(), removeObservedAntigravity: vi.fn() };
+  const control = createCodexNativeQueueControl(api as unknown as AgentHostApi, id, threadId, sourceId);
+  stops.push(control.start());
+  await control.refreshAfterTeamWrite();
+  expect(control.getSnapshot().status?.items).toEqual([]);
+  old.resolve(status()); await settle();
+  expect(control.getSnapshot().status?.items).toEqual([]);
+  control.setVisible(false); await control.refreshAfterTeamWrite();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(api.mutateObservedCodexNativeQueue).not.toHaveBeenCalled();
+  expect(api.removeObservedAntigravity).not.toHaveBeenCalled();
+});
+
+it.each([['codex', 'Codex', 'en'], ['antigravity', 'Antigravity', 'id'], ['claude-code', 'Claude Code', 'id']] as const)(
+  'distinguishes a pending transfer review from a confirmed move in %s', (sourceId, sourceLabel, locale) => {
+    const t = MESSAGES[locale], c = t.observedCodexNativeQueue;
+    const { control } = setup();
+    const workspaceId = 'workspace';
+    for (const state of ['forwarded', 'review'] as const) {
+      const snapshot = validateCodexNativeQueue(status({ teamProgress: { workspaceId, sourceId, revision: 8,
+        entries: [{ itemId: 'entry', state }] } }), id, threadId, sourceId);
+      if (sourceId === 'claude-code' && state === 'forwarded') {
+        expect(snapshot.teamProgress).toBeUndefined();
+        continue;
+      }
+      const html = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, {
+        t, control, sourceId, sourceLabel, workspaceId, onFollowSource: vi.fn(), onTeamGoal: vi.fn(),
+        view: { phase: 'ready', refreshing: false, status: snapshot },
+      }));
+      expect(html).toContain(c.teamProgress[state]);
+      expect(html).toContain(state === 'review' ? c.transferPending : c.transferred);
+      expect(html.includes(c.followTeam)).toBe(state === 'forwarded');
+      expect(html.includes(c.reviewTeam)).toBe(state === 'forwarded');
+      expect(html).toContain('Original prompt');
+    }
+  });

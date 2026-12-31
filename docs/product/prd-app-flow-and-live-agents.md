@@ -393,6 +393,39 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented (0.4.440, 2026-12-31) · The host checks paused Team links after restart and with the inspector closed. One conversation per turn, fresh confirmation before a prompt hold or terminal goal closure, no dispatch. The supervisor shortcut counts copies awaiting review separately. Verified a local Codex server with the browser closed, host privacy and concurrent workspace isolation, plus Claude Code and Antigravity fixtures.
+
+- Implemented (0.4.439, 2026-12-31) · While Team is open, recheck linked prompts missing from a complete source queue and set them aside for review. Preserve the original recipients, text and slot. The queue stays paused until explicitly resumed. Verified a lost reply, source deletion, guarded restore, local dismissal and ordered simulated dispatch with an isolated Codex server. Claude Code and Antigravity used local fixtures.
+
+- Implemented (0.4.438, 2026-12-31) · Save a changed supervisor and update selected waiting goals in one paused revision, or apply the saved team separately. Verified selective transfer, a stale review, a lost reply and separate resume with a local Codex source and simulated workers.
+
+- Implemented (0.4.437, 2026-12-31) · The 3D Knowledge graph relays a selection to a bounded second ring of visible notes. Hover stays local. Checked browser playback, reduced motion, idle frames and masked branches.
+- Implemented (0.4.437, 2026-12-31) · Preview and confirm one linked move in both paused Team and writable Codex queues. Local browser tests covered keyboard, drag, a narrow viewport, concurrent changes and lost replies using an isolated Codex server and simulated workers.
+
+- Implemented (0.4.436, 2026-12-31) · Review and mark an identified active or paused goal complete on its original Codex server. Local browser tests verified cancellation before sending, receipt loss, same-text replacement, preservation of four prompts and the resulting Team archive.
+
+- Implemented (0.4.435, 2026-12-31) · Follow a watched session’s order for linked prompts while Team is open and paused. Verify again at resume and keep independent slots fixed. Exercised with a local Codex server and simulated Claude Code and Antigravity sources.
+
+- Implemented (0.4.434, 2026-12-31) · When the Team panel sees a closed goal, or before the supervisor starts it, verify the original objective and instance. Archive only that entry, keep the next task paused and show the five latest source outcomes. Verified with local Codex and paired Claude Code using simulated model replies, plus Antigravity fixtures.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.433) · Keep identified prompt transfers out of the Team inbox. Hold potentially matching prompts during an unresolved transfer. Verified with a local Codex app-server, Claude Code 2.1.295 and 2.1.352 using local model fixtures, and simulated Antigravity delivery and response loss.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.432) · Show Team progress next to source prompts and goals. Count only new eligible work in the shortcut and inbox. Retain 128 completion fingerprints per workspace for stable source IDs. Verified local Codex and paired Claude Code 2.1.295 and 2.1.352 using simulated model replies, plus Antigravity fixtures.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.431) · A paused Team queue can move an independent text prompt to an explicitly paired Claude Code CLI. The host verifies the native message or saved result and reconciles late confirmations without another write. Local browser checks used the installed CLI with a temporary profile and loopback model for initial and follow-up messages. Live accounts remain untested.
+
+- Implemented locally (Codex, 2026-12-31) · Move one independent text prompt from a paused Team queue to the selected authorized Codex or Antigravity session. A saved hold prevents repeat delivery across restarts. Tests cover a local Codex owner, simulated Antigravity receipts, stale reviews, double clicks, and lost confirmations.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.429) · Live source inbox and reviewed batch import for a paused supervisor queue. Existing source polling updates counts and choices. Local browser tests covered new prompts, stale review, lost confirmation, draft preservation and three ordered consultations with simulated workers. The Codex server used a temporary profile. Claude Code and Antigravity used simulated source records. Live accounts remain untested.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.428) · Compare and apply linked pending prompt order in a paused Team queue. Preserve independent positions and verify the full queue after writing to a Codex owner. Browser checks covered both directions with a local Codex app-server, lost acknowledgement, stale review, and import from a simulated Claude Code journal and Antigravity stream. Live accounts remain untested.
+
+- Implemented locally (Codex, 2026-12-31, 0.4.427) · Review and withdraw one linked pending text prompt from Codex or Antigravity and a paused Team queue together. Recheck both queues and serialize checks from the same consultation. Keep independent Team removal and never retry an uncertain native write. Browser checks used a local Codex server and a simulated Antigravity stream with a neighboring media item. Live Antigravity remains unverified.
+
+- Implemented locally (Codex, 2026-12-31) · Follow provider goal outcomes across Team drafts, waiting items and runs. Codex usage and budget limits hold the reply until explicit resume. New Codex links retain the creation timestamp. Verified with a temporary Codex server, browser, CLI simulations and provider fixtures.
+
+- Implemented locally (Codex, 2026-12-31) · Review and confirm pause or resume for Team and its linked writable Codex goal together. Keep independent controls. Hold the run on uncertain native writes and refresh both views after lost receipts. Verified with an isolated Codex server and simulated model responses.
+
 - Implemented locally (Codex, 2026-12-31) · A paused Codex goal holds an active supervisor consultation and stops its timer. Verify the original goal before explicit Team resume. Local app-server and browser tests covered paused supervisor and worker replies, changed creation time, and no repeated calls.
 
 - Implemented locally (Codex, 2026-12-31) · The visible Team queue checks linked items in other watched sessions within the workspace. Review changed prompts or goals without switching sessions. One scoped read per conversation, explicit acceptance and dismissal of stale comparisons.

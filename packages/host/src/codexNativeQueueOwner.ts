@@ -117,6 +117,7 @@ async function withOwner<T>(options: CodexNativeOwnerOptions, run: (owner: Owner
 interface OwnerSnapshot {
   result: CodexNativeQueueResult;
   rows: ObjectValue[];
+  rawGoal: ObjectValue | undefined;
 }
 
 async function readOwner(owner: Owner, threadId: string, active = owner.active): Promise<OwnerSnapshot> {
@@ -131,7 +132,7 @@ async function readOwner(owner: Owner, threadId: string, active = owner.active):
   const goalRevision = rawGoal && projected ? [rawGoal.threadId, rawGoal.createdAt, rawGoal.objective, rawGoal.status, rawGoal.tokenBudget] : projected;
   // Keep raw queue rows in the revision so changes to rich text, media or item metadata are detected.
   result.ownerRevision = createHash('sha256').update(JSON.stringify([owner.pin.identity, queue, goalRevision])).digest('hex');
-  return { result, rows: (queue as { data: ObjectValue[] }).data };
+  return { result, rows: (queue as { data: ObjectValue[] }).data, rawGoal };
 }
 
 export function readCodexNativeQueueOwner(options: CodexNativeOwnerOptions): Promise<CodexNativeQueueResult> {
@@ -154,6 +155,10 @@ export function checkedNativeMutation(value: unknown): ObservedCodexNativeQueueM
     && input.itemIds.every(id => text(id, 256)) && new Set(input.itemIds).size === input.itemIds.length) return { action, revision, itemIds: [...input.itemIds] };
   if (action === 'saveGoal' && text(input.objective, CODEX_NATIVE_GOAL_LIMIT)) return { action, revision, objective: input.objective.trim() };
   if (action === 'clearGoal' && Object.keys(input).sort().join(',') === 'action,revision') return { action, revision };
+  if (action === 'completeGoal' && Object.keys(input).sort().join(',') === 'action,codexCreatedAt,objective,revision'
+    && text(input.objective, CODEX_NATIVE_GOAL_LIMIT) && typeof input.codexCreatedAt === 'number'
+    && Number.isSafeInteger(input.codexCreatedAt) && input.codexCreatedAt > 0)
+    return { action, revision, objective: input.objective, codexCreatedAt: input.codexCreatedAt };
   if (action === 'pauseGoal' || action === 'resumeGoal') return { action, revision };
   throw new CodexNativeMutationError('input');
 }
@@ -162,7 +167,8 @@ export function canReorderNativeQueue(result: CodexNativeQueueResult): boolean {
   return !result.truncated && result.items.every(item => item.editable === true);
 }
 
-function nativeRequest(threadId: string, state: CodexNativeQueueResult, input: ObservedCodexNativeQueueMutation): { method: string; params: ObjectValue } {
+function nativeRequest(threadId: string, { result: state, rawGoal }: OwnerSnapshot,
+  input: ObservedCodexNativeQueueMutation): { method: string; params: ObjectValue } {
   const { action } = input;
   if (action === 'update' || action === 'delete') {
     const item = state.items.find(item => item.id === input.itemId);
@@ -189,6 +195,13 @@ function nativeRequest(threadId: string, state: CodexNativeQueueResult, input: O
   if (action === 'clearGoal') {
     if (!state.goal || state.goal.truncated || state.goal.status === 'active') throw new CodexNativeMutationError('unavailable');
     return { method: 'thread/goal/clear', params };
+  }
+  if (action === 'completeGoal') {
+    const goal = state.goal;
+    if (state.truncated || !goal || goal.status !== 'active' && goal.status !== 'paused') throw new CodexNativeMutationError('unavailable');
+    if (goal.objective !== input.objective || rawGoal?.objective !== input.objective || goal.codexCreatedAt !== input.codexCreatedAt)
+      throw new CodexNativeMutationError('stale');
+    return { method: 'thread/goal/set', params: { ...params, status: 'complete' } };
   }
   if (action === 'pauseGoal' && state.goal?.status === 'active') return { method: 'thread/goal/set', params: { ...params, status: 'paused' } };
   if (action === 'resumeGoal' && state.goal?.status === 'paused') return { method: 'thread/goal/set', params: { ...params, status: 'active' } };
@@ -232,6 +245,15 @@ function verifyMutationReply(input: ObservedCodexNativeQueueMutation, params: Ob
     const beforeQueue = JSON.stringify(before.rows);
     return after => after.result.goal === null && JSON.stringify(after.rows) === beforeQueue;
   }
+  if (input.action === 'completeGoal') {
+    const budget = before.rawGoal?.tokenBudget ?? null;
+    const matches = (goal?: ObjectValue) => !!goal && goal.threadId === params.threadId && goal.objective === input.objective
+      && goal.createdAt === input.codexCreatedAt && goal.status === 'complete' && (goal.tokenBudget ?? null) === budget;
+    if (!matches(object(reply.goal))) throw new CodexNativeMutationError('unknown');
+    const beforeQueue = JSON.stringify(before.rows);
+    return after => matches(after.rawGoal) && after.result.goal?.status === 'complete' && !after.result.goal.truncated
+      && !after.result.truncated && JSON.stringify(after.rows) === beforeQueue;
+  }
   const expectedObjective = input.action === 'saveGoal' ? input.objective : before.result.goal?.objective;
   const expectedStatus = params.status;
   const matches = (goal: CodexNativeQueueResult['goal']) => !!goal && !goal.truncated && goal.objective === expectedObjective && goal.status === expectedStatus;
@@ -239,14 +261,15 @@ function verifyMutationReply(input: ObservedCodexNativeQueueMutation, params: Ob
   return after => matches(after.result.goal);
 }
 
-export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions, input: ObservedCodexNativeQueueMutation,
+export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions & { requirePendingAppend?: boolean }, value: ObservedCodexNativeQueueMutation,
   expectedRevision: string, authorize: () => Promise<boolean>): Promise<CodexNativeQueueResult> {
+  const input = value.action === 'completeGoal' ? checkedNativeMutation(value) : value;
   let sent = false;
   try {
     return await withOwner(options, async owner => {
       const current = await readOwner(owner, options.threadId);
       if (current.result.ownerRevision !== expectedRevision || owner.changed()) throw new CodexNativeMutationError('stale');
-      const { method, params } = nativeRequest(options.threadId, current.result, input);
+      const { method, params } = nativeRequest(options.threadId, current, input);
       if (input.action === 'add' && !await activeOwnerThread(owner.rpc, options)) throw new CodexNativeMutationError('stale');
       if ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || !(await authorize())) throw new CodexNativeMutationError('unavailable');
       if (owner.changed()) throw new CodexNativeMutationError('stale');
@@ -257,6 +280,11 @@ export async function mutateCodexNativeQueue(options: CodexNativeOwnerOptions, i
       const verifyReadback = verifyMutationReply(input, params, reply, current);
       const after = await readOwner(owner, options.threadId, await activeOwnerThread(owner.rpc, options));
       if (!verifyReadback(after)) throw new CodexNativeMutationError('unknown');
+      if (input.action === 'completeGoal' && ((await ownerSocket(options.codexHome)).identity !== owner.pin.identity || options.signal?.aborted))
+        throw new CodexNativeMutationError('unknown');
+      // A consumed add followed by someone else's identical prompt is not a Team transfer receipt.
+      if (options.requirePendingAppend && input.action === 'add' && after.rows.at(-1)?.id !== object(reply.queuedSubmission)?.id)
+        throw new CodexNativeMutationError('unknown');
       return after.result;
     });
   } catch (error) {

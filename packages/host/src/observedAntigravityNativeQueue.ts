@@ -4,6 +4,7 @@ import { redact } from '@extalia/core';
 import { antigravityPendingInputs, antigravityRemovalTargets, validAntigravityQueueId } from './antigravityPendingInput.js';
 import { readPendingAgentMessages } from './antigravityQueueStream.js';
 import { buildAntigravityModelCatalog } from './antigravityModels.js';
+import { validTeamSourceLink, validTeamHandoffTarget, type TeamHandoffTarget, teamHandoffGrant, withdrawableTeamSource, type TeamSourceLink } from '@extalia/platform';
 import type { AntigravityQueueReceipt, AntigravityQueueRemoval, AntigravityQueueSubmission, ObservedCodexNativeGoal, ObservedCodexNativeQueueItem, ObservedCodexNativeQueueStatus } from '@extalia/platform';
 
 const MAX_ITEMS = 50;
@@ -126,6 +127,8 @@ function collectRawQueuedEntries(payload: Record<string, unknown>, nativeSession
   }
 
   const entries = new Map<string, ObservedCodexNativeQueueItem>();
+  const seen = new Set<string>();
+  let promptQueueComplete = hasQueueList;
   for (const [field, list] of Object.entries({ queuedMessages, queuedUserInputs })) {
     if (list === undefined) continue;
     if (!Array.isArray(list)) return;
@@ -133,6 +136,8 @@ function collectRawQueuedEntries(payload: Record<string, unknown>, nativeSession
       const input = record(value);
       const id = messageId(input) ?? `${field}-${index}`;
       if (input?.status !== undefined && typeof input.status !== 'string') return;
+      if (seen.has(id) || !identifiableQueueRow(input, id, nativeSessionId) || inactiveIds.has(id)) promptQueueComplete = false;
+      seen.add(id);
       if (typeof input?.status === 'string' && NON_PENDING_STEP_STATUSES.has(input.status)) {
         inactiveIds.add(id);
         continue;
@@ -145,7 +150,7 @@ function collectRawQueuedEntries(payload: Record<string, unknown>, nativeSession
   for (const step of pendingSteps) if (!entries.has(step.id)) entries.set(step.id, step);
   for (const id of inactiveIds) entries.delete(id);
   if (!hasQueueList && !entries.size) return;
-  return { entries: [...entries.values()], complete: hasQueueList };
+  return { entries: [...entries.values()], complete: hasQueueList, promptQueueComplete };
 }
 
 interface QueueRead {
@@ -202,8 +207,8 @@ export async function antigravityQueueOwner(options: QueueRead) {
 // Streaming daemons publish pending input separately from the historical steps.
 // Only a complete snapshot for this exact conversation and trajectory grants writes.
 async function withPendingInputs(
-  options: QueueRead, daemon: AntigravityDaemonRef, payload: Record<string, unknown>, readGoal = false, attestQueue = false,
-): Promise<{ payload: Record<string, unknown>; goal?: ObservedCodexNativeGoal; attestedMessages?: Record<string, unknown>[] }> {
+  options: QueueRead, daemon: AntigravityDaemonRef, payload: Record<string, unknown>, readGoal = false, attestQueue: boolean | 'receipt' = false,
+): Promise<{ payload: Record<string, unknown>; goal?: ObservedCodexNativeGoal; attestedMessages?: Record<string, unknown>[]; streamQueueAttested?: boolean }> {
   const trajectory = matchingTrajectory(payload, options.nativeSessionId);
   const origin = antigravityOrigin(daemon);
   if (!origin || !trajectory || typeof trajectory.trajectoryId !== 'string' || !trajectory.trajectoryId.trim()) return { payload };
@@ -215,7 +220,8 @@ async function withPendingInputs(
   const explicit = trajectory.queuedMessages !== undefined || trajectory.queuedUserInputs !== undefined;
   if (explicit && !readGoal && !attestQueue) return { payload };
   const update = await readPendingAgentMessages({
-    origin, conversationId: options.nativeSessionId, trajectoryId: trajectory.trajectoryId, goalOnly: explicit && !attestQueue, waitForGoal: readGoal, attestQueue,
+    origin, conversationId: options.nativeSessionId, trajectoryId: trajectory.trajectoryId, goalOnly: explicit && !attestQueue,
+    waitForGoal: readGoal, attestQueue: attestQueue || (!explicit && readGoal),
     csrfToken: daemon.csrfToken, fetchFn: options.fetchFn, canRead: options.canRead,
   });
   if (!update || !options.canRead()) return { payload };
@@ -226,6 +232,9 @@ async function withPendingInputs(
     payload: { ...payload, status, ...(inputs ? { trajectory: { ...trajectory, queuedMessages: inputs } } : {}) },
     goal: readGoal ? update.goal : undefined,
     attestedMessages: update.attestedMessages,
+    ...(inputs ? { streamQueueAttested: !!update.attestedMessages && update.attestedMessages.every(message =>
+      message.truncated === undefined || message.truncated === false)
+      && inputs.length === antigravityRemovalTargets(update.attestedMessages, options.nativeSessionId).length } : {}),
   };
 }
 
@@ -234,11 +243,14 @@ async function inspect(options: QueueRead, readGoal = true, attestQueue = false)
     if (!options.canRead()) break;
     const initial = await readTrajectory(options, daemon);
     if (!initial) continue;
-    const { payload, goal, attestedMessages } = await withPendingInputs(options, daemon, initial, readGoal, attestQueue);
+    const { payload, goal, attestedMessages, streamQueueAttested } = await withPendingInputs(options, daemon, initial, readGoal, attestQueue);
     if (!options.canRead()) return;
     const projection = collectRawQueuedEntries(payload, options.nativeSessionId);
     if (projection || goal) return {
       daemon, payload, goal, attestedMessages, entries: projection?.entries ?? [], complete: projection?.complete ?? false,
+      promptQueueComplete: projection?.promptQueueComplete === true && streamQueueAttested !== false
+        && (!attestedMessages || streamQueueAttested !== undefined || agreesWithStream(payload, options.nativeSessionId, attestedMessages))
+        && !conflictingQueueWorkspace(payload, options.workspaceUri),
       queueUnavailable: !projection,
     };
   }
@@ -282,6 +294,7 @@ function project(options: QueueRead, source?: Projection): ObservedCodexNativeQu
     observedAt: new Date().toISOString(),
     ...(source.goal ? { goal: source.goal } : {}),
     ...(source.queueUnavailable ? { queueUnavailable: true } : {}),
+    ...(source.promptQueueComplete && !truncated ? { antigravityQueueComplete: true } : {}),
     ...(truncated ? { truncated: true } : {}),
   };
 }
@@ -348,6 +361,81 @@ function receiptEvidence(payload: Record<string, unknown>, operationId: string, 
   return result.length ? result.every(Boolean) : undefined;
 }
 
+const RECEIPT_ROW_FIELDS = new Set(['id', 'messageId', 'clientMessageId', 'envelopeId', 'status', 'recipient',
+  'deliveryStrategy', 'hideFromUser', 'truncated', 'text', 'userResponse', 'items', 'media', 'images', 'fileComments',
+  'fileDiffComments', 'artifactComments', 'sideChannels']);
+
+function queuedRows(trajectory: Record<string, unknown> | undefined) {
+  return [trajectory?.queuedMessages, trajectory?.queuedUserInputs]
+    .flatMap(list => Array.isArray(list) ? list : []).map(record);
+}
+
+function queueAliases(row?: Record<string, unknown>) {
+  return [row?.id, row?.messageId, row?.clientMessageId, row?.envelopeId].filter(id => id !== undefined);
+}
+
+function identifiableQueueRow(row: Record<string, unknown> | undefined, id: string, session: string) {
+  if (!row || !validAntigravityQueueId(id) || /^(?:queuedMessages|queuedUserInputs|step)-\d+$/.test(id)
+    || !queueAliases(row).length || queueAliases(row).some(alias => alias !== id)
+    || Object.keys(row).some(key => !RECEIPT_ROW_FIELDS.has(key))
+    || (row.status !== undefined && !QUEUED_STEP_STATUSES.has(String(row.status)) && !NON_PENDING_STEP_STATUSES.has(String(row.status)))
+    || (row.recipient !== undefined && row.recipient !== session)
+    || (row.deliveryStrategy !== undefined && row.deliveryStrategy !== 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE')
+    || (row.hideFromUser !== undefined && row.hideFromUser !== false)
+    || (row.truncated !== undefined && row.truncated !== false)) return false;
+  const content = queuedContent(row);
+  const alternatives = [row.text, row.userResponse];
+  return !!content && alternatives.every(text => text === undefined || text === '' || (
+    typeof text === 'string' && text.trim() === content.text));
+}
+
+function conflictingQueueWorkspace(payload: Record<string, unknown>, workspaceUri?: string) {
+  const trajectory = record(payload.trajectory), metadata = record(trajectory?.metadata);
+  const uris = metadata?.workspaceUris;
+  return (trajectory?.metadata !== undefined && !metadata) || (uris !== undefined && (
+    !Array.isArray(uris) || uris.length > 1 || (workspaceUri !== undefined && uris[0] !== workspaceUri)));
+}
+
+/** Delivery may be confirmed by history, but only an identified pending row can be linked. */
+function pendingReceiptItem(scope: DeliveryScope, before: Projection, payload: Record<string, unknown>,
+  operationId: string, text: string, stream?: Awaited<ReturnType<typeof withPendingInputs>>) {
+  if (payload.status !== RUNNING || stream && !stream.attestedMessages) return;
+  const { nativeSessionId } = scope;
+  const rows = queuedRows(record(payload.trajectory));
+  const tagged = rows.filter(row => row?.clientMessageId === operationId);
+  const [row] = tagged;
+  if (!row || tagged.length !== 1 || Object.keys(row).some(key => !RECEIPT_ROW_FIELDS.has(key))
+    || !stream && row.envelopeId !== undefined
+    || row.status !== undefined && (typeof row.status !== 'string' || !QUEUED_STEP_STATUSES.has(row.status))
+    || row.recipient !== undefined && row.recipient !== nativeSessionId
+    || row.deliveryStrategy !== undefined && row.deliveryStrategy !== 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE'
+    || row.hideFromUser !== undefined && row.hideFromUser !== false
+    || row.truncated !== undefined && row.truncated !== false
+    || row.id !== undefined && row.messageId !== undefined && row.id !== row.messageId) return;
+  const content = queuedContent(row);
+  if (!content || content.text !== text || content.nonTextItems) return;
+  const parts = Array.isArray(row.items) ? row.items.map(record) : [];
+  if (parts.some(part => !part || Object.keys(part).length !== 1 || typeof part.text !== 'string')
+    || [parts.map(part => part?.text).join('\n'), row.text, row.userResponse]
+      .some(value => value !== undefined && value !== '' && value !== text)) return;
+
+  const itemId = messageId(row);
+  const ids = queueAliases(row);
+  if (!itemId || !ids.every(validAntigravityQueueId)) return;
+  const hasAlias = (other?: Record<string, unknown>) => queueAliases(other).some(id => ids.some(alias => alias === id));
+  if (rows.some(other => other !== row && hasAlias(other))
+    || before.entries.some(item => ids.includes(item.id))
+    || queuedRows(record(before.payload.trajectory)).some(hasAlias)
+    || !historyExcludes(before.payload, ids) || !historyExcludes(payload, ids)) return;
+  if (stream?.attestedMessages && !antigravityRemovalTargets(stream.attestedMessages, nativeSessionId).some(target =>
+    target.itemId === itemId && target.messageId === row.envelopeId && target.text === text)) return;
+
+  const projected = collectRawQueuedEntries(payload, nativeSessionId);
+  if (!projected?.complete) return;
+  const snapshot = project(scope, { ...before, ...projected, payload });
+  if (!snapshot.truncated && snapshot.items.some(item => item.id === itemId && item.text === text && !item.nonTextItems)) return itemId;
+}
+
 /** Explicit native sends never fall through to the cooperative mailbox or the editable Extalia outbox. */
 export class AntigravityNativeQueue {
   private readonly epoch = randomUUID();
@@ -402,7 +490,10 @@ export class AntigravityNativeQueue {
     const generation = this.generations.get(sessionId);
     const source = await inspect(scope, true, !this.busy(sessionId) && scope.canRead() && scope.canSend());
     const snapshot = project(scope, source);
-    if (this.busy(sessionId) || this.generations.get(sessionId) !== generation) return snapshot;
+    if (this.busy(sessionId) || this.generations.get(sessionId) !== generation) {
+      delete snapshot.antigravityQueueComplete;
+      return snapshot;
+    }
     const grant = source && this.grant(scope, source, snapshot);
     if (grant) snapshot.antigravityEnqueue = grant;
     const evidence = source && this.removalEvidence(scope, source, snapshot);
@@ -421,6 +512,44 @@ export class AntigravityNativeQueue {
       }
     }
     return snapshot;
+  }
+
+  async handoff(scope: DeliveryScope, target: TeamHandoffTarget, goal: string, revision: string,
+    current: () => boolean, onPending?: (itemId: string) => void): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamHandoffTarget(target) || target.sourceId !== 'antigravity' || !current()
+      || target.sessionId !== scope.sessionId || target.threadId !== scope.nativeSessionId) return 'changed';
+    const checked = { ...scope, canRead: () => current() && scope.canRead(), canSend: () => current() && scope.canSend() };
+    if (!checked.canSend()) return 'changed';
+    const grant = teamHandoffGrant(goal, 'antigravity', await this.status(checked));
+    if (!current() || !grant || grant.revision !== revision || grant.target.model !== target.model
+      || grant.target.sessionId !== target.sessionId || grant.target.threadId !== target.threadId) return 'changed';
+    const operationId = randomUUID();
+    let pendingItem: string | undefined;
+    const receipt = await this.enqueue(checked, { operationId, revision, text: goal },
+      onPending && (itemId => { pendingItem = itemId; }));
+    if (!current() || receipt.sessionId !== target.sessionId || receipt.threadId !== target.threadId
+      || receipt.operationId !== operationId) return 'unknown';
+    if (receipt.outcome === 'confirmed' && pendingItem && checked.canRead() && checked.canSend()) {
+      try { onPending?.(pendingItem); } catch { /* The receipt still confirms delivery. */ }
+    }
+    return receipt.outcome;
+  }
+
+  async withdrawLinked(scope: DeliveryScope, source: TeamSourceLink, original: string, revision: string,
+    current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'antigravity' || !source.itemId
+      || source.sessionId !== scope.sessionId || source.threadId !== scope.nativeSessionId || !current()) return 'changed';
+    const checked = { ...scope, canRead: () => current() && scope.canRead(), canSend: () => current() && scope.canSend() };
+    if (!checked.canSend()) return 'changed';
+    const before = await this.status(checked);
+    const grant = withdrawableTeamSource({ source, goal: original }, before);
+    if (!current() || !grant || grant.revision !== revision) return 'changed';
+    // remove() rechecks the original envelope and verifies both native
+    // queue projections and consumption history before acknowledging it.
+    const operationId = randomUUID();
+    const receipt = await this.remove(checked, { operationId, itemId: source.itemId, revision });
+    return current() && receipt.sessionId === source.sessionId && receipt.threadId === source.threadId
+      && receipt.operationId === operationId ? receipt.outcome : 'unknown';
   }
 
   async remove(scope: DeliveryScope, input: AntigravityQueueRemoval): Promise<AntigravityQueueReceipt> {
@@ -496,7 +625,7 @@ export class AntigravityNativeQueue {
     } catch { return false; }
   }
 
-  async enqueue(scope: DeliveryScope, input: AntigravityQueueSubmission): Promise<AntigravityQueueReceipt> {
+  async enqueue(scope: DeliveryScope, input: AntigravityQueueSubmission, onPending?: (itemId: string) => void): Promise<AntigravityQueueReceipt> {
     const { sessionId, nativeSessionId: threadId } = scope;
     const operationId = input?.operationId;
     const reply = (outcome: AntigravityQueueReceipt['outcome']) => ({ sessionId, threadId, operationId, outcome });
@@ -530,10 +659,22 @@ export class AntigravityNativeQueue {
         const after = await readTrajectory(scope, source.daemon);
         if (!after || !scope.canRead() || !scope.canSend()) break;
         if (sourceBinding(after, scope) !== sourceBinding(source.payload, scope)) break;
-        const matches = receiptEvidence(after, operationId, text)
-          ?? receiptEvidence((await withPendingInputs(scope, source.daemon, after)).payload, operationId, text);
+        let matches = receiptEvidence(after, operationId, text);
+        let stream: Awaited<ReturnType<typeof withPendingInputs>> | undefined;
+        if (matches === undefined) {
+          const trajectory = record(after.trajectory);
+          const attest = !!onPending && trajectory?.queuedMessages === undefined && trajectory?.queuedUserInputs === undefined;
+          stream = await withPendingInputs(scope, source.daemon, after, false, attest ? 'receipt' : false);
+          matches = receiptEvidence(stream.payload, operationId, text);
+        }
         if (!scope.canRead() || !scope.canSend()) break;
-        if (matches !== undefined) return reply(matches ? 'confirmed' : 'unknown');
+        if (matches !== undefined) {
+          if (matches && onPending) {
+            const itemId = pendingReceiptItem(scope, source, stream?.payload ?? after, operationId, text, stream);
+            if (itemId && scope.canRead() && scope.canSend()) onPending(itemId);
+          }
+          return reply(matches ? 'confirmed' : 'unknown');
+        }
       }
       return reply('unknown');
     } finally { this.sending.delete(sessionId); }

@@ -16,6 +16,82 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.440] - 2026-12-31
+
+- Keep checking linked prompts and goals in paused Team queues while the host runs, even after closing the inspector. Confirm missing prompts or completed goals independently before updating Team. The supervisor shortcut shows how many copies need review separately from waiting work.
+
+## [0.4.439] - 2026-12-31
+
+- Keep a reviewable copy when a linked prompt disappears from a verified Codex, Claude Code or Antigravity queue while Team is open. Pause the Team queue, suppress duplicate imports, and allow restoration only after the original prompt and recipients match. Removal affects the Team copy alone.
+
+## [0.4.438] - 2026-12-31
+
+- Review which waiting goals should use a new supervisor or worker list in Observe. Save the team alone or update selected goals at the same time. Leave the queue paused and keep the original source links and unselected recipients.
+
+## [0.4.437] - 2026-12-31
+
+- In the 3D Knowledge graph, hover to pulse along visible links. Select a note to carry a softer second pulse to up to 32 more notes, without retracing cycles or adding draw calls.
+- While a paused Team follows Codex, drag or use the keyboard to preview a linked move in both queues. Confirm once to apply it. Keep other slots fixed and stop following on uncertain results.
+
+## [0.4.436] - 2026-12-31
+
+- Review and mark an active or paused Codex goal complete from Observe. Keep the original goal and queued messages, verify the result against the owning session and distinguish a later observed completion from a confirmed write.
+
+## [0.4.435] - 2026-12-31
+
+- Let a paused Team queue follow the order of linked Codex, Claude Code or Antigravity prompts while the panel is open. Keep independent messages in place, verify the order again on resume and stop following if the source or recipients change.
+
+## [0.4.434] - 2026-12-31
+
+- Skip waiting Team goals already completed in Codex, paired Claude Code or Antigravity, including cancellations reported by Antigravity. Verify the original goal before archiving, keep other tasks paused and show the last five source outcomes in Team.
+
+## [0.4.433] - 2026-12-31
+
+- Show **Moved from Team** on verified pending Codex and Antigravity messages. Keep those exact messages out of the Team inbox after a restart. Edited messages and new messages with the same text stay eligible.
+- Show **Check transfer** while a move is unresolved. Wait for matching Claude Code queue entries to clear before releasing a verified transfer. Other prompts and goals remain independent.
+
+## [0.4.432] - 2026-12-31
+
+- Show Team progress beside linked Codex, Claude Code and Antigravity prompts and goals. The supervisor shortcut and inbox now count the same new work.
+- Keep the last 128 identified completions per workspace out of repeat imports across restarts. Recognize new Claude Code goals with identical wording by their native start events.
+
+## [0.4.431] - 2026-12-31
+
+- Move an independent text prompt from a paused Team queue to a paired Claude Code CLI. Review the destination before starting the CLI or sending a follow-up.
+- Verify the native message or saved CLI result before removing the Team copy. Late confirmations can settle on refresh without resending or resuming unrelated work.
+
+## [0.4.430] - 2026-12-31
+
+- Review and move one text prompt from a paused Team queue to an authorized Codex or Antigravity session. Confirmed moves preserve the other entries and leave the queue paused.
+- Hold uncertain moves across restarts so users can check the destination before keeping or removing the Team copy.
+
+## [0.4.429] - 2026-12-31
+
+- Show the selected session’s active goal and eligible pending prompts in a live Team inbox for Codex, Claude Code and Antigravity. The supervisor shortcut reports eligible source items without another provider request.
+- Review selected items and recipients together. Append the whole selection to the paused Team queue only after a fresh source check. Keep drafts and the original queue intact. Verify a lost acknowledgement without resending.
+- Hide active, waiting and recently completed matches from the inbox. A changed goal or new prompt can appear on the next source refresh.
+
+## [0.4.428] - 2026-12-31
+
+- Compare the order of linked pending prompts in a paused Team queue and the selected Codex, Claude Code or Antigravity session. Apply the source order to Team, or send Team’s order to an authorized Codex session. Independent rows keep their positions.
+- Close stale order reviews, check the exact remaining queue before confirming a native reorder and refresh both views when the acknowledgement is lost. Keep the Team queue paused throughout.
+
+## [0.4.427] - 2026-12-31
+
+- Withdraw one verified pending Codex or Antigravity text prompt from its original queue and a paused Team queue together. Review the exact text and recipients first. Removing only the Team copy remains available.
+- Refresh both views after a paired withdrawal and keep Team paused when the original session cannot confirm the change. Protect a running consultation in the same session from overlapping queue writes.
+
+## [0.4.426] - 2026-12-31
+
+- Keep the Team timer and reply on hold when a linked Codex goal reaches its usage or budget limit. After the original goal is active again, resume explicitly without repeating the request.
+- Show verified completion, blocking and cancellation from the original provider in Team. Stop the consultation even if the result arrives while paused, and keep the source outcome separate from Team history.
+- Follow new Codex goals by creation time when available. Reject duplicate submissions and prevent a replacement with a different creation time from inheriting an earlier approval.
+
+## [0.4.425] - 2026-12-31
+
+- Review and confirm pause or resume for Team and its linked Codex goal together in the original writable session. The existing Team-only controls remain available.
+- Hold the Team run before pausing Codex. Verify the same goal, permissions and recipients before releasing a held reply. Refresh both views after a lost acknowledgement without repeating the command.
+
 ## [0.4.424] - 2026-12-31
 
 - Pause a running Team consultation and its timer when the linked Codex goal pauses. Retain the pending response in memory and continue the same run after explicit resume without repeating the call.

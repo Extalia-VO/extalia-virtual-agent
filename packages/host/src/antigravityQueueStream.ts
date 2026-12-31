@@ -11,7 +11,7 @@ interface QueueStreamOptions {
   trajectoryId: string;
   goalOnly?: boolean;
   waitForGoal?: boolean;
-  attestQueue?: boolean;
+  attestQueue?: boolean | 'receipt';
 }
 
 type Message = Record<string, unknown>;
@@ -156,7 +156,8 @@ async function readSnapshot(
     if (queue) {
       if (!options.waitForGoal || sawSections) {
         if (received === offset) return finish();
-        if (!options.attestQueue) return queue;
+        // Receipt reads can attest a clean boundary without waiting on a partial next frame.
+        if (options.attestQueue !== true) return queue;
       }
       // A partial trailing frame may contain a newer queue. Keep it display-only.
       progress.snapshot = options.attestQueue && received === offset ? finish() : queue;

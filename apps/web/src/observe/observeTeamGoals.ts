@@ -1,4 +1,4 @@
-import { teamSourceText, validTeamSourceLink, type ObservedCodexNativeQueueStatus, type SessionSummary, type TeamSourceLink } from '@extalia/platform';
+import { linkedTeamGoalState, teamSourceText, validTeamSourceLink, type ObservedCodexNativeQueueStatus, type SessionSummary, type TeamSourceLink } from '@extalia/platform';
 
 export const MAX_TEAM_GOAL_LENGTH = 8000;
 
@@ -61,16 +61,22 @@ export function clearTeamGoalDraft(draft: TeamGoalDraft, revision: number): Team
 export function sameTeamSourceLink(a?: TeamSourceLink, b?: TeamSourceLink): boolean {
   if (a === undefined && b === undefined) return true;
   return validTeamSourceLink(a) && validTeamSourceLink(b)
-    && a.sourceId === b.sourceId && a.sessionId === b.sessionId && a.threadId === b.threadId && a.itemId === b.itemId && a.goalId === b.goalId;
+    && a.sourceId === b.sourceId && a.sessionId === b.sessionId && a.threadId === b.threadId && a.itemId === b.itemId && a.goalId === b.goalId
+    && a.codexCreatedAt === b.codexCreatedAt;
 }
 
-export function teamSourceState(source: TeamSourceLink, status?: ObservedCodexNativeQueueStatus) {
+export function teamSourceState(source: TeamSourceLink, status?: ObservedCodexNativeQueueStatus, approvedText?: string) {
   if (!validTeamSourceLink(source)) return 'changed';
   if (!status) return 'unavailable';
   if (status.sessionId !== source.sessionId) return 'changed';
   if (status.state !== 'ready') return status.state;
   if (status.threadId !== source.threadId) return 'changed';
   if (source.goalId !== undefined && !status.goal?.instanceId) return 'unavailable';
+  if (source.codexCreatedAt !== undefined && status.goal?.codexCreatedAt !== source.codexCreatedAt) return 'changed';
+  if (source.itemId === undefined && approvedText !== undefined && status.goal?.status !== 'active') {
+    const state = linkedTeamGoalState(source, approvedText, status);
+    return state === 'active' ? 'ready' : state;
+  }
   if (source.sourceId !== 'antigravity' && source.itemId === undefined
     && status.goal?.instanceId === undefined && status.goal?.status === 'paused') return 'paused';
   return teamSourceText(source, status) ? 'ready' : 'changed';

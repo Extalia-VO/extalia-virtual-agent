@@ -3,7 +3,7 @@ import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VaultGraphRenderer, type GraphOptions, type OrbitLike } from '../src/knowledge/vault/vaultGraphRenderer';
 import { encodeFrame, type SimCommand } from '../src/knowledge/vault/simProtocol';
-import { GRAPH_PRESETS } from '../src/knowledge/vault/graphAppearance';
+import { graphAppearance, GRAPH_PRESETS } from '../src/knowledge/vault/graphAppearance';
 import { nodeScreenRadius, prepareVaultGraph } from '../src/knowledge/vault/vaultGraphModel';
 import type { KnowledgeOverview, KnowledgeOverviewNode } from '@extalia/platform';
 
@@ -327,7 +327,13 @@ describe('vault graph renderer integration', () => {
       expect(h.initial.onSelect).toHaveBeenCalledWith(0);
       expect(progress()).toEqual([0, 0]);
 
+      expect(Array.from(core.geometry.attributes.aSignalRole!.array)).toEqual([1, 2, 2, 0, 3]);
+      expect(Array.from(lines.geometry.attributes.aSignalDirection!.array)).toEqual([1, -1, 0, 2]);
       now.mockReturnValue(2600);
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()[0]).toBeGreaterThan(1);
+      expect(h.scene.children).toHaveLength(3);
+      now.mockReturnValue(3200);
       h.renderer.frame(h.viewport, 0, 0);
       expect(progress()).toEqual([-1, -1]);
       h.invalidate.mockClear();
@@ -337,6 +343,32 @@ describe('vault graph renderer integration', () => {
       h.renderer.dispose();
       now.mockRestore();
     }
+  });
+
+  it('relays selection across at most 32 visible branches, ignoring back edges and repeated destinations', () => {
+    const children = Array.from({ length: 40 }, (_, i) => 'child-' + i);
+    const edges = [...children.map(id => [id, 'b'] as const), ['b', 'c'], ['a', 'c'], ['a', 'b'], ['c', 'child-0'],
+      ['child-0', 'far'], ['hidden', 'b'], ['hidden', 'far']] as const;
+    const nodes = ['a', 'b', 'c', ...children, 'hidden', 'far'].map(id => node(id));
+    const g = prepareVaultGraph({ generation: 1, totalNodes: nodes.length, totalEdges: edges.length, truncated: false, nodes,
+      edges: edges.map(([source, target]) => ({ source, target, type: 'links_to' })) });
+    const mask = new Uint8Array(nodes.length).fill(1);
+    mask[nodes.length - 2] = 0;
+    const h = harness(options(g, { mask }));
+    try {
+      h.drawFrame(Array(nodes.length * 3).fill(0));
+      h.renderer.update({ ...h.initial, selected: 0 });
+      const { core, lines } = signalMaterials(h.scene);
+      const roles = Array.from(core.geometry.attributes.aSignalRole!.array);
+      const directions = Array.from(lines.geometry.attributes.aSignalDirection!.array);
+      expect(roles.slice(0, 3)).toEqual([1, 2, 2]);
+      expect(roles.slice(-2)).toEqual([0, 0]);
+      expect(roles.filter(role => role === 3)).toHaveLength(32);
+      expect(directions.filter(direction => Math.abs(direction) === 2)).toHaveLength(32);
+      expect(directions[0]).toBe(-2);
+      h.renderer.update({ ...h.initial, selected: 0, appearance: { ...graphAppearance(h.initial.appearance), showLinks: false } });
+      expect(Array.from(core.geometry.attributes.aSignalRole!.array).slice(1).every(role => !role)).toBe(true);
+    } finally { h.renderer.dispose(); }
   });
 
   it.each(['reduced motion', 'document hidden'] as const)('cancels an active pulse and suppresses further pulses with %s', condition => {

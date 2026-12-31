@@ -35,7 +35,7 @@ export interface ParseContext {
 
 export interface NativeParseResult {
   /** Observed Claude goal receipt. Null means an explicit clear, absence means unknown. */
-  claudeGoal?: { objective: string; status: 'active' | 'complete' | 'blocked'; truncated?: boolean } | null;
+  claudeGoal?: { objective: string; status: 'active' | 'complete' | 'blocked'; truncated?: boolean; instanceId?: string } | null;
   /** Journal evidence only. Never import queued work into a conversation or replay it. */
   claudeQueue?: { id: string; text: string; nonTextItems: number; truncated?: boolean }[];
   userInput?: CodexUserInputEvidence;
@@ -421,26 +421,97 @@ export function claudeAnchor(text: string): string | undefined {
   return undefined;
 }
 
-// A slash command is a request, never confirmation. Claude records both manual
-// clearance and successful evaluation as met=true. Only the former is a sentinel.
-function claudeGoal(rows: RecordValue[], nativeId: string, branch?: Set<string>): NativeParseResult['claudeGoal'] {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i]!;
-    if (row.type !== 'attachment' || row.sessionId !== nativeId || row.agentId || row.isSidechain === true
-      || (branch && !branch.has(str(row.uuid)))) continue;
+function claudeGoalOwner(row: RecordValue, nativeId: string): boolean {
+  return row.sessionId === nativeId && !row.agentId && row.isSidechain !== true
+    && (row.userType === undefined || row.userType === 'external');
+}
+
+function claudeGoalBranch(rows: RecordValue[], receipts: RecordValue[], tip: RecordValue): Set<RecordValue> | undefined {
+  const byId = new Map<string, RecordValue>(), children = new Map<string, RecordValue[]>();
+  const conflictingParents = new Set<string>();
+  for (const row of rows) {
+    const id = str(row.uuid), parent = str(row.parentUuid);
+    if (id) {
+      const prior = byId.get(id);
+      if (prior && prior.parentUuid !== row.parentUuid) conflictingParents.add(id);
+      byId.set(id, row);
+    }
+    if (parent) {
+      const siblings = children.get(parent) ?? [];
+      siblings.push(row);
+      children.set(parent, siblings);
+    }
+  }
+  // Evaluations can arrive after the last conversational row. Include its tail
+  // only when the receipts in that tail all belong to one line of descent.
+  const descendants = new Set<RecordValue>(), pending = [tip];
+  while (pending.length) {
+    const row = pending.pop()!;
+    if (descendants.has(row)) continue;
+    descendants.add(row);
+    for (const child of children.get(str(row.uuid)) ?? []) pending.push(child);
+  }
+  const path = new Set<RecordValue>();
+  let row: RecordValue | undefined = tip;
+  for (const receipt of receipts) if (descendants.has(receipt)) row = receipt;
+  while (row && !path.has(row)) {
+    if (conflictingParents.has(str(row.uuid))) return;
+    path.add(row);
+    row = byId.get(str(row.parentUuid));
+  }
+  if (row || !path.has(tip) || receipts.some(receipt => descendants.has(receipt) && !path.has(receipt))) return;
+  return path;
+}
+
+// Claude writes both manual clearance and successful evaluation as met=true.
+// Only the manual command is a sentinel, and only an active sentinel starts an instance.
+function claudeGoal(rows: RecordValue[], nativeId: string, selected: RecordValue[], hasBranch: boolean): NativeParseResult['claudeGoal'] {
+  const owned = rows.filter(row => claudeGoalOwner(row, nativeId));
+  const receipts = owned.filter(row => row.type === 'attachment' && obj(row.attachment).type === 'goal_status');
+  if (!receipts.length) return;
+  let tip: RecordValue | undefined;
+  for (const row of selected) if (claudeGoalOwner(row, nativeId)) tip = row;
+  if (!tip) return;
+  const branch = claudeGoalBranch(owned, receipts, tip);
+  if (!branch) return;
+  const linkedReceipts = receipts.some(row => !!str(row.parentUuid));
+  const ids = new Map<string, number>();
+  for (const row of owned) {
+    const id = str(row.uuid).toLowerCase();
+    if (id) ids.set(id, (ids.get(id) ?? 0) + 1);
+  }
+  let goal: NonNullable<NativeParseResult['claudeGoal']> | undefined, condition: string | undefined;
+  for (let i = receipts.length - 1; i >= 0; i--) {
+    const row = receipts[i]!;
+    if (!branch.has(row)) {
+      const parent = str(row.parentUuid).toLowerCase();
+      if (parent && ids.has(parent)) continue;
+      // A dangling receipt can break the chain. Legacy journals without
+      // parent links still report status in journal order.
+      if (hasBranch || linkedReceipts || row.parentUuid != null) break;
+    }
     const receipt = obj(row.attachment);
-    if (receipt.type !== 'goal_status') continue;
-    // Never fall back to an older objective after a newer malformed receipt.
+    const id = str(row.uuid), duplicate = (ids.get(id.toLowerCase()) ?? 0) > 1;
     if (typeof receipt.met !== 'boolean' || typeof receipt.condition !== 'string' || !receipt.condition.trim()
       || receipt.condition.includes('\0') || (receipt.sentinel !== undefined && typeof receipt.sentinel !== 'boolean')
       || (receipt.failed !== undefined && typeof receipt.failed !== 'boolean')
-      || (receipt.failed && (receipt.met || receipt.sentinel))) return;
-    if (receipt.met && receipt.sentinel) return null;
-    const objective = safeText(receipt.condition, 16_000);
-    if (!objective.trim()) return;
-    return { objective, status: receipt.failed ? 'blocked' : receipt.met ? 'complete' : 'active',
-      ...(objective !== receipt.condition ? { truncated: true } : {}) };
+      || (receipt.failed && (receipt.met || receipt.sentinel)) || duplicate) break;
+    const cleared = receipt.met && receipt.sentinel;
+    if (!goal) {
+      if (cleared) return null;
+      condition = receipt.condition;
+      const objective = safeText(condition, 16_000);
+      if (!objective.trim()) return;
+      goal = { objective, status: receipt.failed ? 'blocked' : receipt.met ? 'complete' : 'active',
+        ...(objective !== condition ? { truncated: true } : {}) };
+    }
+    if (cleared || receipt.condition !== condition) break;
+    if (receipt.sentinel) {
+      if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id)) goal.instanceId = id;
+      break;
+    }
   }
+  return goal;
 }
 
 /** Replay only a complete, session-bound Claude queue journal. A missing payload stays opaque. */
@@ -571,7 +642,7 @@ export function parseClaude(text: string, context: ParseContext): NativeParseRes
   if (result.session && !diagnostics.some(line => /invalid|malformed|skipped/i.test(line))) {
     const pending = claudeQueue(rows, nativeId);
     if (pending) result.claudeQueue = pending;
-    const goal = claudeGoal(rows, nativeId, branch);
+    const goal = claudeGoal(rows, nativeId, selected, branch !== undefined);
     if (goal !== undefined) result.claudeGoal = goal;
   }
   return result;

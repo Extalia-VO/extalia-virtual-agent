@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { linkedPromptMissing, type TeamQueuedGoal } from '@extalia/platform';
 import { AntigravityNativeQueue, antigravityDaemonKey, readAntigravityNativeQueue } from '../src/observedAntigravityNativeQueue.js';
 
 const sessionId = 'extalia-session';
@@ -32,7 +33,38 @@ it.each([
 
 it('reports an explicit empty list even when historical steps still claim to be waiting', async () => {
   expect(await read(snapshot({ queuedMessages: [], steps: [step('WAITING', 'stale', 'Old waiting prompt')] })))
-    .toMatchObject({ sessionId, threadId: nativeSessionId, state: 'ready', items: [] });
+    .toMatchObject({ sessionId, threadId: nativeSessionId, state: 'ready', items: [], antigravityQueueComplete: true });
+});
+
+const reviewedPrompt: TeamQueuedGoal = { id: 'team-row', goal: 'Original prompt',
+  source: { sourceId: 'antigravity', sessionId, threadId: nativeSessionId, itemId: 'original' },
+  supervisor: { id: 'supervisor', model: 'local-medium' }, workers: [] };
+
+it('verifies absence against a complete identified list and detects a replacement ID with the same text', async () => {
+  const neighbor = await read(snapshot({ queuedMessages: [{ id: 'neighbor', text: 'Another pending prompt' }] }));
+  expect(neighbor.antigravityQueueComplete).toBe(true);
+  expect(linkedPromptMissing(reviewedPrompt, neighbor)).toBe(true);
+  const sameText = await read(snapshot({ queuedMessages: [{ id: 'replacement', text: 'Original prompt' }] }));
+  expect(sameText.antigravityQueueComplete).toBe(true);
+  expect(linkedPromptMissing(reviewedPrompt, sameText)).toBe(false);
+});
+
+it.each([
+  ['steps alone', { steps: [step('WAITING', 'neighbor', 'Only a visible step')] }],
+  ['positional messages', { queuedMessages: ['No stable ID'] }],
+  ['duplicate native IDs', { queuedMessages: [{ id: 'neighbor', text: 'One' }, { id: 'neighbor', text: 'Two' }] }],
+  ['duplicate native IDs across lists', { queuedMessages: [{ id: 'neighbor', text: 'One' }],
+    queuedUserInputs: [{ id: 'neighbor', text: 'Two' }] }],
+  ['conflicting ID aliases', { queuedMessages: [{ clientMessageId: 'neighbor', id: 'original', text: 'Edited text' }] }],
+  ['clipped provider rows', { queuedMessages: [{ id: 'neighbor', text: 'First part', truncated: true }] }],
+  ['conflicting projected content', { queuedMessages: [{ id: 'neighbor', text: 'One', userResponse: 'Two' }] }],
+  ['conflicting explicit rows and history', { queuedMessages: [{ id: 'original', text: 'Edited text' }],
+    steps: [step('DONE', 'original', 'Old text')] }],
+])('leaves %s visible without evidence of absence', async (_name, trajectory) => {
+  const status = await read(snapshot(trajectory));
+  expect(status.state).toBe('ready');
+  expect(status.antigravityQueueComplete).toBeUndefined();
+  expect(linkedPromptMissing(reviewedPrompt, status)).toBe(false);
 });
 
 it('keeps native queued inputs in their reported order and suppresses consumed messages', async () => {
@@ -72,21 +104,28 @@ it('refuses redirected data and never sends a native credential to an off-device
   );
 });
 
-function directFixture() {
+type SentInput = { clientMessageId: string; items: [{ text: string }] };
+
+function directFixture(echoSubmission = false) {
   const owner = new AntigravityNativeQueue();
   const model = { modelId: 'local-medium', planModel: 'PLAN', daemonKey: antigravityDaemonKey(daemon), revision: 1 };
   const operationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const text = 'Review the queue';
   const state = { quota: 1, trajectoryId: 'current', workspaceUri: 'file:///project/subfolder' as string | undefined,
-    authorized: true, sent: 0, after: {} as Record<string, unknown> };
+    authorized: true, sent: 0, after: {} as Record<string, unknown>, onSend: (_message: SentInput) => {} };
   const scope = { sessionId, nativeSessionId, model, boundary: 'local', workspaceUri: state.workspaceUri,
     canRead: () => state.authorized, canSend: () => state.authorized, daemons: [daemon],
-    fetchFn: vi.fn<typeof fetch>(async url => {
+    fetchFn: vi.fn<typeof fetch>(async (url, init) => {
       if (String(url).endsWith('/GetCascadeModelConfigData')) return Response.json({ clientModelConfigs: [{
         modelId: model.modelId, modelOrAlias: { model: model.planModel }, quotaInfo: { remainingFraction: state.quota },
       }] });
       if (String(url).endsWith('/SendUserCascadeMessage')) {
         state.sent++;
+        const message = JSON.parse(String(init?.body)) as SentInput;
+        if (echoSubmission) {
+          state.after = { steps: [step('DONE', message.clientMessageId, message.items[0].text)] };
+        }
+        state.onSend(message);
         throw new Error('The transport closed after submission');
       }
       return Response.json({ status: 'CASCADE_RUN_STATUS_RUNNING', ...snapshot({
@@ -97,6 +136,75 @@ function directFixture() {
   const submit = (revision: string) => owner.enqueue(scope, { revision, text, operationId });
   return { owner, scope, state, operationId, text, submit };
 }
+
+it.each([true, false])('checks exact Antigravity Team handoff receipts after a lost response (echo %s)', async echo => {
+  const { owner, scope, state, text } = directFixture(echo);
+  const grant = (await owner.status(scope)).antigravityEnqueue!;
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: grant.model };
+  expect(await owner.handoff(scope, { ...target, model: 'other' }, text, grant.revision, () => true)).toBe('changed');
+  expect(await owner.handoff(scope, { ...target, threadId: 'other' }, text, grant.revision, () => true)).toBe('changed');
+  expect(await owner.handoff(scope, target, text, grant.revision, () => false)).toBe('changed');
+  expect(state.sent).toBe(0);
+  const pending = vi.fn();
+  expect(await owner.handoff(scope, target, text, grant.revision, () => true, pending)).toBe(echo ? 'confirmed' : 'unknown');
+  expect(pending).not.toHaveBeenCalled();
+  expect(state.sent).toBe(1);
+});
+
+const queueRowId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+it('reports the projected receipt item even when the native row carries a distinct UUID', async () => {
+  const { owner, scope, state, text } = directFixture();
+  state.onSend = ({ clientMessageId, items }) => {
+    state.after = { queuedMessages: [{ id: queueRowId, clientMessageId, items }] };
+  };
+  const grant = (await owner.status(scope)).antigravityEnqueue!;
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: grant.model };
+  const pending = vi.fn();
+  scope.fetchFn.mockClear();
+
+  expect(await owner.handoff(scope, target, text, grant.revision, () => true, pending)).toBe('confirmed');
+  expect(scope.fetchFn.mock.calls.map(([url]) => String(url).split('/').pop())).toEqual([
+    'GetCascadeTrajectory', 'StreamAgentStateUpdates', 'GetCascadeModelConfigData', 'GetCascadeTrajectory',
+    'SendUserCascadeMessage', 'GetCascadeTrajectory',
+  ]);
+  const [item] = (await owner.status(scope)).items;
+  const [row] = state.after.queuedMessages as { clientMessageId: string }[];
+  expect(item).toMatchObject({ id: row!.clientMessageId, text });
+  expect(item?.id).not.toBe(queueRowId);
+  expect(pending).toHaveBeenCalledExactlyOnceWith(item?.id);
+});
+
+it.each([
+  ['duplicate receipt', 'confirmed'], ['row ID collision', 'confirmed'], ['historical item', 'confirmed'],
+  ['consumed row UUID', 'confirmed'], ['positional row', 'confirmed'], ['conflicting text', 'confirmed'],
+  ['unrecognized state', 'unknown'], ['media', 'unknown'], ['truncated row', 'confirmed'],
+  ['changed trajectory', 'unknown'], ['scope revoked', 'unknown'],
+] as const)('does not report a pending identity after %s', async (kind, outcome) => {
+  const { owner, scope, state, text } = directFixture();
+  let current = true;
+  state.onSend = ({ clientMessageId, items }) => {
+    const row = { id: queueRowId, clientMessageId, items };
+    state.after = { queuedMessages: [row] };
+    if (kind === 'duplicate receipt') state.after.queuedMessages = [row, { ...row, id: 'other-row' }];
+    if (kind === 'row ID collision') state.after.queuedMessages = [row, { id: queueRowId, text: 'Another prompt' }];
+    if (kind === 'historical item') state.after.steps = [step('WAITING', clientMessageId, text)];
+    if (kind === 'consumed row UUID') state.after.steps = [step('DONE', queueRowId, text)];
+    if (kind === 'positional row') state.after = { queuedMessages: [text], steps: [step('DONE', clientMessageId, text)] };
+    if (kind === 'conflicting text') state.after.queuedMessages = [{ ...row, userResponse: 'Another prompt' }];
+    if (kind === 'unrecognized state') state.after.queuedMessages = [{ ...row, status: 'OTHER' }];
+    if (kind === 'media') state.after.queuedMessages = [{ ...row, images: [{}] }];
+    if (kind === 'truncated row') state.after.queuedMessages = [{ ...row, truncated: true }];
+    if (kind === 'changed trajectory') state.after.trajectoryId = 'replacement';
+    if (kind === 'scope revoked') current = false;
+  };
+  const grant = (await owner.status(scope)).antigravityEnqueue!;
+  const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: grant.model };
+  const pending = vi.fn();
+  expect(await owner.handoff(scope, target, text, grant.revision, () => current, pending)).toBe(outcome);
+  expect(state.sent).toBe(1);
+  expect(pending).not.toHaveBeenCalled();
+});
 
 it('requires the same trajectory, project path and available model at dispatch', async () => {
   const { owner, scope, state, submit } = directFixture();
@@ -144,7 +252,7 @@ const sentPrompt = 'CA6aATsaEgoQUmV2aWV3IHRoZSBxdWV1ZZoBJGFhYWFhYWFhLWFhYWEtNGFh
 function streamFixture() {
   const fixture = directFixture();
   const stream = { messages: [] as Record<string, unknown>[], trajectoryId: 'current', total: undefined as number | undefined,
-    status: 'CASCADE_RUN_STATUS_RUNNING', stepPayload: sentPrompt };
+    status: 'CASCADE_RUN_STATUS_RUNNING', stepPayload: sentPrompt, envelope: {} as Record<string, unknown>, replay: false, partialTail: false };
   const { scope, state } = fixture;
   const previous = scope.fetchFn.getMockImplementation()!;
   scope.fetchFn = vi.fn<typeof fetch>(async (url, init) => {
@@ -154,20 +262,47 @@ function streamFixture() {
         steps: [step('DONE', 'past', 'Finished')] }),
     });
     if (String(url).endsWith('/StreamAgentStateUpdates')) {
-      const messages = state.sent ? [...stream.messages, { id: 'out', stepPayload: stream.stepPayload }] : stream.messages;
-      const body = Buffer.from(JSON.stringify({ update: {
+      const messages = state.sent ? [...stream.messages, { id: 'out', stepPayload: stream.stepPayload, ...stream.envelope }] : stream.messages;
+      const frame = queueFrame({ update: {
         conversationId: nativeSessionId, trajectoryId: stream.trajectoryId, status: stream.status,
+        replayingSnapshot: stream.replay,
         pendingAgentMessagesUpdate: { totalLength: stream.total ?? messages.length,
           pendingAgentMessages: messages, indices: messages.map((_, index) => index) },
-      } }));
-      const header = Buffer.alloc(5);
-      header.writeUInt32BE(body.length, 1);
-      return new Response(Buffer.concat([header, body]), { headers: { 'Content-Type': 'application/connect+json' } });
+      } });
+      const body = stream.partialTail ? Buffer.concat([frame, frame.subarray(0, 3)]) : frame;
+      return new Response(body, { headers: { 'Content-Type': 'application/connect+json' } });
     }
     return previous(url, init);
   });
   return { ...fixture, stream };
 }
+
+it.each(['complete', 'replay', 'partial tail', 'truncated', 'wrong recipient', 'missing delivery', 'alias collision'] as const)(
+  'reports a streamed handoff ID only with an attested envelope (%s)', async kind => {
+    const { owner, scope, stream, state, text, operationId } = streamFixture();
+    let sentId: string | undefined;
+    state.onSend = ({ clientMessageId }) => {
+      sentId = clientMessageId;
+      const payload = Buffer.from(sentPrompt, 'base64');
+      payload.write(clientMessageId, payload.indexOf(operationId));
+      stream.stepPayload = payload.toString('base64');
+      stream.envelope = { id: queueRowId, recipient: nativeSessionId, deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE' };
+      if (kind === 'replay') stream.replay = true;
+      if (kind === 'partial tail') stream.partialTail = true;
+      if (kind === 'wrong recipient') stream.envelope.recipient = 'other-cascade';
+      if (kind === 'missing delivery') delete stream.envelope.deliveryStrategy;
+      if (kind === 'truncated') stream.envelope.truncated = true;
+      if (kind === 'alias collision') stream.messages = [{ id: queueRowId, content: 'Another envelope' }];
+    };
+    const grant = (await owner.status(scope)).antigravityEnqueue!;
+    const target = { sourceId: 'antigravity' as const, sessionId, threadId: nativeSessionId, model: grant.model };
+    const pending = vi.fn();
+    expect(await owner.handoff(scope, target, text, grant.revision, () => true, pending)).toBe('confirmed');
+    expect(state.sent).toBe(1);
+    if (kind === 'complete') expect(pending).toHaveBeenCalledExactlyOnceWith(sentId);
+    else expect(pending).not.toHaveBeenCalled();
+  },
+);
 
 it('mirrors pending user messages outside trajectory history and confirms a streamed receipt after response loss', async () => {
   const { owner, scope, stream, state, submit } = streamFixture();
@@ -214,6 +349,15 @@ it('does not turn a full history count into proof of an empty pending stream', a
   const { owner, scope, stream } = streamFixture();
   stream.total = 1;
   expect(await owner.status(scope)).toEqual(unavailable);
+});
+
+it.each(['clean', 'replayed', 'partial tail'] as const)('verifies an empty stream only at a clean boundary (%s)', async evidence => {
+  const { owner, scope, stream } = streamFixture();
+  stream.replay = evidence === 'replayed';
+  stream.partialTail = evidence === 'partial tail';
+  const status = await owner.status(scope);
+  expect(status.items).toEqual([]);
+  expect(linkedPromptMissing(reviewedPrompt, status)).toBe(evidence === 'clean');
 });
 
 function goalStreamFixture(goal: { goalText: string; state: string; startedAt: string } | undefined, pending = true) {
@@ -263,6 +407,7 @@ it('does not import a goal when the daemon contradicts the watched workspace', a
   const status = await readAntigravityNativeQueue({ sessionId, nativeSessionId, workspaceUri: 'file:///one',
     canRead: () => true, daemons: [daemon], fetchFn });
   expect(status.goal).toBeUndefined();
+  expect(status.antigravityQueueComplete).toBeUndefined();
 });
 
 const secondOperationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -380,6 +525,14 @@ it('does not use an echoed trajectory queue or a malformed trailing frame as wit
   expect((await owner.status(scope)).items).toEqual(first.items);
 });
 
+it('does not verify absence when two complete Antigravity queue views disagree', async () => {
+  const { owner, scope, state } = removalFixture([pendingEnvelope()]);
+  state.trajectory = { queuedMessages: [] };
+  const status = await owner.status(scope);
+  expect(status).toMatchObject({ state: 'ready', items: [] });
+  expect(linkedPromptMissing(reviewedPrompt, status)).toBe(false);
+});
+
 it('does not confuse enqueue approval or item aliases with a withdrawal review', async () => {
   const { owner, scope, operationId, state, model, getRevision, submit } = removalFixture();
   scope.model = model;
@@ -485,4 +638,40 @@ it('keeps a second provider list read-only when its neighbors disagree with the 
   const snapshot = await owner.status(scope);
   expect(snapshot.items).toHaveLength(2);
   expect(snapshot.items.every(item => !item.antigravityRemoval)).toBe(true);
+});
+
+describe('linked Team withdrawals', () => {
+  const source = { sourceId: 'antigravity', sessionId, threadId: nativeSessionId, itemId: 'q1' } as const;
+  const original = 'Check the release';
+  it('checks the linked message text and spends just its original envelope grant', async () => {
+    const { owner, state, scope, getRevision } = removalFixture();
+    const revision = await getRevision();
+    const withdraw = () => owner.withdrawLinked(scope, source, original, revision, () => true);
+    expect(await withdraw()).toBe('confirmed');
+    expect(await withdraw()).toBe('changed');
+    expect(state.deleted).toEqual([{ messageId: 'native-envelope', recipient: nativeSessionId }]);
+  });
+
+  it('rejects another session, goal, provider, stale text or revoked Team scope before delivery', async () => {
+    const { owner, state, scope, getRevision } = removalFixture();
+    const revision = await getRevision();
+    for (const link of [{ ...source, sessionId: 'wrong' }, { ...source, threadId: 'wrong' },
+      { ...source, itemId: undefined, goalId: 'a'.repeat(64) }, { ...source, sourceId: 'codex' as const }]) {
+      expect(await owner.withdrawLinked(scope, link, original, revision, () => true)).toBe('changed');
+    }
+    expect(await owner.withdrawLinked(scope, source, 'Changed', revision, () => true)).toBe('changed');
+    let current = true;
+    state.onStream = () => { current = false; };
+    expect(await owner.withdrawLinked(scope, source, original, revision, () => current)).toBe('changed');
+    expect(state.deleted).toEqual([]);
+  });
+
+  it('never confirms the Team withdrawal when scope changes after the native write', async () => {
+    const { owner, state, scope, getRevision } = removalFixture();
+    const revision = await getRevision();
+    let current = true;
+    state.onDelete = () => { current = false; return Response.json({}); };
+    expect(await owner.withdrawLinked(scope, source, original, revision, () => current)).toBe('unknown');
+    expect(state.deleted).toHaveLength(1);
+  });
 });

@@ -11,6 +11,7 @@ vi.mock('../src/codexObservedControl.js', () => ({ createCodexObservedRpc: vi.fn
 const roots: string[] = [], servers: Server[] = [];
 const threadId = '11111111-1111-4111-8111-111111111111';
 const revision = '1'.repeat(64);
+const completion = { action: 'completeGoal', revision, objective: '  Finish reviewed work  ', codexCreatedAt: 1_700_000_120 } as const;
 const row = (id: string, text: string) => ({ id, clientUserMessageId: `message-${id}`, input: [{ type: 'text', text }] });
 const unixTest = it.skipIf(process.platform === 'win32');
 
@@ -32,7 +33,7 @@ async function fixture() {
   const options = { bin: process.execPath, env: { HOME: home }, codexHome: home, transcriptPath, threadId, cwd: home };
   const state = { loaded: true, active: true, source: transcriptPath, queue: [row('a', 'Alpha'), row('b', 'Beta')], goal: null as ({
     threadId: string; objective: string; status: string; createdAt?: number; updatedAt?: number;
-    tokenBudget?: number; tokensUsed?: number; timeUsedSeconds?: number;
+    tokenBudget?: number | null; tokensUsed?: number; timeUsedSeconds?: number;
   }) | null,
     unknownAdd: false, nextCursor: null as string | null };
   const request = vi.fn(async (method: string, params: Record<string, unknown>): Promise<unknown> => {
@@ -61,8 +62,8 @@ async function fixture() {
       return {};
     }
     if (method === 'thread/goal/set') {
-      state.goal = { threadId, objective: (params.objective as string | undefined) ?? state.goal!.objective, status: params.status as string };
-      return { goal: state.goal };
+      state.goal = { ...state.goal, threadId, objective: (params.objective as string | undefined) ?? state.goal!.objective, status: params.status as string };
+      return { goal: structuredClone(state.goal) };
     }
     if (method === 'thread/goal/clear') {
       state.goal = null;
@@ -137,6 +138,96 @@ unixTest('requires clear acknowledgement and same-owner null goal readback', asy
   await expect(f.mutate({ revision, action: 'clearGoal' })).rejects.toMatchObject({ reason: 'unknown' });
   expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/clear')).toHaveLength(1);
 });
+
+unixTest.each(['active', 'paused'] as const)('completes the exact %s Codex goal while preserving the owner queue', async status => {
+  const f = await fixture();
+  f.state.goal = { threadId, objective: completion.objective, status, createdAt: completion.codexCreatedAt, tokenBudget: status === 'active' ? null : 100 };
+  if (status === 'active') {
+    const handler = f.rpc.request.getMockImplementation()!;
+    f.rpc.request.mockImplementation(async (method, params) => {
+      const reply = await handler(method, params);
+      if (method !== 'thread/goal/set') return reply;
+      delete f.state.goal!.tokenBudget;
+      return { goal: f.state.goal };
+    });
+  }
+  const before = await f.read();
+  const after = await f.mutate(completion, before.ownerRevision);
+  expect(after.goal).toEqual({ objective: completion.objective, status: 'complete', codexCreatedAt: completion.codexCreatedAt });
+  expect(after.items).toEqual(before.items);
+  expect(after.ownerRevision).not.toBe(before.ownerRevision);
+  expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/set')).toEqual([
+    ['thread/goal/set', { threadId, origin: 'user', status: 'complete' }],
+  ]);
+  expect(f.rpc.request.mock.calls.map(([method]) => method)).not.toContain('thread/goal/clear');
+});
+
+unixTest('rejects malformed or stale goal completion reviews before contacting the owner to write', async () => {
+  const f = await fixture();
+  f.state.goal = { threadId, objective: completion.objective, status: 'active', createdAt: completion.codexCreatedAt };
+  const before = await f.read();
+  const { codexCreatedAt: _codexCreatedAt, ...missingCreatedAt } = completion;
+  for (const invalid of [missingCreatedAt, { ...completion, origin: 'agent' }, { ...completion, objective: ' ' },
+    { ...completion, codexCreatedAt: 0 }, { ...completion, codexCreatedAt: 1.5 }, { ...completion, codexCreatedAt: Number.MAX_SAFE_INTEGER + 1 }]) {
+    await expect(f.mutate(invalid as ObservedCodexNativeQueueMutation, before.ownerRevision)).rejects.toMatchObject({ reason: 'input' });
+  }
+  for (const stale of [{ ...completion, objective: completion.objective.trim() }, { ...completion, codexCreatedAt: completion.codexCreatedAt + 1 }]) {
+    await expect(f.mutate(stale, before.ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+  }
+  await expect(f.mutate(completion, before.ownerRevision, async () => false)).rejects.toMatchObject({ reason: 'unavailable' });
+  f.state.goal.createdAt = completion.codexCreatedAt + 1;
+  await expect(f.mutate(completion, before.ownerRevision)).rejects.toMatchObject({ reason: 'stale' });
+  f.state.goal.createdAt = 0;
+  await expect(f.mutate(completion)).rejects.toMatchObject({ reason: 'stale' });
+  f.state.goal.createdAt = completion.codexCreatedAt;
+  f.state.goal.objective += '\uD800';
+  await expect(f.mutate(completion)).rejects.toMatchObject({ reason: 'stale' });
+  expect(f.rpc.request).not.toHaveBeenCalledWith('thread/goal/set', expect.anything());
+});
+
+unixTest.each(['blocked', 'usageLimited', 'budgetLimited', 'complete', 'missing', 'truncated goal', 'truncated queue'] as const)(
+  'rejects completion when the owner reports %s', async state => {
+    const f = await fixture();
+    f.state.goal = state === 'missing' ? null : {
+      threadId, createdAt: completion.codexCreatedAt, objective: state === 'truncated goal' ? 'x'.repeat(4_001) : completion.objective,
+      status: state === 'truncated goal' || state === 'truncated queue' ? 'active' : state,
+    };
+    if (state === 'truncated queue') f.state.nextCursor = 'more-items';
+    await expect(f.mutate(completion)).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(f.rpc.request).not.toHaveBeenCalledWith('thread/goal/set', expect.anything());
+  });
+
+unixTest.each(['reply thread', 'reply date', 'reply text', 'reply status', 'reply budget', 'readback date', 'readback status', 'readback text', 'readback budget',
+  'replaced queue row', 'consumed queue row', 'reordered queue', 'truncated queue', 'lost acknowledgement'] as const)(
+  'returns unknown without retry when goal completion encounters %s', async drift => {
+    const f = await fixture();
+    f.state.goal = { threadId, objective: completion.objective, status: 'paused', createdAt: completion.codexCreatedAt, tokenBudget: 100 };
+    const handler = f.rpc.request.getMockImplementation()!;
+    f.rpc.request.mockImplementation(async (method, params) => {
+      const reply = await handler(method, params);
+      if (method !== 'thread/goal/set') return reply;
+      const goal = f.state.goal!;
+      switch (drift) {
+        case 'reply thread': return { goal: { ...goal, threadId: 'other-thread' } };
+        case 'reply date': return { goal: { ...goal, createdAt: completion.codexCreatedAt + 1 } };
+        case 'reply text': return { goal: { ...goal, objective: completion.objective.trim() } };
+        case 'reply status': return { goal: { ...goal, status: 'paused' } };
+        case 'reply budget': return { goal: { ...goal, tokenBudget: 110 } };
+        case 'readback date': goal.createdAt = completion.codexCreatedAt + 1; break;
+        case 'readback status': goal.status = 'active'; break;
+        case 'readback text': goal.objective = 'Changed in Codex'; break;
+        case 'readback budget': goal.tokenBudget = 110; break;
+        case 'replaced queue row': f.state.queue[0] = row('replacement', 'Alpha'); break;
+        case 'consumed queue row': f.state.queue.pop(); break;
+        case 'reordered queue': f.state.queue.reverse(); break;
+        case 'truncated queue': f.state.nextCursor = 'more-items'; break;
+        case 'lost acknowledgement': throw new Error('Local connection diagnostic');
+      }
+      return reply;
+    });
+    await expect(f.mutate(completion)).rejects.toMatchObject({ reason: 'unknown', message: expect.not.stringContaining('Local') });
+    expect(f.rpc.request.mock.calls.filter(([method]) => method === 'thread/goal/set')).toHaveLength(1);
+  });
 
 unixTest('rejects a disconnected owner and a same-UUID rollout from another profile', async () => {
   const f = await fixture();
@@ -230,6 +321,21 @@ unixTest('rejects a mismatched goal mutation reply or fresh goal objective', asy
     return reply;
   });
   await expect(f.mutate({ revision, action: 'saveGoal', objective: 'Expected objective' })).rejects.toMatchObject({ reason: 'unknown' });
+});
+
+unixTest('does not attribute an identical replacement to an already consumed Team append', async () => {
+  const f = await fixture();
+  const handler = f.rpc.request.getMockImplementation()!;
+  f.rpc.request.mockImplementation(async (method, params) => {
+    const reply = await handler(method, params);
+    if (method === 'thread/queue/add') {
+      f.state.queue.pop();
+      f.state.queue.push(row('replacement', 'Identical'));
+    }
+    return reply;
+  });
+  await expect(mutateCodexNativeQueue({ ...f.options, requirePendingAppend: true }, { revision, action: 'add', text: 'Identical' },
+    (await f.read()).ownerRevision!, async () => true)).rejects.toMatchObject({ reason: 'unknown' });
 });
 
 unixTest('checks queue identity and readback order and accepts a confirmed immediately consumed add', async () => {

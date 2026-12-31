@@ -94,6 +94,24 @@ describe('Antigravity pending messages stream', () => {
     await expect(readPendingAgentMessages({ ...fixture, fetchFn: explicit.fetchFn })).resolves.toEqual({ messages: [] });
   });
 
+  it('attests a receipt at a complete frame without following a partial next frame', async () => {
+    const messages = [{ id: 'pending' }];
+    const queue = update({ pendingAgentMessagesUpdate: { indices: [0], pendingAgentMessages: messages, totalLength: 1 } });
+    const next = update({ pendingAgentMessagesUpdate: {} });
+    const clean = mockResponse([queue]);
+    await expect(readPendingAgentMessages({ ...fixture, fetchFn: clean.fetchFn, attestQueue: 'receipt' }))
+      .resolves.toEqual({ messages, attestedMessages: messages });
+
+    const chunks = [Buffer.concat([queue, next.subarray(0, 3)]), next.subarray(3)];
+    for (const attestQueue of [undefined, 'receipt'] as const) {
+      const { fetchFn } = mockResponse(chunks);
+      await expect(readPendingAgentMessages({ ...fixture, fetchFn, attestQueue })).resolves.toEqual({ messages });
+    }
+    const full = mockResponse(chunks);
+    await expect(readPendingAgentMessages({ ...fixture, fetchFn: full.fetchFn, attestQueue: true }))
+      .resolves.toEqual({ messages: [], attestedMessages: [] });
+  });
+
   it('carries the latest attested status into a later queue-only update', async () => {
     const { fetchFn } = mockResponse([
       update({ status: 'CASCADE_RUN_STATUS_RUNNING' }),

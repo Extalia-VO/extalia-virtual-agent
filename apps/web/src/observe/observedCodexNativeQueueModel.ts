@@ -1,4 +1,4 @@
-import type { AgentHostApi, ObservedCodexNativeGoal, ObservedCodexNativeQueueMutation, ObservedCodexNativeQueueStatus } from '@extalia/platform';
+import { validatedTeamProgress, validClaudeGoalId, type AgentHostApi, type ObservedCodexNativeGoal, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus } from '@extalia/platform';
 import { safeQueueThumbnail } from '@extalia/core';
 
 export const CODEX_NATIVE_QUEUE_POLL_MS = 5000;
@@ -21,7 +21,7 @@ export interface CodexNativeQueueView {
   status?: ObservedCodexNativeQueueStatus;
   refreshing: boolean;
   writing?: boolean;
-  notice?: 'changed' | 'uncertain' | 'saved';
+  notice?: 'changed' | 'uncertain' | 'saved' | 'observedComplete';
   antigravityRemoval?: AntigravityRemovalReview;
   antigravityRemoving?: boolean;
   antigravityRemovalNotice?: 'confirmed' | 'changed' | 'unknown';
@@ -42,7 +42,8 @@ export function validateCodexNativeQueue(value: ObservedCodexNativeQueueStatus, 
   const isAntigravity = sourceId === 'antigravity';
   const sourceGoal = value.goal;
   const goal = isAntigravity ? (value.threadId && isAntigravityNativeGoal(sourceGoal) ? sourceGoal : undefined)
-    : sourceGoal?.instanceId === undefined ? sourceGoal : undefined;
+    : sourceGoal?.instanceId === undefined || (sourceId === 'claude-code' && value.threadId && validClaudeGoalId(sourceGoal.instanceId))
+      ? sourceGoal : undefined;
   if (!isAntigravity && goal != null && (typeof goal.objective !== 'string' || !goal.objective.trim() || goal.objective.length > CODEX_NATIVE_QUEUE_LIMITS.text
     || !['active', 'paused', 'complete', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status)
     || goal.truncated !== undefined && typeof goal.truncated !== 'boolean')) throw new Error('Invalid source goal');
@@ -52,7 +53,9 @@ export function validateCodexNativeQueue(value: ObservedCodexNativeQueueStatus, 
     && typeof grant.model === 'string' && !!grant.model.trim() && grant.model.length <= 256
     && Array.from(grant.model).every(char => { const code = char.charCodeAt(0); return code >= 32 && (code < 127 || code > 159); })
     ? { revision: grant.revision, model: grant.model } : undefined;
-  const revision = !isAntigravity && value.threadId === nativeSessionId && value.writeEnabled === true && typeof value.revision === 'string'
+  const claudeRevision = sourceId === 'claude-code' && value.threadId && value.threadId === nativeSessionId
+    && !value.queueUnavailable && value.claudeHandoff?.revision;
+  const revision = (sourceId === undefined || sourceId === 'codex') && value.threadId === nativeSessionId && value.writeEnabled === true && typeof value.revision === 'string'
     && /^[a-zA-Z0-9:_-]{1,256}$/.test(value.revision) ? value.revision : undefined;
   const encoder = new TextEncoder(), ids = new Set<string>();
   // Match the host budget: raw UTF-8 prompt text, before JSON escaping.
@@ -110,11 +113,31 @@ export function validateCodexNativeQueue(value: ObservedCodexNativeQueueStatus, 
   }
   truncated ||= sourceItems.length > items.length;
   if (truncated) for (const item of items) delete item.antigravityRemoval;
-  return { ...header, items, ...(!truncated && antigravityEnqueue ? { antigravityEnqueue } : {}), ...(value.queueUnavailable === true ? { queueUnavailable: true } : {}), ...(truncated ? { truncated: true } : {}),
+  const normalized: ObservedCodexNativeQueueStatus = { ...header, items,
+    ...(!truncated && typeof claudeRevision === 'string' && /^[a-f0-9]{64}$/.test(claudeRevision)
+      ? { claudeHandoff: { revision: claudeRevision } } : {}),
+    ...(!truncated && !value.queueUnavailable && isAntigravity && value.threadId === nativeSessionId
+      && value.antigravityQueueComplete === true ? { antigravityQueueComplete: true } : {}),
+    ...(!truncated && antigravityEnqueue ? { antigravityEnqueue } : {}), ...(value.queueUnavailable === true ? { queueUnavailable: true } : {}), ...(truncated ? { truncated: true } : {}),
     ...(goal === null ? { goal: null } : goal ? { goal: { objective: goal.objective, status: goal.status,
+      ...(sourceId === 'codex' && Number.isSafeInteger(goal.codexCreatedAt) && (goal.codexCreatedAt ?? 0) > 0
+        ? { codexCreatedAt: goal.codexCreatedAt } : {}),
       ...(goal.instanceId ? { instanceId: goal.instanceId } : {}), ...(goal.truncated ? { truncated: true } : {}) } } : {}),
     ...(revision ? { revision, writeEnabled: true, ...(value.addEnabled === true ? { addEnabled: true } : {}), ...(!truncated && value.reorderEnabled === true && items.every(item => item.editable)
       ? { reorderEnabled: true } : {}) } : {}) };
+  const teamProgress = validatedTeamProgress({ ...normalized, teamProgress: value.teamProgress }, sourceId ?? 'codex');
+  return teamProgress ? { ...normalized, teamProgress } : normalized;
+}
+
+export function codexGoalCompletion(status?: ObservedCodexNativeQueueStatus) {
+  const goal = status?.goal;
+  const created = goal?.codexCreatedAt;
+  if (status?.state !== 'ready' || !status.threadId || !status.writeEnabled || !status.revision
+    || status.queueUnavailable || status.truncated || !goal || goal.truncated || goal.instanceId !== undefined
+    || (goal.status !== 'active' && goal.status !== 'paused') || !goal.objective.trim()
+    || goal.objective.includes('\0') || goal.objective.length > 4_000
+    || typeof created !== 'number' || !Number.isSafeInteger(created) || created <= 0) return;
+  return { action: 'completeGoal' as const, revision: status.revision, objective: goal.objective, codexCreatedAt: created };
 }
 
 // Polling has no write side effects. Edits carry the revision visible when the editor opened.
@@ -128,6 +151,7 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
   const enqueue = sourceId === 'antigravity' ? api.enqueueObservedAntigravity : undefined;
   const remove = sourceId === 'antigravity' ? api.removeObservedAntigravity : undefined;
   let writing = false;
+  let consumedCompletion: string | undefined;
   let notice: CodexNativeQueueView['notice'];
   let removalNotice: CodexNativeQueueView['antigravityRemovalNotice'];
   let view: CodexNativeQueueView = { phase: read ? 'loading' : 'unsupported', refreshing: false };
@@ -169,6 +193,15 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
       const safe = validateCodexNativeQueue(status, sessionId, nativeSessionId, sourceId);
       if (manual && safe.state === 'ready' && safe.threadId === nativeSessionId && !safe.queueUnavailable && !safe.truncated
         && removalNotice !== 'confirmed') removalNotice = undefined;
+      // A read can show the same goal is complete even when the write reply was lost.
+      // Never attribute the change to our request or treat the queue as confirmed.
+      const previous = view.status?.goal;
+      const observed = safe.state === 'ready' && safe.threadId === nativeSessionId && safe.goal?.status === 'complete'
+        && !safe.goal.truncated && !!previous?.codexCreatedAt && safe.goal.codexCreatedAt === previous.codexCreatedAt
+        && safe.goal.objective === previous.objective;
+      if (notice === 'uncertain' && consumedCompletion && consumedCompletion === view.status?.revision
+        && observed && safe.revision && safe.revision !== consumedCompletion) notice = 'observedComplete';
+      if (notice === 'observedComplete' && !observed) notice = undefined;
       const review = view.antigravityRemoval;
       const current = review && canRemoveAntigravity() && matchesRemoval(review, safe) ? review : undefined;
       if (review && !current && safe.state === 'ready') removalNotice = 'changed';
@@ -252,7 +285,12 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
     async mutate(input: ObservedCodexNativeQueueMutation): Promise<boolean> {
       if (!active || disabled || !visible || writing || !write || api.mutateObservedCodexNativeQueue !== write
         || resolveReader() !== read || !view.status?.writeEnabled || view.phase !== 'ready') return false;
-      if (view.status.revision !== input.revision || (input.action === 'add' && !view.status.addEnabled)) {
+      const before = view.status;
+      const completion = input.action === 'completeGoal' ? codexGoalCompletion(before) : undefined;
+      if (completion && completion.revision === consumedCompletion) return false;
+      if (before.revision !== input.revision || (input.action === 'add' && !before.addEnabled)
+        || (input.action === 'completeGoal' && (!completion || completion.objective !== input.objective
+          || completion.codexCreatedAt !== input.codexCreatedAt))) {
         notice = 'changed'; update({ ...view, notice }); return false;
       }
       invalidate();
@@ -261,10 +299,15 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
       notice = undefined;
       update({ ...view, notice, writing: true, refreshing: false });
       try {
-        const result = await write.call(api, sessionId, input);
+        if (completion) consumedCompletion = completion.revision;
+        const result = await write.call(api, sessionId, completion ?? input);
         if (!active || disabled || !visible || ticket !== epoch || api.mutateObservedCodexNativeQueue !== write) return false;
         const safe = validateCodexNativeQueue(result, sessionId, nativeSessionId, sourceId);
         if (safe.state !== 'ready' || safe.threadId !== nativeSessionId || resolveReader() !== read) throw new Error('No verified result');
+        if (completion && (!safe.writeEnabled || !safe.revision || safe.revision === before.revision
+          || safe.goal?.status !== 'complete' || safe.goal.truncated || safe.goal.codexCreatedAt !== completion.codexCreatedAt
+          || safe.goal.objective !== completion.objective || safe.truncated || safe.queueUnavailable
+          || JSON.stringify(safe.items) !== JSON.stringify(before.items))) throw new Error('Unconfirmed goal completion');
         notice = 'saved';
         update({ phase: safe.state, status: safe, refreshing: false, notice });
         return true;
@@ -289,6 +332,12 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
       return () => { active = false; invalidate(); update({ phase: idlePhase(), refreshing: false }); };
     },
     refresh: () => refresh(true),
+    refreshAfterTeamWrite() {
+      // Discard a poll started before the Team write. Only an explicit manual
+      // refresh may dismiss an unresolved native removal notice.
+      if (!active || disabled || !visible || !read || writing) return;
+      invalidate(); schedule(); return refresh();
+    },
     setDisabled(next: boolean) {
       if (disabled === next) return;
       disabled = next; invalidate(); update({ phase: idlePhase(), refreshing: false }); schedule(); void refresh();

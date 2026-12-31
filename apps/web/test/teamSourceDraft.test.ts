@@ -155,6 +155,22 @@ describe('linked submission', () => {
     expect(canSubmitTeamGoal({ ...input, editMode: true, editPaths: ['src/example.ts'] })).toBe(false);
   });
 
+  it('does not submit the same live goal twice across a Codex source upgrade', () => {
+    const pinned = { ...source, codexCreatedAt: 123 };
+    const input = { draft: team, goal, source: pinned, sourceSnapshot: { ...native, goal: { ...native.goal!, codexCreatedAt: 123 } },
+      running: false, busy: false };
+    for (const link of [source, pinned]) {
+      const item = { id: 'in-progress', source: link, goal, supervisor, workers: [] };
+      expect(canSubmitTeamGoal({ ...input, snapshot: { ...team, queue: [item] } })).toBe(false);
+      for (const status of ['running', 'paused', 'completed'] as const) {
+        const snapshot = { ...team, runs: [{ ...item, steps: [], status }] };
+        expect(canSubmitTeamGoal({ ...input, snapshot })).toBe(status === 'completed');
+      }
+    }
+    const prior = { id: 'old', source: { ...pinned, codexCreatedAt: 100 }, goal, supervisor, workers: [] };
+    expect(canSubmitTeamGoal({ ...input, snapshot: { ...team, queue: [prior] } })).toBe(true);
+  });
+
   it('blocks a stale Antigravity submission even when its replacement has the same objective', () => {
     const input = { snapshot: team, draft: team, goal, source: antigravitySource, running: false, busy: false };
     expect(canSubmitTeamGoal({ ...input, sourceSnapshot: antigravityNative })).toBe(true);
@@ -249,4 +265,24 @@ it('opens only a unique, watched original in the same workspace with no outstand
     { observation: { ...observation, nativeSessionId: 'other' } }, { observation: { ...observation, sourceId: 'claude-code' } }]) {
     expect(lookup({ ...session, ...change } as SessionSummary)).toBeUndefined();
   }
+});
+
+it('follows the same Codex creation through a limit without adopting a same-text replacement', () => {
+  const pinned = { ...source, codexCreatedAt: 123 };
+  const draft = importTeamGoal(emptyTeamGoalDraft(), { ...linkedGoal, source: pinned }, true);
+  expect(sameTeamSourceLink(pinned, { ...pinned })).toBe(true);
+  expect(sameTeamSourceLink(pinned, source)).toBe(false);
+  for (const status of ['usageLimited', 'budgetLimited', 'complete', 'blocked'] as const) {
+    const snapshot = { ...native, goal: { objective: goal, status, codexCreatedAt: 123 } };
+    expect(teamSourceState(pinned, snapshot, goal)).toBe(status);
+    expect(teamSourceState(pinned, snapshot, 'Unrelated')).toBe('changed');
+    expect(refreshTeamGoalDraft(draft, snapshot)).toBe(draft);
+    const other = { ...snapshot, goal: { ...snapshot.goal, codexCreatedAt: 456 } };
+    expect(teamSourceState(pinned, other, goal)).toBe('changed');
+  }
+  const replacement = { ...native, goal: { objective: 'Replacement', status: 'active' as const, codexCreatedAt: 456 } };
+  expect(refreshTeamGoalDraft(draft, replacement)).toBe(draft);
+  expect(teamSourceState(pinned, replacement, goal)).toBe('changed');
+  expect(teamSourceState(antigravitySource, { ...antigravityNative,
+    goal: { ...antigravityNative.goal, status: 'cancelled' } }, goal)).toBe('cancelled');
 });

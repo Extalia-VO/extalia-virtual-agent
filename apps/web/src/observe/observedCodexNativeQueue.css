@@ -19,12 +19,16 @@
 .observed-codex-native-queue summary::-webkit-details-marker { display: none; }
 .observed-queue-count { padding: 0 6px; font-weight: 600; background: var(--sunken); border-radius: 20px; }
 .observed-codex-native-queue[open] > summary .observed-codex-native-queue-summary-preview { display: none; }
-.observed-queue-item > summary { display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; }
-.observed-queue-item > summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.observed-queue-item > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; cursor: pointer; }
+.observed-queue-item-preview { flex: 1 1 min(70px, 50%); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .observed-queue-item[open] .queued-prompt-preview { margin-top: 6px; }
 
-.native-sync-actions, .native-goal-state { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.native-sync-actions, .native-goal-state, .native-goal-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .native-goal-state { flex: none; color: var(--accent); }
+.native-team-progress { padding: 0 5px; border: 1px solid var(--line); border-radius: 20px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.native-team-progress[data-state="review"] { color: var(--warn); border-color: currentColor; }
+.native-team-progress[data-state="forwarded"] { color: var(--accent); }
+.native-team-progress[data-state="running"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 .native-sync-panel, .native-sync-editor, .native-goal { display: grid; gap: 6px; min-width: 0; }
 .native-sync-editor textarea { min-width: 0; width: 100%; max-height: 10em; resize: vertical; font: inherit; }
 .native-sync-editor button[type=submit] { color: var(--accent); }
@@ -47,3 +51,23 @@
 .claude-goal-review { display: grid; gap: 6px; padding: 10px; max-height: min(250px, 36vh); overflow: auto; overflow-wrap: anywhere; }
 .claude-goal-review .claude-goal-text { white-space: pre-wrap; }
 .claude-goal-review [role="status"] { color: var(--muted); }
+
+.native-goal-clear-confirmation {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.native-goal-clear-confirmation blockquote {
+  margin: 0;
+  padding: 6px 9px;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--sunken);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.native-goal-clear-confirmation:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

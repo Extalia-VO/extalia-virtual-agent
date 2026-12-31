@@ -20,6 +20,13 @@ export interface ObservedCodexNativeGoal {
   truncated?: boolean;
 }
 export interface ObservedCodexNativeQueueStatus {
+  /** Display only. The host derives these links from the current workspace, never from provider data. */
+  teamProgress?: {
+    workspaceId: string;
+    sourceId: 'codex' | 'antigravity' | 'claude-code';
+    revision: number;
+    entries: { itemId?: string; state: 'queued' | 'running' | 'paused' | 'completed' | 'forwarded' | 'review' | 'held' }[];
+  };
   sessionId: string;
   threadId?: string;
   state: 'ready' | 'unavailable' | 'unsupported' | 'private';
@@ -28,10 +35,14 @@ export interface ObservedCodexNativeQueueStatus {
   truncated?: boolean;
   /** Goal evidence is available, but no complete pending queue could be reconstructed. */
   queueUnavailable?: boolean;
+  /** Antigravity reports a complete queue with no uncertain message identities. */
+  antigravityQueueComplete?: true;
   /** Source-reported goal. Null means cleared. Absent when unavailable. */
   goal?: ObservedCodexNativeGoal | null;
   /** Text-only, explicit delivery to a running cascade with an attested queue. */
   antigravityEnqueue?: { revision: string; model: string };
+  /** Opaque review revision for the explicitly paired Claude queue. Never a dispatch capability. */
+  claudeHandoff?: { revision: string };
   /** Available only on the verified, opted-in owning server. */
   revision?: string;
   writeEnabled?: boolean;
@@ -47,6 +58,7 @@ export type ObservedCodexNativeQueueMutation = { revision: string } & (
   | { action: 'reorder'; itemIds: string[] }
   | { action: 'saveGoal'; objective: string }
   | { action: 'clearGoal' }
+  | { action: 'completeGoal'; objective: string; codexCreatedAt: number }
   | { action: 'pauseGoal' | 'resumeGoal' }
 );
 

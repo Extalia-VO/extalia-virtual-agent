@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { linkedCodexGoalState, MAX_TEAM_QUEUED_GOALS, teamConsultationTurns, teamPolicyRetainsGoal, teamSourceText, teamTargetPaused, validTeamSourceLink } from '@extalia/platform';
+import { identifiedTeamGoal, linkedPromptMissing, linkedTeamGoalState, linkedTeamQueueOrder, linkedTeamReorder, MAX_TEAM_QUEUED_GOALS, overlapsTeamSource, projectLinkedTeamQueueOrder, queuedGoalOutcome, sameTeamRecipients,
+  teamConsultationTurns, teamPolicyRetainsGoal, teamProgressCandidates, teamSourceInbox, teamSourceText, teamTargetPaused,
+  validHoldablePrompt, validTeamHandoffTarget, validTeamHandoffText, validTeamSourceClosure, validTeamSourceLink } from '@extalia/platform';
 import { OBSERVE_ORCHESTRATION } from './builtinSkills.js';
-import type { ObservedCodexNativeQueueStatus, ObserveTeamRequest, ObserveTeamSnapshot, TeamPolicy, TeamQueuedGoal, TeamRun, TeamRuntime,
-  TeamSourceInspection, TeamSourceLink, TeamStep, TeamTarget } from '@extalia/platform';
+import type { ObservedCodexNativeQueueStatus, ObserveTeamRequest, ObserveTeamSnapshot, TeamHandoffTarget, TeamPolicy, TeamPromptHold, TeamQueuedGoal, TeamRun, TeamRuntime,
+  TeamSourceClosure, TeamSourceImport, TeamSourceInspection, TeamSourceLink, TeamStep, TeamTarget } from '@extalia/platform';
 import { CODEX_NATIVE_GOAL_LIMIT } from './codexNativeQueue.js';
 import { applyTeamFiles, readTeamFiles, undoTeamFiles, type EditContext } from './observeEdits.js';
 import { PRIVATE_FILE_MODE } from './paths.js';
@@ -13,31 +15,104 @@ interface Consultation {
   discover(): Promise<{ runtimes: TeamRuntime[]; partial?: boolean }>;
   ask(target: TeamTarget, prompt: string, signal: AbortSignal): Promise<string>;
 }
-type SourceOutputs = Pick<ObserveTeamSnapshot, 'sourceLinks' | 'queueSourceReview' | 'queueSourceInspection' | 'queuedSources' | 'codexSourceEdit' | 'sourceEdit'>;
-type SourceEditOutcome = NonNullable<SourceOutputs['sourceEdit']>['outcome'];
-type RecordState = Omit<ObserveTeamSnapshot, 'workspaceId' | 'runtimes' | 'discoveryPartial' | 'activity' | 'admission' | 'routeKey' | keyof SourceOutputs>
-  & { policyId?: string; recentAdmissions?: string[]; admissionProofs?: string[] };
+type SourceOutputs = Pick<ObserveTeamSnapshot, 'sourceLinks' | 'queueSourceReview' | 'queueSourceInspection' | 'queuedSources'
+  | 'codexSourceEdit' | 'sourceEdit' | 'codexGoalControl' | 'goalControl' | 'queueSourceWithdrawal' | 'sourceWithdrawal'
+  | 'queueOrderSync' | 'queueOrderFollow' | 'codexOrderSync' | 'queueLinkedReorder' | 'sourceOrder' | 'sourceInbox' | 'queueHandoffEnabled' | 'handoffReceipt' | 'queueGoalSettlement'
+  | 'queuePromptSync'>;
+type SourceWriteOutcome = NonNullable<SourceOutputs['sourceEdit']>['outcome'];
+type HandoffSourceResult = SourceWriteOutcome | { outcome: 'confirmed'; nativeItemId: string };
+type QueuedSourceReceipt = Pick<SourceOutputs, 'sourceEdit' | 'sourceWithdrawal' | 'sourceOrder'>;
+type QueuedSourceChange = { outcome: 'confirmed'; queue: TeamQueuedGoal[] } | { outcome: 'changed' | 'unknown' };
+type GoalControlReceipt = NonNullable<SourceOutputs['goalControl']>;
+type RecordState = Omit<ObserveTeamSnapshot, 'workspaceId' | 'runtimes' | 'discoveryPartial' | 'activity' | 'admission' | 'routeKey' | 'queueRecipientReview' | keyof SourceOutputs>
+  & { policyId?: string; recentAdmissions?: string[]; admissionProofs?: string[]; completedSourceProofs?: string[];
+    forwardedSourceProofs?: string[]; claudeMoveId?: string };
+type SourceProgress = NonNullable<ObservedCodexNativeQueueStatus['teamProgress']>;
 type CachedInventory = Awaited<ReturnType<Consultation['discover']>> & { expiresAt: number };
-interface RunGate { promise: Promise<void>; release: () => void }
+interface SourceWatchConversation {
+  workspaceId: string;
+  file: string;
+  state: RecordState;
+  source: TeamSourceLink;
+  items: TeamQueuedGoal[];
+}
+const SOURCE_CHECK_INTERVAL_MS = 5000;
+interface RunGate { promise: Promise<void>; release: () => void; waitForSourceCheck: () => Promise<void> }
 interface RunControl {
   policy: TeamPolicy;
   queuedGoal?: TeamQueuedGoal;
   goalVersion: number;
   pause?: RunGate;
   codexCreatedAt?: number;
-  codexSourceCheck?: Promise<void>;
-  codexResumeCheck?: RunGate;
+  sourceCheck?: Promise<void>;
+  sourceControlGate?: RunGate;
 }
 interface ActiveOperation { controller: AbortController; run?: RunControl; resumeQueued?: boolean }
 class RevisedGoal extends Error {}
-class SourceChanged extends Error {}
+class SourceChanged extends Error {
+  constructor(readonly outcome?: TeamRun['sourceOutcome']) { super(); }
+}
 
 function sourceIdentity(source: TeamSourceLink) {
-  return [source.sourceId, source.sessionId, source.threadId, source.itemId ?? null, ...(source.goalId ? [source.goalId] : [])];
+  return [source.sourceId, source.sessionId, source.threadId, source.itemId ?? null, ...(source.goalId ? [source.goalId] : []),
+    ...(source.codexCreatedAt !== undefined ? [`codex:${source.codexCreatedAt}`] : [])];
+}
+
+const SOURCE_PROOF_LIMIT = 128;
+function sourceProof(source: TeamSourceLink, goal: string) {
+  return createHash('sha256').update(JSON.stringify([sourceIdentity(source), goal])).digest('hex');
+}
+
+function completedSourceProof(source: TeamSourceLink, goal: string) {
+  if (source.sourceId === 'claude-code' && /^event-\d+$/.test(source.itemId ?? '')) return;
+  if (source.itemId || source.goalId || source.codexCreatedAt !== undefined)
+    return sourceProof(source, goal);
+}
+
+function forwardedSourceProof(source: TeamSourceLink, goal: string) {
+  const id = source.itemId;
+  if ((source.sourceId === 'codex' || source.sourceId === 'antigravity') && typeof id === 'string'
+    && id === id.trim() && !/\p{Cc}|^(?:queuedMessages|queuedUserInputs|step|event)-\d+$/u.test(id) && validTeamSourceLink(source))
+    return sourceProof(source, goal);
+}
+
+function forwardedSource(state: RecordState, source: TeamSourceLink, goal: string) {
+  if (source.itemId === undefined || !state.forwardedSourceProofs?.length) return false;
+  const proof = forwardedSourceProof(source, goal);
+  return !!proof && state.forwardedSourceProofs.includes(proof);
+}
+
+function rememberCompletedSource(state: RecordState, run: TeamRun): RecordState {
+  if (run.status !== 'completed' || !run.source || typeof run.goal !== 'string') return state;
+  const proof = completedSourceProof(run.source, run.goal);
+  const stored = state.completedSourceProofs ?? [];
+  if (!proof || stored.includes(proof)) return state;
+  return { ...state, completedSourceProofs: [...stored, proof].slice(-SOURCE_PROOF_LIMIT) };
+}
+
+function completedSource(state: RecordState, source: TeamSourceLink, goal: string) {
+  const proof = completedSourceProof(source, goal);
+  return !!(proof && state.completedSourceProofs?.includes(proof))
+    // Unpinned goals and positional Claude prompts can match only through a visible run.
+    || state.runs.some(run => run.status === 'completed' && run.goal === goal && overlapsTeamSource(run.source, source));
+}
+
+function sameSourceSession(a: TeamSourceLink | undefined, b: TeamSourceLink) {
+  return a?.sourceId === b.sourceId && a.sessionId === b.sessionId && a.threadId === b.threadId;
+}
+
+function pendingHandoffReview(state: RecordState, source: TeamSourceLink, goal: string) {
+  const marker = state.queueHandoff;
+  return source.itemId !== undefined && !!marker && sameSourceSession(source, marker.target)
+    && state.queue?.some(item => item.id === marker.itemId && item.goal === goal) === true;
+}
+
+function sourceHeld(state: RecordState, source: TeamSourceLink) {
+  return state.heldPrompts?.some(row => overlapsTeamSource(row.item.source, source)) === true;
 }
 
 function sameSource(a: TeamSourceLink | undefined, b: TeamSourceLink) {
-  return a?.sourceId === b.sourceId && a.sessionId === b.sessionId && a.threadId === b.threadId && a.itemId === b.itemId && a.goalId === b.goalId;
+  return !!a && sameSourceSession(a, b) && a.itemId === b.itemId && a.goalId === b.goalId && a.codexCreatedAt === b.codexCreatedAt;
 }
 
 function linked(source?: TeamSourceLink) {
@@ -50,10 +125,12 @@ function inspectSourceText(item: TeamQueuedGoal, source: TeamSourceLink, status?
     return { itemId, state: 'unavailable' };
   const text = teamSourceText(source, status);
   if (text !== undefined) return text === item.goal ? { itemId, state: 'matches' } : { itemId, state: 'updated', text };
+  if (linkedPromptMissing(item, status)) return { itemId, state: 'missing' };
   if (source.itemId === undefined) {
     const goal = status.goal;
-    if (goal?.status === 'paused' && goal.instanceId === source.goalId) return { itemId, state: 'paused' };
     if (goal === undefined || goal?.truncated) return { itemId, state: 'unavailable' };
+    const state = linkedTeamGoalState(source, item.goal, status);
+    if (state !== 'active' && state !== 'changed') return { itemId, state };
   } else {
     if (status.queueUnavailable || status.truncated || !Array.isArray(status.items)) return { itemId, state: 'unavailable' };
     const rows = status.items.filter(row => row?.id === source.itemId);
@@ -69,9 +146,31 @@ function freezeClock(run: TeamRun, now = Date.now()) {
 }
 
 function runGate(): RunGate {
-  let release!: () => void;
-  const promise = new Promise<void>(resolve => { release = resolve; });
-  return { promise, release };
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  let released = false;
+  const waiters = new Set<() => void>();
+  return {
+    promise,
+    release() {
+      released = true;
+      resolve();
+      for (const wake of waiters) wake();
+    },
+    waitForSourceCheck() {
+      if (released) return promise;
+      return new Promise<void>(done => {
+        const wake = () => {
+          clearTimeout(timer);
+          waiters.delete(wake);
+          done();
+        };
+        const timer = setTimeout(wake, SOURCE_CHECK_INTERVAL_MS);
+        timer.unref();
+        waiters.add(wake);
+      });
+    },
+  };
 }
 
 function pauseRun(control: RunControl, run: TeamRun) {
@@ -80,12 +179,18 @@ function pauseRun(control: RunControl, run: TeamRun) {
   run.status = 'paused';
 }
 
+function releaseSourceControl(control: RunControl, gate = control.sourceControlGate) {
+  if (gate && control.sourceControlGate === gate) {
+    delete control.sourceControlGate;
+    gate.release();
+  }
+}
+
 function releaseRun(control?: RunControl) {
   if (!control) return;
   control.pause?.release();
   delete control.pause;
-  control.codexResumeCheck?.release();
-  delete control.codexResumeCheck;
+  releaseSourceControl(control);
 }
 
 function checkedGoal(goal: string) {
@@ -96,6 +201,9 @@ const same = (a: TeamTarget | null, b: TeamTarget | null) => a?.id === b?.id && 
 const copyTarget = ({ id, model }: TeamTarget): TeamTarget => ({ id, model });
 
 const QUEUED_GOAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ADMISSIONS_PER_ROUTE = 128;
+const MAX_SOURCE_CLOSURES = 5;
+const MAX_PROMPT_HOLDS = 20;
 function validTarget(value: unknown): value is TeamTarget {
   if (!value || typeof value !== 'object' || Object.keys(value).sort().join(',') !== 'id,model') return false;
   const { id, model } = value as TeamTarget;
@@ -107,30 +215,71 @@ function admissionProof(input: { workspaceId: string; id: string; routeKey: stri
   if (input.source) fields.push(...sourceIdentity(input.source).map(value => value ?? ''));
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
+function validStoredSourceProofs(proofs: unknown) {
+  return Array.isArray(proofs) && proofs.length <= SOURCE_PROOF_LIMIT
+    && proofs.every(proof => typeof proof === 'string' && /^[a-f0-9]{64}$/.test(proof)) && new Set(proofs).size === proofs.length;
+}
+function validStoredQueuedGoal(item: TeamQueuedGoal, ids: Set<string>) {
+  return !!item && typeof item === 'object' && Object.keys(item).sort().join(',') === (item.source === undefined
+    ? 'goal,id,supervisor,workers' : 'goal,id,source,supervisor,workers')
+    && (item.source === undefined || validTeamSourceLink(item.source)) && typeof item.id === 'string'
+    && QUEUED_GOAL_ID.test(item.id) && !ids.has(item.id) && checkedGoal(item.goal) === item.goal
+    && validTarget(item.supervisor) && Array.isArray(item.workers) && item.workers.length <= 64
+    && item.workers.every((target, index) => validTarget(target) && item.workers.findIndex(worker => same(worker, target)) === index);
+}
+
 function checkStoredQueue(state: RecordState) {
-  if (state.admissionProofs !== undefined && (!Array.isArray(state.admissionProofs) || state.admissionProofs.length > 128
+  if (state.admissionProofs !== undefined && (!Array.isArray(state.admissionProofs) || state.admissionProofs.length > ADMISSIONS_PER_ROUTE
     || state.admissionProofs.some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))))
     throw new Error('Invalid team receipts');
+  if (state.completedSourceProofs !== undefined && !validStoredSourceProofs(state.completedSourceProofs))
+    throw new Error('Invalid completed source receipts');
+  if (state.forwardedSourceProofs !== undefined && !validStoredSourceProofs(state.forwardedSourceProofs))
+    throw new Error('Invalid forwarded source receipts');
   if (state.defaultForObserve !== undefined && typeof state.defaultForObserve !== 'boolean'
     || state.policyId !== undefined && !QUEUED_GOAL_ID.test(state.policyId)
-    || state.recentAdmissions !== undefined && (!Array.isArray(state.recentAdmissions) || state.recentAdmissions.length > 128
+    || state.recentAdmissions !== undefined && (!Array.isArray(state.recentAdmissions) || state.recentAdmissions.length > ADMISSIONS_PER_ROUTE
       || state.recentAdmissions.some(id => typeof id !== 'string' || !QUEUED_GOAL_ID.test(id)))) throw new Error('Invalid saved supervisor routing');
   if (state.queuePaused !== undefined && typeof state.queuePaused !== 'boolean') throw new Error('Saved team queue is invalid');
   if (state.runs.some(run => run.source !== undefined && (!validTeamSourceLink(run.source) || run.editPaths !== undefined)))
     throw new Error('Invalid saved goal source');
-  if (state.queue === undefined) return;
-  if (!Array.isArray(state.queue) || state.queue.length > MAX_TEAM_QUEUED_GOALS) throw new Error('Saved team queue is invalid');
+  if (state.claudeMoveId !== undefined && (typeof state.claudeMoveId !== 'string' || !QUEUED_GOAL_ID.test(state.claudeMoveId)
+    || state.queueHandoff?.target?.sourceId !== 'claude-code')) throw new Error('Invalid Claude move receipt');
+  const closures = state.sourceClosures;
+  if (closures !== undefined && (!Array.isArray(closures) || closures.length > MAX_SOURCE_CLOSURES
+    || !closures.every(validTeamSourceClosure) || new Set(closures.map(row => row.itemId)).size !== closures.length))
+    throw new Error('Invalid saved source closures');
   const ids = new Set(state.runs.map(run => run.id));
-  for (const item of state.queue) {
-    if (!item || typeof item !== 'object' || Object.keys(item).sort().join(',') !== (item.source === undefined
-      ? 'goal,id,supervisor,workers' : 'goal,id,source,supervisor,workers') || item.source !== undefined && !validTeamSourceLink(item.source)
-      || typeof item.id !== 'string' || !QUEUED_GOAL_ID.test(item.id) || ids.has(item.id) || checkedGoal(item.goal) !== item.goal
-      || !validTarget(item.supervisor) || !Array.isArray(item.workers) || item.workers.length > 64
-      || item.workers.some((target, index) => !validTarget(target) || item.workers.findIndex(worker => same(worker, target)) !== index)) {
-      throw new Error('Saved team queue is invalid');
-    }
+  for (const row of closures ?? []) {
+    if (ids.has(row.itemId)) throw new Error('Invalid saved source closures');
+    ids.add(row.itemId);
+  }
+  if (state.queue !== undefined && (!Array.isArray(state.queue) || state.queue.length > MAX_TEAM_QUEUED_GOALS))
+    throw new Error('Saved team queue is invalid');
+  for (const item of state.queue ?? []) {
+    if (!validStoredQueuedGoal(item, ids)) throw new Error('Saved team queue is invalid');
     ids.add(item.id);
   }
+  const holds = state.heldPrompts;
+  if (holds !== undefined && (!Array.isArray(holds) || holds.length > MAX_PROMPT_HOLDS)) throw new Error('Invalid saved held prompts');
+  const liveSources = [...(state.queue ?? []), ...state.runs.filter(run => run.status === 'running' || run.status === 'paused')]
+    .map(item => item.source);
+  for (const row of holds ?? []) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).sort().join(',') !== 'item,observedAt,position'
+      || !Number.isSafeInteger(row.observedAt) || row.observedAt <= 0 || !Number.isSafeInteger(row.position)
+      || row.position < 1 || row.position > MAX_TEAM_QUEUED_GOALS || !validHoldablePrompt(row.item) || !validStoredQueuedGoal(row.item, ids))
+      throw new Error('Invalid saved held prompts');
+    const { source } = row.item;
+    if (liveSources.some(other => overlapsTeamSource(other, source))) throw new Error('Invalid saved held prompts');
+    ids.add(row.item.id);
+    liveSources.push(source);
+  }
+  const marker = state.queueHandoff;
+  if (marker !== undefined && (!marker || typeof marker !== 'object' || Array.isArray(marker)
+    || Object.keys(marker).sort().join(',') !== 'itemId,target' || typeof marker.itemId !== 'string' || !QUEUED_GOAL_ID.test(marker.itemId)
+    || !validTeamHandoffTarget(marker.target) || state.queuePaused !== true
+    || !state.queue?.some(item => item.id === marker.itemId && item.source === undefined && validTeamHandoffText(item.goal))))
+    throw new Error('Invalid saved queue handoff');
 }
 
 function allowed(runtimes: TeamRuntime[], target: TeamTarget) {
@@ -145,6 +294,13 @@ function checkPolicy(policy: TeamPolicy, inventory: TeamRuntime[], saved?: TeamP
       || (!allowed(inventory, w) && !(teamTargetPaused(inventory, w) && saved?.workers.some(v => same(v, w))))))
     throw new Error('Invalid team selection');
   return { supervisor: supervisor && copyTarget(supervisor), workers: workers.map(copyTarget) };
+}
+
+function withSavedPolicy(state: RecordState, policy: ReturnType<typeof checkPolicy>, defaultForObserve?: boolean): RecordState {
+  const next = { ...state, ...policy, revision: state.revision + 1, policyId: randomUUID() };
+  if (defaultForObserve === true) next.defaultForObserve = true;
+  else delete next.defaultForObserve;
+  return next;
 }
 
 export class ConsultationError extends Error {
@@ -208,17 +364,27 @@ function proposal(raw: unknown, allowedPaths: string[]): ProposedEdit[] {
 export class ObserveTeams {
   private readonly records = new Map<string, RecordState>();
   private readonly active = new Map<string, ActiveOperation>();
-  // Keep the last reservation identity so a concurrent Resume cannot use a read crossed by an edit.
-  private readonly sourceEdits = new Map<string, { pending: boolean }>();
+  // Keep the last reservation identity so a concurrent Resume cannot use a read crossed by a native write.
+  private readonly sourceWrites = new Map<string, { pending: boolean }>();
+  private watchIndex?: { workspaces: readonly string[]; files: Map<string, string> };
+  private sourceWatchStarted = false;
+  private sourceWatchTimer?: ReturnType<typeof setTimeout>;
+  private sourceWatchCursor?: string;
   private inventory?: CachedInventory;
   private discovery?: Promise<void>;
   private closed = false;
-  private pending = 0;
+  private readonly pending = new Map<string, number>();
 
-  get isBusy() { return this.pending > 0 || this.active.size > 0; }
+  get isBusy() { return this.pending.size > 0 || this.active.size > 0; }
 
-  private settled() {
-    this.pending--;
+  private begin(file: string) {
+    this.pending.set(file, (this.pending.get(file) ?? 0) + 1);
+  }
+
+  private settled(file: string) {
+    const count = this.pending.get(file)!;
+    if (count === 1) this.pending.delete(file);
+    else this.pending.set(file, count - 1);
     if (!this.closed && !this.isBusy) this.onIdle?.();
   }
 
@@ -226,26 +392,125 @@ export class ObserveTeams {
     private editScope?: EditScope, private onIdle?: () => void,
     private sourceCurrent?: (workspaceId: string, source: TeamSourceLink, goal: string) => Promise<boolean>,
     private editCodexSource?: (workspaceId: string, source: TeamSourceLink, original: string, goal: string, sourceRevision: string,
-      current: () => boolean) => Promise<SourceEditOutcome>,
-    private readSource?: (workspaceId: string, source: TeamSourceLink) => Promise<ObservedCodexNativeQueueStatus | undefined>) {}
+      current: () => boolean) => Promise<SourceWriteOutcome>,
+    private readSource?: (workspaceId: string, source: TeamSourceLink) => Promise<ObservedCodexNativeQueueStatus | undefined>,
+    private controlCodexGoal?: (workspaceId: string, source: TeamSourceLink, goal: string, intent: GoalControlReceipt['intent'],
+      sourceRevision: string, createdAt: number, current: () => boolean) => Promise<GoalControlReceipt['outcome']>,
+    private withdrawSource?: (workspaceId: string, source: TeamSourceLink, original: string, sourceRevision: string,
+      current: () => boolean) => Promise<SourceWriteOutcome>,
+    private syncCodexOrder?: (workspaceId: string, source: TeamSourceLink, itemIds: string[], sourceRevision: string,
+      current: () => boolean) => Promise<SourceWriteOutcome>,
+    private handoffSource?: (workspaceId: string, target: TeamHandoffTarget, goal: string, revision: string,
+      current: () => boolean, operationId?: string) => Promise<HandoffSourceResult>,
+    private completedClaudeMove?: (workspaceId: string, target: TeamHandoffTarget, goal: string, operationId: string) => Promise<boolean>) {}
+
+  /** Reconcile saved paused links without starting discovery or Team work. */
+  startSourceWatch(workspaces: () => readonly string[], intervalMs = 15_000): void {
+    if (this.closed || this.sourceWatchStarted || !this.readSource) return;
+    this.sourceWatchStarted = true;
+    const schedule = () => {
+      if (this.closed) return;
+      this.sourceWatchTimer = setTimeout(() => {
+        this.sourceWatchTimer = undefined;
+        void this.watchSourceRound(workspaces).catch(() => undefined).finally(schedule);
+      }, intervalMs);
+      this.sourceWatchTimer.unref();
+    };
+    schedule();
+  }
+
+  private sourceWatchConversations(workspaces: readonly string[]) {
+    const conversations = new Map<string, SourceWatchConversation>();
+    // Rebuild only on workspace/profile changes. The index locates candidates,
+    // never grants access. Recompute the selected scope before and after each read.
+    if (this.watchIndex?.workspaces !== workspaces) {
+      const files = new Map<string, string>();
+      for (const workspaceId of new Set(workspaces)) {
+        try {
+          const file = this.file(workspaceId);
+          files.set(workspaceId, file);
+          if (!this.records.has(file)) this.load(file);
+        } catch { /* A missing or damaged team must not suppress other workspaces. */ }
+      }
+      this.watchIndex = { workspaces, files };
+    }
+    for (const [workspaceId, file] of this.watchIndex.files) {
+      const state = this.records.get(file);
+      if (!state?.queuePaused || state.queueHandoff || !state.queue?.length || this.pending.has(file)
+        || this.active.has(file) || this.sourceWrites.get(workspaceId)?.pending) continue;
+      const canHold = (state.heldPrompts?.length ?? 0) < MAX_PROMPT_HOLDS;
+      for (const item of state.queue) {
+        if (!teamPolicyRetainsGoal(state, item) || !(canHold && validHoldablePrompt(item)
+          || this.sourceCurrent && identifiedTeamGoal(item.source))) continue;
+        const source = item.source!;
+        const key = JSON.stringify([file, source.sourceId, source.sessionId, source.threadId]);
+        const conversation = conversations.get(key);
+        if (conversation) conversation.items.push(item);
+        else conversations.set(key, { workspaceId, file, state, source, items: [item] });
+      }
+    }
+    return conversations;
+  }
+
+  private async watchSourceRound(workspaces: () => readonly string[]) {
+    if (this.closed || !this.readSource) return;
+    const conversations = this.sourceWatchConversations(workspaces());
+    const keys = [...conversations.keys()].sort();
+    const cursor = this.sourceWatchCursor;
+    const key = (cursor === undefined ? undefined : keys.find(candidate => candidate > cursor)) ?? keys[0];
+    if (key === undefined) return;
+    // Advance on unavailable evidence too, so another conversation gets a turn.
+    this.sourceWatchCursor = key;
+    const { workspaceId, file, state, source, items } = conversations.get(key)!;
+    const { revision, queue } = state;
+    const sourceWrite = this.sourceWrites.get(workspaceId);
+    const current = (item?: TeamQueuedGoal) => !this.closed && !this.pending.has(file) && !this.active.has(file) && workspaces().includes(workspaceId)
+      && this.file(workspaceId) === file && this.records.get(file) === state && state.revision === revision
+      && state.queue === queue && state.queuePaused === true && !state.queueHandoff
+      && this.sourceWrites.get(workspaceId) === sourceWrite && !sourceWrite?.pending
+      && (!item || queue?.includes(item) === true && teamPolicyRetainsGoal(state, item));
+    if (!current()) {
+      this.watchIndex = undefined;
+      return;
+    }
+    const status = await this.readSource(workspaceId, { ...source });
+    if (!current()) return;
+
+    for (const item of items) {
+      const stillCurrent = () => current(item);
+      if (linkedPromptMissing(item, status)) {
+        await this.updatePromptHold(file, { workspaceId, action: 'holdMissingPrompt', itemId: item.id, revision }, state, stillCurrent);
+        return;
+      }
+      const outcome = queuedGoalOutcome(item, status);
+      if (outcome) {
+        const settlement = this.queuedGoalSettlement(file, workspaceId, state, item);
+        if (!settlement) return;
+        const evidence = await settlement.read();
+        if (stillCurrent()) settlement.settle(evidence, outcome);
+        return;
+      }
+    }
+  }
 
   private async matchesSource(workspace: string, source: TeamSourceLink, goal: string) {
     try { return !this.closed && await this.sourceCurrent?.(workspace, source, goal) === true; }
     catch { return false; }
   }
 
-  private codexGoalSource(source?: TeamSourceLink) {
-    return this.readSource && source?.sourceId === 'codex' && source.itemId === undefined ? source : undefined;
+  private linkedGoalSource(source?: TeamSourceLink) {
+    return this.readSource && source && source.itemId === undefined ? source : undefined;
   }
 
-  private async readCodexGoal(workspaceId: string, source: TeamSourceLink, goal: string, control: RunControl) {
+  private async readLinkedGoal(workspaceId: string, source: TeamSourceLink, goal: string, control: RunControl): Promise<ReturnType<typeof linkedTeamGoalState>> {
     try {
       const status = await this.readSource?.(workspaceId, source);
-      const state = linkedCodexGoalState(source, goal, status);
-      if (state === 'changed') return state;
+      const state = linkedTeamGoalState(source, goal, status);
+      if (state === 'changed' || source.sourceId !== 'codex') return state;
       const createdAt = status?.goal?.codexCreatedAt;
       if (control.codexCreatedAt !== undefined && control.codexCreatedAt !== createdAt) return 'changed';
-      if (typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0) control.codexCreatedAt = createdAt;
+      if ((state === 'active' || state === 'paused' || state === 'usageLimited' || state === 'budgetLimited')
+        && typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt > 0) control.codexCreatedAt = createdAt;
       return state;
     } catch { return 'changed'; }
   }
@@ -274,12 +539,20 @@ export class ObserveTeams {
     if (cached) return cached;
     if (!existsSync(file)) return { revision: 0, supervisor: null, workers: [], runs: [] };
     const { sourceLinks: _sourceLinks, queueSourceReview: _queueSourceReview, queueSourceInspection: _queueSourceInspection,
-      queuedSources: _queuedSources, codexSourceEdit: _codexSourceEdit, sourceEdit: _sourceEdit, ...state }: RecordState & SourceOutputs =
+      queuedSources: _queuedSources, codexSourceEdit: _codexSourceEdit, sourceEdit: _sourceEdit,
+      codexGoalControl: _codexGoalControl, goalControl: _goalControl, queueSourceWithdrawal: _queueSourceWithdrawal,
+      sourceWithdrawal: _sourceWithdrawal, queueOrderSync: _queueOrderSync, queueOrderFollow: _queueOrderFollow, codexOrderSync: _codexOrderSync,
+      queueLinkedReorder: _queueLinkedReorder, sourceOrder: _sourceOrder, sourceInbox: _sourceInbox, queueHandoffEnabled: _queueHandoffEnabled,
+      handoffReceipt: _handoffReceipt, queueGoalSettlement: _queueGoalSettlement, queueRecipientReview: _queueRecipientReview,
+      queuePromptSync: _queuePromptSync,
+      ...saved }: RecordState & SourceOutputs & Pick<ObserveTeamSnapshot, 'queueRecipientReview'> =
       JSON.parse(readFileSync(file, 'utf8'));
-    checkStoredQueue(state);
+    checkStoredQueue(saved);
+    const state = saved.runs.reduceRight(rememberCompletedSource, saved);
     let interrupted = false;
     for (const run of state.runs) {
       delete run.sourcePaused;
+      delete run.sourceLimit;
       if (run.status !== 'running' && run.status !== 'paused') continue;
       // The last durable update bounds elapsed time when a process died mid-run.
       freezeClock(run, Math.min(Date.now(), statSync(file).mtimeMs));
@@ -294,6 +567,26 @@ export class ObserveTeams {
     }
     this.records.set(file, state);
     return state;
+  }
+
+  sourceProgress(workspaceId: string, sourceId: TeamSourceLink['sourceId'], status: ObservedCodexNativeQueueStatus): ObservedCodexNativeQueueStatus {
+    const { teamProgress: _teamProgress, ...raw } = status;
+    if (raw.state !== 'ready' || !raw.threadId || !Array.isArray(raw.items)) return raw;
+    let state: RecordState;
+    try { state = this.load(this.file(workspaceId)); }
+    catch { return raw; }
+    const entries: SourceProgress['entries'] = [];
+    for (const { source, goal } of teamProgressCandidates(sourceId, raw)) {
+      const live = state.runs.find(run => (run.status === 'running' || run.status === 'paused') && overlapsTeamSource(run.source, source));
+      const progress = pendingHandoffReview(state, source, goal) ? 'review'
+        : live?.status === 'running' || live?.status === 'paused' ? live.status
+        : state.queue?.some(item => overlapsTeamSource(item.source, source)) ? 'queued'
+        : sourceHeld(state, source) ? 'held'
+        : completedSource(state, source, goal) ? 'completed'
+        : forwardedSource(state, source, goal) ? 'forwarded' : undefined;
+      if (progress) entries.push({ ...(source.itemId === undefined ? {} : { itemId: source.itemId }), state: progress });
+    }
+    return { ...raw, teamProgress: { workspaceId, sourceId, revision: state.revision, entries } };
   }
 
   private refreshInventory() {
@@ -315,20 +608,33 @@ export class ObserveTeams {
   /** No goal text, transcript, quota probe or runtime launch on the shortcut's refresh path. */
   private policyView(file: string, workspaceId: string, state: RecordState): ObserveTeamSnapshot {
     const { supervisor, workers, revision } = state;
+    const held = state.heldPrompts?.length ?? 0;
     return structuredClone({ workspaceId, supervisor, workers, revision, runtimes: [], runs: [],
       ...(this.sourceCurrent ? { sourceLinks: true } : {}),
+      ...(this.sourceCurrent && this.readSource ? { sourceInbox: true } : {}),
+      ...(this.handoffSource ? { queueHandoffEnabled: true } : {}),
       ...(state.defaultForObserve === true ? { defaultForObserve: true } : {}),
       routeKey: this.routeKey(file, state),
-      activity: { queued: state.queue?.length ?? 0, paused: !!state.queuePaused, ...(state.runs[0] && { latest: state.runs[0].status }) } });
+      activity: { queued: state.queue?.length ?? 0, paused: !!state.queuePaused, ...(held > 0 && { held }),
+        ...(state.runs[0] && { latest: state.runs[0].status }) } });
   }
 
   private snapshot(workspaceId: string, state: RecordState): ObserveTeamSnapshot {
-    const { policyId: _policyId, recentAdmissions: _recentAdmissions, admissionProofs: _admissionProofs, ...publicState } = state;
+    const { policyId: _policyId, recentAdmissions: _recentAdmissions, admissionProofs: _admissionProofs,
+      completedSourceProofs: _completedSourceProofs, forwardedSourceProofs: _forwardedSourceProofs,
+      claudeMoveId: _claudeMoveId, ...publicState } = state;
     return structuredClone({
       ...publicState, ...(this.sourceCurrent ? { sourceLinks: true, queueSourceReview: true } : {}),
-      ...(this.readSource ? { queueSourceInspection: true } : {}),
+      ...(this.readSource ? { queueSourceInspection: true, queuePromptSync: true } : {}),
+      ...(this.readSource && this.controlCodexGoal ? { codexGoalControl: true } : {}),
+      ...(this.sourceCurrent && this.withdrawSource ? { queueSourceWithdrawal: true } : {}),
+      ...(this.sourceCurrent && this.readSource ? { sourceInbox: true, queueOrderSync: true, queueOrderFollow: true,
+        ...(this.syncCodexOrder ? { codexOrderSync: true, queueLinkedReorder: true } : {}) } : {}),
+      ...(this.sourceCurrent && this.readSource ? { queueGoalSettlement: true } : {}),
+      ...(this.handoffSource ? { queueHandoffEnabled: true } : {}),
       ...(this.sourceCurrent && this.editCodexSource ? { codexSourceEdit: true } : {}), routeKey: this.routeKey(this.file(workspaceId), state),
       workspaceId,
+      queueRecipientReview: true,
       queue: state.queue ?? [],
       queuePaused: state.queuePaused ?? false,
       runtimes: this.inventory?.runtimes ?? [],
@@ -358,19 +664,21 @@ export class ObserveTeams {
       // Reading the source can yield. Re-check the route, queue, recipients and
       // request ID in the normal synchronous admission after this read.
       const request = structuredClone(input);
-      this.pending++;
+      this.begin(file);
       try {
+        const state = this.load(file);
         const sourceOk = validTeamSourceLink(request.source) && typeof request.goal === 'string'
-          && request.goal.length <= 8000 && !!request.goal.trim() && this.routeKey(file, this.load(file)) === request.routeKey
+          && request.goal.length <= 8000 && !!request.goal.trim() && this.routeKey(file, state) === request.routeKey
+          && !pendingHandoffReview(state, request.source, request.goal.trim())
           && await this.matchesSource(request.workspaceId, request.source, request.goal.trim());
         if (file !== this.file(request.workspaceId)) throw new Error('Workspace changed');
         return this.submit(file, request, sourceOk);
-      } finally { this.settled(); }
+      } finally { this.settled(file); }
     }
     if (input.action === 'read' || input.action === 'refresh') return this.execute(file, input);
-    this.pending++;
+    this.begin(file);
     try { return await this.execute(file, input); }
-    finally { this.settled(); }
+    finally { this.settled(file); }
   }
 
   private async inspectQueuedSource(file: string, input: Extract<ObserveTeamRequest, { action: 'inspectQueuedSource' }>): Promise<ObserveTeamSnapshot> {
@@ -392,19 +700,132 @@ export class ObserveTeams {
     const queuedSources: TeamSourceInspection[] = [];
     for (const item of queue) {
       const link = item.source;
-      if (validTeamSourceLink(link) && link.sourceId === source.sourceId && link.sessionId === source.sessionId && link.threadId === source.threadId)
+      if (validTeamSourceLink(link) && sameSourceSession(link, source))
         queuedSources.push(inspectSourceText(item, link, status));
     }
-    const { sourceLinks: _sourceLinks, ...view } = this.policyView(file, workspaceId, state);
+    const { sourceLinks: _sourceLinks, sourceInbox: _sourceInbox, queueHandoffEnabled: _queueHandoffEnabled, ...view } =
+      this.policyView(file, workspaceId, state);
     return { ...view, queuedSources };
   }
 
+  private async updatePromptHold(file: string, input: Extract<ObserveTeamRequest,
+    { action: 'holdMissingPrompt' | 'restoreHeldPrompt' | 'dismissHeldPrompt' }>, state: RecordState,
+    watchCurrent?: () => boolean): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, itemId } = input;
+    if (Array.isArray(input) || Object.keys(input).sort().join(',') !== 'action,itemId,revision,workspaceId'
+      || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
+      || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)) throw new Error('Invalid held prompt request');
+    if (state.revision !== revision) throw new Error('Team changed');
+    const sourceWrite = this.sourceWrites.get(workspaceId);
+    if (state.queueHandoff || this.active.has(file) || sourceWrite?.pending) throw new Error('Wait for the current team operation to finish');
+
+    const holding = input.action === 'holdMissingPrompt';
+    const queue = state.queue ?? [];
+    const holds = state.heldPrompts ?? [];
+    const held = holds.find(row => row.item.id === itemId);
+    if (!holding && (!state.queuePaused || !held)) throw new Error('Pause the team queue and review a held prompt');
+    const next: RecordState = { ...state, revision: revision + 1, queuePaused: true };
+    if (input.action === 'dismissHeldPrompt') {
+      next.heldPrompts = holds.filter(row => row !== held);
+    } else {
+      const index = holding ? queue.findIndex(item => item.id === itemId) : -1;
+      const reviewed = holding ? { item: queue[index], position: index + 1 } : held;
+      if (!reviewed?.item || !validHoldablePrompt(reviewed.item) || !this.readSource)
+        throw new Error('Original linked prompt unavailable');
+      const { item, position } = reviewed;
+      const { source } = item;
+      if (holding) {
+        if (!teamPolicyRetainsGoal(state, item)) throw new Error('Queued prompt recipients changed');
+        if (holds.length >= MAX_PROMPT_HOLDS) throw new Error('Held prompts are full');
+      } else {
+        if (!sameTeamRecipients(state, item)) throw new Error('Held prompt recipients changed');
+        if (queue.length >= MAX_TEAM_QUEUED_GOALS) throw new Error('Team goal queue is full');
+        if (queue.some(row => row.id === itemId || overlapsTeamSource(row.source, source))) throw new Error('Source is already queued');
+      }
+
+      let status: ObservedCodexNativeQueueStatus | undefined;
+      try { status = await this.readSource(workspaceId, { ...source }); }
+      catch { /* An unavailable source cannot confirm a hold or restoration. */ }
+      if (this.file(workspaceId) !== file) throw new Error('Workspace changed');
+      if (watchCurrent?.() === false || this.load(file) !== state || state.revision !== revision || state.queueHandoff || this.active.has(file)
+        || this.sourceWrites.get(workspaceId) !== sourceWrite) throw new Error('Team changed');
+      if (holding) {
+        if (!linkedPromptMissing(item, status)) throw new Error('Missing linked prompt could not be verified');
+        const hold: TeamPromptHold = { item, position, observedAt: Date.now() };
+        next.queue = queue.filter(row => row !== item);
+        next.heldPrompts = [hold, ...holds];
+      } else {
+        if (teamSourceText(source, status) !== item.goal) throw new Error('Original linked prompt changed');
+        next.queue = [...queue];
+        next.queue.splice(Math.min(position - 1, queue.length), 0, item);
+        next.heldPrompts = holds.filter(row => row !== held);
+      }
+    }
+    checkStoredQueue(next);
+    this.persist(file, next);
+    return this.snapshot(workspaceId, next);
+  }
+
+  private queuedGoalSettlement(file: string, workspaceId: string, state: RecordState, item?: TeamQueuedGoal) {
+    const read = this.readSource;
+    const queue = state.queue;
+    const sourceWrite = this.sourceWrites.get(workspaceId);
+    const active = this.active.get(file);
+    const run = state.runs[0];
+    const revision = state.revision;
+    if (!this.sourceCurrent || !read || !queue || !item || !identifiedTeamGoal(item.source) || !teamPolicyRetainsGoal(state, item)
+      || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
+      || state.queueHandoff || sourceWrite?.pending || active && (!active.run || overlapsTeamSource(run?.source, item.source))) return;
+
+    const index = queue.indexOf(item);
+    const reviewed = { ...item, source: { ...item.source } };
+    const routeKey = this.routeKey(file, state);
+    const paused = state.queuePaused;
+    const runStatus = run?.status;
+    const aborted = active?.controller.signal.aborted;
+    return {
+      read: async () => {
+        try {
+          const outcome = queuedGoalOutcome(reviewed, await read(workspaceId, { ...reviewed.source }));
+          if (outcome) return { outcome, observedAt: Date.now() };
+        } catch { /* Unavailable evidence cannot close a queued goal. */ }
+      },
+      settle: (evidence?: Pick<TeamSourceClosure, 'outcome' | 'observedAt'>, expected?: TeamSourceClosure['outcome']) => {
+        if (this.closed || this.file(workspaceId) !== file) throw new Error('Workspace changed');
+        if (this.load(file) !== state || state.revision !== revision || state.queue !== queue || state.queuePaused !== paused
+          || state.queueHandoff || queue[index] !== item || item.goal !== reviewed.goal || !sameSource(item.source, reviewed.source)
+          || this.routeKey(file, state) !== routeKey || !teamPolicyRetainsGoal(state, item)
+          || this.sourceWrites.get(workspaceId) !== sourceWrite || sourceWrite?.pending || this.active.get(file) !== active
+          || active?.controller.signal.aborted !== aborted || state.runs[0] !== run || run?.status !== runStatus)
+          throw new Error('Team changed');
+        if (!evidence || expected && expected !== evidence.outcome) throw new Error('Queued source changed');
+        const closure: TeamSourceClosure = { itemId: item.id, source: reviewed.source, goal: reviewed.goal, ...evidence };
+        const sourceClosures = [closure, ...(state.sourceClosures ?? []).slice(0, MAX_SOURCE_CLOSURES - 1)];
+        const next: RecordState = { ...state, revision: revision + 1, queuePaused: true, sourceClosures,
+          queue: queue.filter(row => row !== item) };
+        this.persist(file, next);
+        return next;
+      },
+    };
+  }
+
   private async execute(file: string, input: ObserveTeamRequest): Promise<ObserveTeamSnapshot> {
-    const sourceEdit = this.sourceEdits.get(input.workspaceId);
-    if ((input.action === 'resumeQueue' || input.action === 'refreshQueuedSource') && sourceEdit?.pending)
-      throw new Error('Wait for the source edit to finish');
+    if (input.action === 'applyQueueRecipients') return this.applyQueueRecipients(file, input);
+    const sourceWrite = this.sourceWrites.get(input.workspaceId);
+    if ((input.action === 'resumeQueue' || input.action === 'refreshQueuedSource') && sourceWrite?.pending)
+      throw new Error('Wait for the source operation to finish');
+    if (input.action === 'resumeQueue') {
+      const { followOrderItemId, revision } = input;
+      const followingOrder = 'followOrderItemId' in input;
+      const keys = followingOrder ? 'action,followOrderItemId,revision,workspaceId' : 'action,revision,workspaceId';
+      if (Object.keys(input).sort().join(',') !== keys) throw new Error('Invalid queue resume');
+      if (followingOrder && (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
+        || typeof followOrderItemId !== 'string' || !QUEUED_GOAL_ID.test(followOrderItemId))) throw new Error('Invalid followed queue order');
+      if (this.load(file).queueHandoff) throw new Error('Review the queued handoff before resuming');
+    }
+    if (input.action === 'rebindQueued' && this.load(file).queueHandoff?.itemId === input.itemId) throw new Error('Review the queued handoff first');
     if (input.action === 'read' || input.action === 'refresh' || input.action === 'save'
-      || input.action === 'start' || input.action === 'resume' || input.action === 'rebindQueued') {
+      || input.action === 'start' || input.action === 'rebindQueued') {
       if (input.action !== 'read' || !this.inventory || Date.now() >= this.inventory.expiresAt) this.refreshInventory();
       while (this.discovery) await this.discovery;
     }
@@ -419,7 +840,11 @@ export class ObserveTeams {
     const current = state.runs[0];
     const active = this.active.get(file);
     switch (input.action) {
-      case 'read': case 'refresh': break;
+      case 'read': case 'refresh':
+        if (state.claudeMoveId && this.completedClaudeMove && !active && !sourceWrite?.pending)
+          return this.reconcileClaudeMove(file, input.workspaceId, state);
+        break;
+      case 'controlCodexGoal': return this.controlLinkedCodexGoal(file, input, state, current, active);
       case 'stop':
         if (!current || current.id !== input.runId || (current.status !== 'running' && current.status !== 'paused')
           || current.applying) throw new Error('Run cannot be stopped');
@@ -427,6 +852,7 @@ export class ObserveTeams {
         releaseRun(active?.run);
         freezeClock(current);
         delete current.sourcePaused;
+        delete current.sourceLimit;
         current.status = 'stopped';
         for (const step of current.steps) if (step.status === 'running') step.status = 'stopped';
         this.pausePendingQueue(state);
@@ -457,9 +883,7 @@ export class ObserveTeams {
         if (active && (current?.status !== 'running' || current.applying)) throw new Error('Team busy');
         const policy = checkPolicy(input.policy, runtimes, state);
         if (current?.status === 'running' && !same(policy.supervisor, state.supervisor)) throw new Error('Supervisor busy');
-        const next = { ...state, ...policy, revision: state.revision + 1, policyId: randomUUID() };
-        if (input.policy.defaultForObserve === true) next.defaultForObserve = true;
-        else delete next.defaultForObserve;
+        const next = withSavedPolicy(state, policy, input.policy.defaultForObserve);
         if (next.queue?.[0] && !teamPolicyRetainsGoal(next, next.queue[0])) next.queuePaused = true;
         this.persist(file, next);
         return this.snapshot(input.workspaceId, next);
@@ -486,7 +910,7 @@ export class ObserveTeams {
       case 'recoverGoal': {
         const original = state.runs.find(run => run.id === input.runId);
         const queue = state.queue ?? [];
-        if (input.revision !== state.revision || active || !original || original.requeuedAs || !original.recipients
+        if (input.revision !== state.revision || active || !original || original.requeuedAs || !original.recipients || original.sourceOutcome !== undefined
           || original.status !== 'failed' && original.status !== 'interrupted'
           || original.applying || original.editPaths || original.changes || queue.length >= MAX_TEAM_QUEUED_GOALS
           || Object.keys(input).sort().join(',') !== 'action,revision,runId,workspaceId')
@@ -495,7 +919,8 @@ export class ObserveTeams {
         if (!validTarget(supervisor) || !Array.isArray(workers) || workers.length > 64 || !workers.every(validTarget))
           throw new Error('Original recipients unavailable');
         const source = original.source;
-        if (source && queue.some(item => sameSource(item.source, source))) throw new Error('Source is already queued');
+        if (source && queue.some(item => overlapsTeamSource(item.source, source))) throw new Error('Source is already queued');
+        if (source && sourceHeld(state, source)) throw new Error('Source is already held');
         const item = { id: randomUUID(), goal: checkedGoal(original.goal), supervisor: copyTarget(supervisor), workers: workers.map(copyTarget),
           ...linked(source) };
         const next = { ...state, revision: state.revision + 1, queuePaused: true, queue: [item, ...queue],
@@ -506,6 +931,7 @@ export class ObserveTeams {
       }
       case 'rebindQueued': {
         if (input.revision !== state.revision) throw new Error('Team changed');
+        if (state.queueHandoff?.itemId === input.itemId) throw new Error('Review the queued handoff first');
         if (!state.queuePaused || (active && !active.run)) throw new Error('Pause the team queue before changing recipients');
         if (Object.keys(input).some(key => !['workspaceId', 'action', 'revision', 'itemId'].includes(key)))
           throw new Error('The saved team determines the recipients');
@@ -533,7 +959,7 @@ export class ObserveTeams {
         const currentSource = await this.matchesSource(workspaceId, item.source, goal);
         if (file !== this.file(workspaceId)) throw new Error('Workspace changed');
         if (this.load(file) !== state || state.revision !== revision || this.active.get(file) !== active
-          || this.sourceEdits.get(workspaceId) !== sourceEdit) throw new Error('Team changed');
+          || this.sourceWrites.get(workspaceId) !== sourceWrite) throw new Error('Team changed');
         if (!currentSource) throw new Error('Queued source changed');
         const next = { ...state, revision: revision + 1,
           queue: queue.map(candidate => candidate === item ? { ...candidate, goal } : candidate) };
@@ -541,19 +967,77 @@ export class ObserveTeams {
         return this.snapshot(workspaceId, next);
       }
       case 'editQueuedCodexSource':
-        return this.editQueuedCodexSource(file, input, state, active);
-      case 'resumeQueue': {
-        const { workspaceId, revision } = input;
+      case 'withdrawQueuedSource':
+        return this.writeQueuedSource(file, input, state, active);
+      case 'syncQueuedOrder':
+        return this.syncQueuedOrder(file, input, state, active);
+      case 'reorderLinkedCodex':
+        return this.reorderLinkedCodex(file, input, state, active);
+      case 'holdMissingPrompt':
+      case 'restoreHeldPrompt':
+      case 'dismissHeldPrompt':
+        return this.updatePromptHold(file, input, state);
+      case 'importSourceQueue':
+        return this.importSourceQueue(file, input, state, active);
+      case 'handoffQueued':
+        return this.handoffQueued(file, input, state);
+      case 'settleQueuedGoal': {
+        const { workspaceId, revision, itemId, outcome } = input;
+        if (Object.keys(input).sort().join(',') !== 'action,itemId,outcome,revision,workspaceId'
+          || !Number.isSafeInteger(revision) || revision < 0 || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
+          || outcome !== 'complete' && outcome !== 'cancelled') throw new Error('Invalid queued goal settlement');
         if (revision !== state.revision) throw new Error('Team changed');
+        const settlement = this.queuedGoalSettlement(file, workspaceId, state, state.queue?.find(item => item.id === itemId));
+        if (!settlement) throw new Error('Queued goal settlement unavailable');
+        const evidence = await settlement.read();
+        return this.snapshot(workspaceId, settlement.settle(evidence, outcome));
+      }
+      case 'resolveQueuedHandoff': {
+        const { workspaceId, revision, itemId } = input;
+        if (Object.keys(input).sort().join(',') !== 'action,itemId,revision,workspaceId'
+          || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
+          || !Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid queued handoff resolution');
+        if (this.sourceWrites.get(workspaceId)?.pending || active && !active.run) throw new Error('Wait for the source operation to finish');
+        if (revision !== state.revision || !state.queuePaused || state.queueHandoff?.itemId !== itemId) throw new Error('Queued handoff changed');
+        const next = { ...state, revision: revision + 1 };
+        delete next.queueHandoff;
+        delete next.claudeMoveId;
+        this.persist(file, next);
+        return this.snapshot(workspaceId, next);
+      }
+      case 'resumeQueue': {
+        const { workspaceId, revision, followOrderItemId } = input;
+        if (revision !== state.revision) throw new Error('Team changed');
+        if (state.queueHandoff) throw new Error('Review the queued handoff before resuming');
         if (active && !active.run) throw new Error('Wait for the current team operation to finish');
-        if (this.sourceEdits.get(workspaceId) !== sourceEdit) throw new Error('Team changed');
+        if (this.sourceWrites.get(workspaceId) !== sourceWrite) throw new Error('Team changed');
+        const activeStatus = current?.status;
+        const activeAborted = active?.controller.signal.aborted;
+        const checkCurrent = () => {
+          if (this.closed || file !== this.file(workspaceId)) throw new Error('Workspace changed');
+          if (this.load(file) !== state || state.revision !== revision || this.sourceWrites.get(workspaceId) !== sourceWrite
+            || followOrderItemId !== undefined && (this.active.get(file) !== active || active?.controller.signal.aborted !== activeAborted
+              || state.runs[0] !== current || current?.status !== activeStatus)) throw new Error('Team changed');
+        };
         const head = state.queue?.[0];
         let sourceOk = false;
         if (head?.source) {
           sourceOk = await this.matchesSource(workspaceId, head.source, head.goal);
-          if (file !== this.file(workspaceId)) throw new Error('Workspace changed');
-          if (this.load(file) !== state || state.revision !== revision || this.sourceEdits.get(workspaceId) !== sourceEdit)
-            throw new Error('Team changed');
+          checkCurrent();
+          if (!sourceOk) {
+            if (followOrderItemId !== undefined) throw new Error('Queued source changed');
+            const settlement = this.queuedGoalSettlement(file, workspaceId, state, head);
+            if (settlement) {
+              const evidence = await settlement.read();
+              if (evidence) return this.snapshot(workspaceId, settlement.settle(evidence));
+              checkCurrent();
+            }
+          }
+        }
+        if (followOrderItemId !== undefined) {
+          await this.verifyFollowedQueueOrder(workspaceId, state, followOrderItemId);
+          checkCurrent();
+          if (!active && head && !canDispatchQueued(runtimes, state, head)) throw new Error('Queued team recipients unavailable');
         }
         const liveActive = this.active.get(file);
         if (liveActive && !liveActive.run) throw new Error('Wait for the current team operation to finish');
@@ -582,6 +1066,11 @@ export class ObserveTeams {
         if (input.action === 'editQueued' || input.action === 'removeQueued') {
           const index = queue.findIndex(item => item.id === input.itemId);
           if (index < 0) throw new Error('Queued team goal unavailable');
+          if (state.queueHandoff?.itemId === input.itemId) {
+            if (input.action !== 'removeQueued' || this.sourceWrites.get(input.workspaceId)?.pending) throw new Error('Review the queued handoff first');
+            delete next.queueHandoff;
+            delete next.claudeMoveId;
+          }
           if (input.action === 'editQueued' && queue[index]?.source) throw new Error('Edit the original source prompt');
           if (input.action === 'editQueued') next.queue = queue.map((item, position) => position === index ? { ...item, goal: checkedGoal(input.goal) } : item);
           else next.queue = queue.filter((_, position) => position !== index);
@@ -638,7 +1127,7 @@ export class ObserveTeams {
   }
 
   private async resumeRun(file: string, workspaceId: string, state: RecordState, run: TeamRun, active: ActiveOperation, control: RunControl) {
-    const source = this.codexGoalSource(run.source);
+    const source = this.linkedGoalSource(run.source);
     const revision = state.revision;
     const pause = control.pause;
     const guard = () => {
@@ -647,77 +1136,313 @@ export class ObserveTeams {
         || state.runs[0] !== run || run.status !== 'paused' || !pause || control.pause !== pause || run.applying)
         throw new Error('Run changed');
     };
-    const check = source ? runGate() : undefined;
+    const check = run.source ? runGate() : undefined;
     if (check) {
-      if (control.codexResumeCheck) throw new Error('Wait for the source check to finish');
-      control.codexResumeCheck = check;
+      if (control.sourceControlGate) throw new Error('Wait for the source check to finish');
+      control.sourceControlGate = check;
     }
     try {
+      this.refreshInventory();
+      while (this.discovery) await this.discovery;
+      guard();
       if (source) {
         // Let the current observation settle before starting the explicit, fresh resume check.
-        try { await control.codexSourceCheck; }
+        try { await control.sourceCheck; }
         catch { throw new Error('Source goal changed or unavailable'); }
         guard();
-        const sourceState = await this.readCodexGoal(workspaceId, source, run.goal, control);
+        const sourceState = await this.readLinkedGoal(workspaceId, source, run.goal, control);
         guard();
-        if (sourceState !== 'active') throw new Error(sourceState === 'paused' ? 'Source goal is paused' : 'Source goal changed or unavailable');
+        if (sourceState === 'paused') throw new Error('Source goal is paused');
+        if (sourceState === 'usageLimited' || sourceState === 'budgetLimited') throw new Error('Source goal is limited');
+        if (sourceState !== 'active') throw new Error('Source goal changed or unavailable');
       }
-      const runtimes = this.inventory?.runtimes ?? [];
-      if (control.queuedGoal) {
-        if (!canDispatchQueued(runtimes, state, control.queuedGoal)) throw new Error('Team is unavailable');
-      } else {
-        checkPolicy(state, runtimes, state);
-        const liveWorker = (worker: TeamTarget) => state.workers.some(target => same(target, worker));
-        if (!state.supervisor || !same(state.supervisor, control.policy.supervisor) || !eligible(runtimes, state.supervisor)
-          || (run.editPaths && (!control.policy.workers.every(liveWorker)
-            || !control.policy.workers.some(worker => eligible(runtimes, worker))))) throw new Error('Team is unavailable');
-      }
-      const sourcePaused = run.sourcePaused;
-      run.status = 'running';
-      run.activeSince = Date.now();
-      delete run.sourcePaused;
-      state.revision++;
-      try { this.persist(file, state); }
-      catch (error) {
-        state.revision = revision;
-        run.status = 'paused';
-        delete run.activeSince;
-        if (sourcePaused) run.sourcePaused = true;
-        throw error;
-      }
-      delete control.pause;
-      pause?.release();
+      this.checkRunResume(state, run, control);
+      this.persistRunResume(file, state, run, control);
       return this.snapshot(workspaceId, state);
     } finally {
-      if (check && control.codexResumeCheck === check) {
-        delete control.codexResumeCheck;
-        check.release();
-      }
+      if (check) releaseSourceControl(control, check);
     }
   }
 
-  private async editQueuedCodexSource(file: string, input: Extract<ObserveTeamRequest, { action: 'editQueuedCodexSource' }>,
+  private checkRunResume(state: RecordState, run: TeamRun, control: RunControl) {
+    const runtimes = this.inventory?.runtimes ?? [];
+    if (control.queuedGoal) {
+      if (!canDispatchQueued(runtimes, state, control.queuedGoal)) throw new Error('Team is unavailable');
+      return;
+    }
+    checkPolicy(state, runtimes, state);
+    const liveWorker = (worker: TeamTarget) => state.workers.some(target => same(target, worker));
+    if (!state.supervisor || !same(state.supervisor, control.policy.supervisor) || !eligible(runtimes, state.supervisor)
+      || (run.editPaths && (!control.policy.workers.every(liveWorker)
+        || !control.policy.workers.some(worker => eligible(runtimes, worker))))) throw new Error('Team is unavailable');
+  }
+
+  private persistRunResume(file: string, state: RecordState, run: TeamRun, control: RunControl) {
+    const { sourcePaused, sourceLimit } = run;
+    run.status = 'running';
+    run.activeSince = Date.now();
+    delete run.sourcePaused;
+    delete run.sourceLimit;
+    state.revision++;
+    try { this.persist(file, state); }
+    catch (error) {
+      state.revision--;
+      run.status = 'paused';
+      delete run.activeSince;
+      if (sourcePaused) run.sourcePaused = true;
+      if (sourceLimit) run.sourceLimit = sourceLimit;
+      throw error;
+    }
+    control.pause?.release();
+    delete control.pause;
+  }
+
+  private async controlLinkedCodexGoal(file: string, input: Extract<ObserveTeamRequest, { action: 'controlCodexGoal' }>,
+    state: RecordState, run?: TeamRun, active?: ActiveOperation): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, runId, revision, sourceRevision, intent } = input;
+    if (Object.keys(input).sort().join(',') !== 'action,intent,revision,runId,sourceRevision,workspaceId'
+      || typeof runId !== 'string' || !QUEUED_GOAL_ID.test(runId) || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)
+      || !Number.isSafeInteger(revision) || revision < 0 || (intent !== 'pause' && intent !== 'resume')) throw new Error('Invalid Codex goal control');
+    const control = active?.run;
+    if (revision !== state.revision || !active || active.controller.signal.aborted || !control || !run || run.id !== runId || run.applying
+      || (intent === 'pause' ? run.status !== 'running' : run.status !== 'paused' || !control.pause)) throw new Error('Run changed');
+    const write = this.controlCodexGoal;
+    const link = this.linkedGoalSource(run.source);
+    const createdAt = control.codexCreatedAt;
+    if (!write || !link || link.sourceId !== 'codex' || !validTeamSourceLink(link) || createdAt === undefined)
+      throw new Error('Linked Codex goal unavailable');
+    if (run.sourceLimit) throw new Error('Source goal is limited');
+    if (control.sourceControlGate || this.sourceWrites.get(workspaceId)?.pending) throw new Error('Wait for the source operation to finish');
+    const goal = run.goal;
+    const source = { ...link };
+    const gate = runGate();
+    const operation = { pending: true };
+    control.sourceControlGate = gate;
+    this.sourceWrites.set(workspaceId, operation);
+    const reply = (outcome: GoalControlReceipt['outcome']): ObserveTeamSnapshot => {
+      if (this.file(workspaceId) !== file) throw new Error('Workspace changed');
+      return { ...this.snapshot(workspaceId, this.load(file)), goalControl: { runId, intent, outcome } };
+    };
+    try {
+      if (intent === 'pause') {
+        const { activeSince, elapsedMs } = run;
+        pauseRun(control, run);
+        state.revision++;
+        try { this.persist(file, state); }
+        catch (error) {
+          state.revision--;
+          run.status = 'running';
+          run.activeSince = activeSince;
+          run.elapsedMs = elapsedMs;
+          control.pause?.release();
+          delete control.pause;
+          throw error;
+        }
+      }
+      const held = control.pause;
+      const pausedRevision = state.revision;
+      let authorized = true;
+      const current = () => {
+        try {
+          authorized = authorized && operation.pending && control.sourceControlGate === gate && this.file(workspaceId) === file
+            && this.load(file) === state && state.revision === pausedRevision && this.active.get(file) === active && !active.controller.signal.aborted
+            && state.runs[0] === run && run.status === 'paused' && !run.applying && !run.sourceLimit && !!held && control.pause === held
+            && run.goal === goal && sameSource(run.source, source) && control.codexCreatedAt === createdAt;
+        } catch { authorized = false; }
+        return authorized;
+      };
+
+      try { await control.sourceCheck; }
+      catch { return reply('changed'); }
+      if (!current()) return reply('changed');
+      if (intent === 'resume') {
+        await this.probeNextGoal();
+        if (!current()) return reply('changed');
+        this.checkRunResume(state, run, control);
+      }
+      let outcome: GoalControlReceipt['outcome'] = 'unknown';
+      try {
+        const result = await write(workspaceId, source, goal, intent, sourceRevision, createdAt, current);
+        if (result === 'confirmed' || result === 'changed') outcome = result;
+      } catch { /* A native write can succeed even when its acknowledgement is lost. */ }
+      if (!current()) return reply('unknown');
+      if (outcome !== 'confirmed') return reply(outcome);
+      if (intent === 'pause') {
+        run.sourcePaused = true;
+        try { this.persist(file, state); }
+        catch { delete run.sourcePaused; return reply('unknown'); }
+      } else {
+        const sourceState = await this.readLinkedGoal(workspaceId, source, goal, control);
+        if (!current() || sourceState !== 'active') return reply('unknown');
+        try {
+          this.checkRunResume(state, run, control);
+          this.persistRunResume(file, state, run, control);
+        } catch { return reply('unknown'); }
+      }
+      return reply('confirmed');
+    } finally {
+      operation.pending = false;
+      releaseSourceControl(control, gate);
+    }
+  }
+
+  private async writeQueuedSource(file: string, input: Extract<ObserveTeamRequest, { action: 'editQueuedCodexSource' | 'withdrawQueuedSource' }>,
     state: RecordState, active?: ActiveOperation): Promise<ObserveTeamSnapshot> {
-    const { workspaceId, revision, itemId, sourceRevision, goal: text } = input;
-    if (Object.keys(input).sort().join(',') !== 'action,goal,itemId,revision,sourceRevision,workspaceId'
+    const { workspaceId, revision, itemId, sourceRevision } = input;
+    const withdrawal = input.action === 'withdrawQueuedSource';
+    const keys = withdrawal ? 'action,itemId,revision,sourceRevision,workspaceId' : 'action,goal,itemId,revision,sourceRevision,workspaceId';
+    if (Object.keys(input).sort().join(',') !== keys || !Number.isSafeInteger(revision) || revision < 0
       || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
-      || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)) throw new Error('Invalid Codex source edit');
+      || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision))
+      throw new Error(withdrawal ? 'Invalid queued source withdrawal' : 'Invalid Codex source edit');
     if (revision !== state.revision) throw new Error('Team changed');
-    if (!state.queuePaused || active && !active.run) throw new Error('Pause the team queue before editing a source');
-    if (this.sourceEdits.get(workspaceId)?.pending) throw new Error('Wait for the source edit to finish');
-    const edit = this.editCodexSource;
+    if (!state.queuePaused || active && !active.run) throw new Error('Pause the team queue before changing a source');
     const queue = state.queue ?? [];
-    const item = queue.find(candidate => candidate.id === itemId);
-    if (!this.sourceCurrent || !edit || !item || !validTeamSourceLink(item.source) || item.source.sourceId !== 'codex')
-      throw new Error('Queued Codex source unavailable');
-    const goal = checkedGoal(text);
+    const index = queue.findIndex(candidate => candidate.id === itemId);
+    const item = queue[index];
+    if (!this.sourceCurrent || !item || !validTeamSourceLink(item.source)) throw new Error('Queued source unavailable');
     const original = item.goal;
     const source = { ...item.source };
-    if (/\0|\[Attached file:/iu.test(text) || (source.itemId === undefined && text.length > CODEX_NATIVE_GOAL_LIMIT) || goal === original)
-      throw new Error('Invalid revised source text');
+    let write: (current: () => boolean) => Promise<SourceWriteOutcome>;
+    let nextQueue: TeamQueuedGoal[];
+    if (input.action === 'withdrawQueuedSource') {
+      const withdraw = this.withdrawSource;
+      if (!withdraw || source.itemId === undefined || (source.sourceId !== 'codex' && source.sourceId !== 'antigravity')
+        || /\0|\[Attached file:/iu.test(original)) throw new Error('Queued source prompt cannot be withdrawn');
+      write = current => withdraw(workspaceId, source, original, sourceRevision, current);
+      nextQueue = queue.filter((_, position) => position !== index);
+    } else {
+      const edit = this.editCodexSource;
+      if (!edit || source.sourceId !== 'codex') throw new Error('Queued Codex source unavailable');
+      const text = input.goal;
+      const goal = checkedGoal(text);
+      if (/\0|\[Attached file:/iu.test(text) || (source.itemId === undefined && text.length > CODEX_NATIVE_GOAL_LIMIT) || goal === original)
+        throw new Error('Invalid revised source text');
+      write = current => edit(workspaceId, source, original, goal, sourceRevision, current);
+      nextQueue = queue.map((candidate, position) => position === index ? { ...candidate, goal } : candidate);
+    }
+    return this.runQueuedSourceOperation(file, { workspaceId, state, active, item, source }, async current => {
+      const outcome = await write(current);
+      return outcome === 'confirmed' ? { outcome, queue: nextQueue } : { outcome };
+    }, outcome => withdrawal ? { sourceWithdrawal: { itemId, outcome } } : { sourceEdit: { itemId, outcome } });
+  }
 
+  private async verifyFollowedQueueOrder(workspaceId: string, state: RecordState, itemId: string) {
+    const { queue } = state;
+    const source = queue?.find(item => item.id === itemId)?.source;
+    if (!this.sourceCurrent || !this.readSource || !state.queuePaused || !queue || !validTeamSourceLink(source)
+      || source.itemId === undefined) throw new Error('Followed queue order unavailable');
+    const selected = queue.filter(item => item.source?.itemId !== undefined && sameSourceSession(item.source, source));
+    if (selected[0]?.id !== itemId || selected.length < 2 || !selected.every(item => teamPolicyRetainsGoal(state, item)))
+      throw new Error('Followed queue order unavailable');
+    let status: ObservedCodexNativeQueueStatus | undefined;
+    try { status = await this.readSource(workspaceId, { ...source }); }
+    catch { /* An unavailable read cannot verify the order. */ }
+    const order = projectLinkedTeamQueueOrder(queue, status);
+    if (!order || order.itemId !== itemId || !sameSource(order.source, source)
+      || order.teamItemIds.some((id, index) => id !== queue[index]?.id)) throw new Error('Followed queue order changed');
+  }
+
+  private async syncQueuedOrder(file: string, input: Extract<ObserveTeamRequest, { action: 'syncQueuedOrder' }>,
+    state: RecordState, active?: ActiveOperation): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, itemId, direction, sourceItemIds, sourceRevision } = input;
+    const toCodex = direction === 'toCodex';
+    const keys = toCodex ? 'action,direction,itemId,revision,sourceItemIds,sourceRevision,workspaceId'
+      : 'action,direction,itemId,revision,sourceItemIds,workspaceId';
+    if ((!toCodex && direction !== 'toTeam') || Object.keys(input).sort().join(',') !== keys
+      || !Number.isSafeInteger(revision) || revision < 0 || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
+      || !Array.isArray(sourceItemIds) || sourceItemIds.length < 2 || sourceItemIds.length > 50
+      || (toCodex && (typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)))) throw new Error('Invalid source order review');
+    const reviewedIds = [...sourceItemIds];
+    if (reviewedIds.some(id => typeof id !== 'string' || !id || id !== id.trim() || id.length > 256 || id.includes('\0'))
+      || new Set(reviewedIds).size !== reviewedIds.length) throw new Error('Invalid reviewed source order');
+    if (revision !== state.revision) throw new Error('Team changed');
+    if (!state.queuePaused || active && !active.run) throw new Error('Pause the team queue before synchronizing its order');
+    const read = this.readSource;
+    const write = this.syncCodexOrder;
+    const queue = state.queue ?? [];
+    const item = queue.find(candidate => candidate.id === itemId);
+    if (!this.sourceCurrent || !read || !item || !validTeamSourceLink(item.source) || item.source.itemId === undefined
+      || (toCodex && (!write || item.source.sourceId !== 'codex'))) throw new Error('Queued source order unavailable');
+    const source = { ...item.source };
+    const anchor = queue.find(candidate => candidate.source?.itemId !== undefined && sameSourceSession(candidate.source, source));
+    if (anchor !== item) throw new Error('Queued source order anchor changed');
+    if (source.sourceId === 'antigravity' && reviewedIds.some(id => !validTeamSourceLink({ ...source, itemId: id })))
+      throw new Error('Invalid reviewed source order');
+    return this.runQueuedSourceOperation(file, { workspaceId, state, active, item, source }, async current => {
+      let status: ObservedCodexNativeQueueStatus | undefined;
+      try { status = await read(workspaceId, { ...source }); }
+      catch { /* An unavailable read cannot confirm the reviewed order. */ }
+      if (!current()) return { outcome: 'unknown' };
+      const order = linkedTeamQueueOrder(queue, status);
+      if (!order || order.itemId !== itemId || !sameSource(order.source, source) || order.sourceItemIds.length !== reviewedIds.length
+        || order.sourceItemIds.some((id, index) => id !== reviewedIds[index])) return { outcome: 'changed' };
+      if (toCodex) {
+        if (!write || !order.codexItemIds || !sourceRevision || order.sourceRevision !== sourceRevision) return { outcome: 'changed' };
+        const outcome = await write(workspaceId, source, [...order.codexItemIds], sourceRevision, current);
+        return outcome === 'confirmed' ? { outcome, queue } : { outcome };
+      }
+      const byId = new Map(queue.map(entry => [entry.id, entry]));
+      return { outcome: 'confirmed', queue: order.teamItemIds.map(id => byId.get(id)!) };
+    }, outcome => ({ sourceOrder: { itemId, direction, outcome } }));
+  }
+
+  private async reorderLinkedCodex(file: string, input: Extract<ObserveTeamRequest, { action: 'reorderLinkedCodex' }>,
+    state: RecordState, active?: ActiveOperation): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, itemId, toItemId, sourceRevision } = input;
+    if (Object.keys(input).sort().join(',') !== 'action,itemId,revision,sourceRevision,toItemId,workspaceId'
+      || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
+      || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
+      || typeof toItemId !== 'string' || !QUEUED_GOAL_ID.test(toItemId) || itemId === toItemId
+      || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)) throw new Error('Invalid linked queue reorder review');
+    if (revision !== state.revision) throw new Error('Team changed');
+    if (state.queueHandoff) throw new Error('Review the queued handoff first');
+    if (!state.queuePaused || active && !active.run) throw new Error('Pause the team queue before synchronizing its order');
+    const read = this.readSource;
+    const write = this.syncCodexOrder;
+    const queue = state.queue ?? [];
+    const from = queue.find(item => item.id === itemId)?.source;
+    const to = queue.find(item => item.id === toItemId)?.source;
+    if (!this.sourceCurrent || !read || !write || !validTeamSourceLink(from) || from.sourceId !== 'codex' || from.itemId === undefined
+      || !validTeamSourceLink(to) || to.itemId === undefined || !sameSourceSession(to, from))
+      throw new Error('Linked Codex queue reorder unavailable');
+    const anchor = queue.find(item => item.source?.itemId !== undefined && sameSourceSession(item.source, from));
+    if (!anchor || !validTeamSourceLink(anchor.source)) throw new Error('Linked Codex queue reorder unavailable');
+    const source = { ...anchor.source };
+    return this.runQueuedSourceOperation(file, { workspaceId, state, active, item: anchor, source }, async current => {
+      let status: ObservedCodexNativeQueueStatus | undefined;
+      try { status = await read(workspaceId, { ...source }); }
+      catch { /* An unavailable read cannot confirm the reviewed order. */ }
+      if (!current()) return { outcome: 'unknown' };
+      const order = linkedTeamReorder(queue, status, itemId, toItemId);
+      if (!order?.codexItemIds || order.itemId !== anchor.id || !sameSource(order.source, source) || order.sourceRevision !== sourceRevision)
+        return { outcome: 'changed' };
+      const outcome = await write(workspaceId, source, order.codexItemIds, sourceRevision, current);
+      if (outcome !== 'confirmed') return { outcome };
+      const byId = new Map(queue.map(item => [item.id, item]));
+      return { outcome, queue: order.teamItemIds.map(id => byId.get(id)!) };
+    }, outcome => ({ sourceOrder: { itemId, direction: 'toCodex', outcome } }));
+  }
+
+  private async runQueuedSourceOperation(file: string, context: { workspaceId: string; state: RecordState; active?: ActiveOperation;
+    item: TeamQueuedGoal; source: TeamSourceLink }, change: (current: () => boolean) => Promise<QueuedSourceChange>,
+    receipt: (outcome: SourceWriteOutcome) => QueuedSourceReceipt): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, state, active, item, source } = context;
+    if (this.sourceWrites.get(workspaceId)?.pending) throw new Error('Wait for the source operation to finish');
+    const queue = state.queue ?? [];
+    const index = queue.indexOf(item);
+    const revision = state.revision;
+    const original = item.goal;
+    const supervisor = copyTarget(item.supervisor);
+    const workers = item.workers.map(copyTarget);
+    const activeStatus = state.runs[0]?.status;
+    const activeAborted = active?.controller.signal.aborted;
+    const activeControl = sameSourceSession(state.runs[0]?.source, source) ? active?.run : undefined;
+    if (activeControl && (activeControl.sourceControlGate || activeAborted)) throw new Error('Wait for the source operation to finish');
+    const gate = activeControl ? runGate() : undefined;
+    if (activeControl && gate) activeControl.sourceControlGate = gate;
     const operation = { pending: true };
-    this.sourceEdits.set(workspaceId, operation);
+    this.sourceWrites.set(workspaceId, operation);
     const inScope = () => {
       try { return this.file(workspaceId) === file; }
       catch { return false; }
@@ -725,29 +1450,247 @@ export class ObserveTeams {
     let authorized = true;
     const current = () => {
       authorized = authorized && operation.pending && inScope() && this.load(file) === state && state.revision === revision
-        && state.queuePaused === true && state.queue === queue && item.goal === original && sameSource(item.source, source)
-        && this.active.get(file) === active;
+        && state.queuePaused === true && state.queue === queue && queue[index] === item && item.goal === original && sameSource(item.source, source)
+        && same(item.supervisor, supervisor) && item.workers.length === workers.length
+        && workers.every((worker, position) => same(item.workers[position] ?? null, worker))
+        && this.active.get(file) === active && active?.controller.signal.aborted === activeAborted && state.runs[0]?.status === activeStatus
+        && (!gate || activeControl?.sourceControlGate === gate);
       return authorized;
     };
-    const reply = (snapshot: RecordState, outcome: SourceEditOutcome): ObserveTeamSnapshot =>
-      ({ ...this.snapshot(workspaceId, snapshot), sourceEdit: { itemId, outcome } });
+    const reply = (snapshot: RecordState, outcome: SourceWriteOutcome): ObserveTeamSnapshot =>
+      ({ ...this.snapshot(workspaceId, snapshot), ...receipt(outcome) });
 
     try {
-      let outcome: SourceEditOutcome = 'unknown';
-      try {
-        const result = await edit(workspaceId, source, original, goal, sourceRevision, current);
-        if (result === 'confirmed' || result === 'changed') outcome = result;
-      } catch { /* A failed acknowledgement can follow a native write. */ }
+      // Drain the existing same-session status read before writing. Later checks wait on the gate.
+      const checking = activeControl?.sourceCheck;
+      if (checking && gate) {
+        const checked = await Promise.race([checking.then(() => true, () => false), gate.promise.then(() => false)]);
+        if (!inScope()) throw new Error('Workspace changed');
+        if (!current()) return reply(this.load(file), 'unknown');
+        if (!checked) return reply(this.load(file), 'changed');
+      }
+      let result: QueuedSourceChange = { outcome: 'unknown' };
+      try { result = await change(current); }
+      catch { /* A failed acknowledgement can follow a native write. */ }
       if (!inScope()) throw new Error('Workspace changed');
       const live = this.load(file);
-      if (outcome !== 'confirmed') return reply(live, outcome);
       if (!current()) return reply(live, 'unknown');
-      const next = { ...state, revision: revision + 1,
-        queue: queue.map(candidate => candidate === item ? { ...candidate, goal } : candidate) };
+      if (result.outcome !== 'confirmed') return reply(live, result.outcome === 'changed' ? 'changed' : 'unknown');
+      const next = { ...state, revision: revision + 1, queue: result.queue };
       try { this.persist(file, next); }
       catch { return reply(live, 'unknown'); }
       return reply(next, 'confirmed');
+    } finally {
+      operation.pending = false;
+      if (activeControl && gate) releaseSourceControl(activeControl, gate);
+    }
+  }
+
+  private async reconcileClaudeMove(file: string, workspaceId: string, state: RecordState): Promise<ObserveTeamSnapshot> {
+    const marker = state.queueHandoff, operationId = state.claudeMoveId;
+    const item = state.queue?.find(row => row.id === marker?.itemId);
+    if (!operationId || marker?.target.sourceId !== 'claude-code' || !item || item.source || !teamPolicyRetainsGoal(state, item))
+      return this.snapshot(workspaceId, state);
+    // Polling can only settle the exact prior operation. A keep/remove decision,
+    // a different scope or a concurrent read supersedes any delayed receipt.
+    const revision = state.revision;
+    const complete = await this.completedClaudeMove?.(workspaceId, { ...marker.target }, item.goal, operationId).catch(() => false);
+    if (this.file(workspaceId) !== file) throw new Error('Workspace changed');
+    const latest = this.load(file);
+    if (!complete || latest !== state || latest.revision !== revision || this.active.has(file)
+      || this.sourceWrites.get(workspaceId)?.pending) return this.snapshot(workspaceId, latest);
+    const next: RecordState = { ...state, revision: revision + 1, queue: state.queue!.filter(row => row !== item), queuePaused: true };
+    delete next.queueHandoff;
+    delete next.claudeMoveId;
+    this.persist(file, next);
+    return { ...this.snapshot(workspaceId, next), handoffReceipt: { itemId: item.id, outcome: 'confirmed' } };
+  }
+
+  private async handoffQueued(file: string, input: Extract<ObserveTeamRequest, { action: 'handoffQueued' }>, state: RecordState): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, itemId, target, sourceRevision, goal } = input;
+    if (Object.keys(input).sort().join(',') !== 'action,goal,itemId,revision,sourceRevision,target,workspaceId'
+      || !Number.isSafeInteger(revision) || revision < 0 || revision > Number.MAX_SAFE_INTEGER - 2
+      || typeof itemId !== 'string' || !QUEUED_GOAL_ID.test(itemId)
+      || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)
+      || !validTeamHandoffTarget(target) || typeof goal !== 'string' || !validTeamHandoffText(goal)) throw new Error('Invalid queued handoff');
+    if (revision !== state.revision) throw new Error('Team changed');
+    const send = this.handoffSource;
+    if (!send || !state.queuePaused || this.active.has(file) || this.sourceWrites.get(workspaceId)?.pending || state.queueHandoff)
+      throw new Error('Queued handoff unavailable');
+    const queue = state.queue ?? [];
+    const index = queue.findIndex(item => item.id === itemId);
+    const item = queue[index];
+    if (!item || item.source !== undefined || item.goal !== goal || !teamPolicyRetainsGoal(state, item))
+      throw new Error('Queued handoff goal changed or unavailable');
+    const supervisor = copyTarget(item.supervisor);
+    const workers = item.workers.map(copyTarget);
+    const marker = { itemId, target: { ...target } };
+    const operationId = target.sourceId === 'claude-code' ? randomUUID() : undefined;
+    const reserved: RecordState = { ...state, revision: revision + 1, queuePaused: true, queueHandoff: marker,
+      ...(operationId ? { claudeMoveId: operationId } : {}) };
+    const operation = { pending: true };
+    this.sourceWrites.set(workspaceId, operation);
+
+    const inScope = () => {
+      try { return this.file(workspaceId) === file; }
+      catch { return false; }
+    };
+    let authorized = true;
+    const current = () => {
+      authorized = authorized && operation.pending && this.sourceWrites.get(workspaceId) === operation && inScope()
+        && !this.active.has(file) && this.load(file) === reserved && reserved.revision === revision + 1
+        && reserved.queuePaused === true && reserved.queueHandoff === marker && reserved.queue === queue && queue[index] === item
+        && item.source === undefined && item.goal === goal && same(item.supervisor, supervisor) && item.workers.length === workers.length
+        && workers.every((worker, position) => same(item.workers[position] ?? null, worker)) && teamPolicyRetainsGoal(reserved, item);
+      return authorized;
+    };
+    const reply = (outcome: SourceWriteOutcome): ObserveTeamSnapshot => {
+      if (!inScope()) throw new Error('Workspace changed');
+      return { ...this.snapshot(workspaceId, this.load(file)), handoffReceipt: { itemId, outcome } };
+    };
+
+    try {
+      // An interrupted request leaves a durable hold before any native effect can occur.
+      this.persist(file, reserved);
+      if (!current()) return reply('unknown');
+      let result: HandoffSourceResult = 'unknown';
+      try {
+        result = operationId ? await send(workspaceId, { ...marker.target }, goal, sourceRevision, current, operationId)
+          : await send(workspaceId, { ...marker.target }, goal, sourceRevision, current);
+      } catch { /* A failed acknowledgement can follow a native send. */ }
+      if (!current()) return reply('unknown');
+      let proof: string | undefined;
+      if (typeof result === 'object' && result?.outcome === 'confirmed') {
+        const { sourceId, sessionId, threadId } = marker.target;
+        proof = forwardedSourceProof({ sourceId, sessionId, threadId, itemId: result.nativeItemId }, goal);
+      }
+      const outcome = result === 'confirmed' || proof ? 'confirmed' : result === 'changed' ? 'changed' : 'unknown';
+      if (outcome === 'unknown') return reply('unknown');
+      const proofs = reserved.forwardedSourceProofs ?? [];
+      const next = { ...reserved, revision: reserved.revision + 1,
+        queue: outcome === 'confirmed' ? queue.filter(candidate => candidate !== item) : queue,
+        ...(proof && !proofs.includes(proof) ? { forwardedSourceProofs: [...proofs, proof].slice(-SOURCE_PROOF_LIMIT) } : {}) };
+      delete next.queueHandoff;
+      delete next.claudeMoveId;
+      try { this.persist(file, next); }
+      catch { return reply('unknown'); }
+      return reply(outcome);
     } finally { operation.pending = false; }
+  }
+
+  private async applyQueueRecipients(file: string, input: Extract<ObserveTeamRequest, { action: 'applyQueueRecipients' }>): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, routeKey, itemIds, policy } = input;
+    const saving = 'policy' in input;
+    const keys = saving ? 'action,itemIds,policy,revision,routeKey,workspaceId' : 'action,itemIds,revision,routeKey,workspaceId';
+    if (Array.isArray(input) || Object.keys(input).sort().join(',') !== keys
+      || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER
+      || typeof routeKey !== 'string' || !/^[a-f0-9]{64}$/.test(routeKey)
+      || !Array.isArray(itemIds) || !itemIds.length || itemIds.length > MAX_TEAM_QUEUED_GOALS
+      || Object.keys(itemIds).length !== itemIds.length
+      || [...itemIds].some(id => typeof id !== 'string' || !QUEUED_GOAL_ID.test(id))) throw new Error('Invalid recipient review');
+    const selected = new Set(itemIds);
+    if (selected.size !== itemIds.length) throw new Error('Invalid recipient review');
+
+    const state = this.load(file);
+    const sourceWrite = this.sourceWrites.get(workspaceId);
+    if (state.revision !== revision || this.routeKey(file, state) !== routeKey) throw new Error('Team changed');
+    if (sourceWrite?.pending) throw new Error('Wait for the source operation to finish');
+    if (state.queueHandoff) throw new Error('Review the queued handoff first');
+    if (!state.queuePaused || this.active.has(file)) throw new Error('Pause the team queue and wait for the current operation to finish');
+
+    if (saving && (!policy || typeof policy !== 'object' || Array.isArray(policy)
+      || Object.keys(policy).sort().join(',') !== ('defaultForObserve' in policy ? 'defaultForObserve,supervisor,workers' : 'supervisor,workers')
+      || 'defaultForObserve' in policy && typeof policy.defaultForObserve !== 'boolean')) throw new Error('Invalid team selection');
+    const { supervisor, workers, defaultForObserve } = policy ?? state;
+    if (!validTarget(supervisor) || !Array.isArray(workers) || workers.length > 64 || Object.keys(workers).length !== workers.length
+      || [...workers].some((worker, index) => !validTarget(worker) || workers.findIndex(target => same(target, worker)) !== index))
+      throw new Error('Invalid team selection');
+    const destination = { supervisor: copyTarget(supervisor), workers: workers.map(copyTarget), defaultForObserve };
+    const queue = state.queue ?? [];
+    const reviewed = queue.filter(item => selected.has(item.id));
+    if (reviewed.length !== selected.size || reviewed.some(item => sameTeamRecipients(destination, item)))
+      throw new Error('Each selected queued team goal must need new recipients');
+
+    this.refreshInventory();
+    while (this.discovery) await this.discovery;
+    if (this.file(workspaceId) !== file) throw new Error('Workspace changed');
+    if (this.load(file) !== state || state.revision !== revision || this.routeKey(file, state) !== routeKey
+      || !state.queuePaused || state.queueHandoff || this.active.has(file) || this.sourceWrites.get(workspaceId) !== sourceWrite
+      || sourceWrite?.pending) throw new Error('Team changed');
+    const runtimes = this.inventory?.runtimes ?? [];
+    const recipients = checkPolicy(destination, runtimes, state);
+    const reviewedSupervisor = recipients.supervisor;
+    if (!reviewedSupervisor || !eligible(runtimes, reviewedSupervisor)) throw new Error('Team is unavailable');
+
+    const next = saving ? withSavedPolicy(state, recipients, defaultForObserve) : { ...state, revision: revision + 1 };
+    next.queue = queue.map(item => selected.has(item.id) ? { ...item, supervisor: reviewedSupervisor, workers: recipients.workers } : item);
+    this.persist(file, next);
+    return this.snapshot(workspaceId, next);
+  }
+
+  private async importSourceQueue(file: string, input: Extract<ObserveTeamRequest, { action: 'importSourceQueue' }>,
+    state: RecordState, active?: ActiveOperation): Promise<ObserveTeamSnapshot> {
+    const { workspaceId, revision, routeKey, entries } = input;
+    if (Object.keys(input).sort().join(',') !== 'action,entries,revision,routeKey,workspaceId'
+      || !Number.isSafeInteger(revision) || revision < 0 || typeof routeKey !== 'string' || !/^[a-f0-9]{64}$/.test(routeKey)
+      || !Array.isArray(entries) || !entries.length || entries.length > MAX_TEAM_QUEUED_GOALS
+      || Object.keys(entries).length !== entries.length) throw new Error('Invalid source inbox review');
+    if (revision !== state.revision || this.routeKey(file, state) !== routeKey) throw new Error('Team changed');
+    const read = this.readSource;
+    const { supervisor, workers } = state;
+    if (!this.sourceCurrent || !read || !validTarget(supervisor) || !Array.isArray(workers) || workers.length > 64
+      || !workers.every(validTarget) || workers.some((worker, index) => workers.findIndex(target => same(target, worker)) !== index)
+      || active && !active.run) throw new Error('Source inbox unavailable');
+    const sourceWrite = this.sourceWrites.get(workspaceId);
+    if (sourceWrite?.pending) throw new Error('Wait for the source operation to finish');
+    const queue = state.queue ?? [];
+    if (queue.length + entries.length > MAX_TEAM_QUEUED_GOALS) throw new Error('Team goal queue is full');
+
+    const ids = new Set([...(state.recentAdmissions ?? []), ...queue.map(item => item.id), ...state.runs.map(run => run.id),
+      ...(state.sourceClosures ?? []).map(row => row.itemId), ...(state.heldPrompts ?? []).map(row => row.item.id)]);
+    const liveRuns = state.runs.filter(run => run.status === 'running' || run.status === 'paused');
+    const selected: TeamSourceImport[] = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join(',') !== 'goal,id,source'
+        || typeof entry.id !== 'string' || !QUEUED_GOAL_ID.test(entry.id) || !validTeamSourceLink(entry.source)
+        || checkedGoal(entry.goal) !== entry.goal || /\0|\[\s*attached\s+file\s*:/iu.test(entry.goal)) throw new Error('Invalid source inbox entry');
+      if (ids.has(entry.id)) throw new Error('Check the original submission');
+      const source = { ...entry.source };
+      if (selected[0] && !sameSourceSession(selected[0].source, source)) throw new Error('Review one source session at a time');
+      if (selected.some(item => overlapsTeamSource(item.source, source)) || queue.some(item => overlapsTeamSource(item.source, source))
+        || liveRuns.some(run => overlapsTeamSource(run.source, source))) throw new Error('Source is already queued or running');
+      if (sourceHeld(state, source)) throw new Error('Source is already held');
+      ids.add(entry.id);
+      selected.push({ id: entry.id, goal: entry.goal, source });
+    }
+
+    const anchor = selected[0]!.source;
+    const activeStatus = state.runs[0]?.status;
+    const activeAborted = active?.controller.signal.aborted;
+    let status: ObservedCodexNativeQueueStatus | undefined;
+    try { status = await read(workspaceId, { ...anchor }); }
+    catch { throw new Error('Source inbox unavailable'); }
+    if (this.file(workspaceId) !== file) throw new Error('Workspace changed');
+    if (this.load(file) !== state || state.revision !== revision || this.routeKey(file, state) !== routeKey
+      || this.sourceWrites.get(workspaceId) !== sourceWrite || this.active.get(file) !== active
+      || active?.controller.signal.aborted !== activeAborted || state.runs[0]?.status !== activeStatus) throw new Error('Team changed');
+    const available = teamSourceInbox(anchor.sourceId, status, queue, liveRuns)
+      .filter(({ source, goal }) => !pendingHandoffReview(state, source, goal)
+        && !completedSource(state, source, goal) && !forwardedSource(state, source, goal));
+    let previous = -1;
+    for (const entry of selected) {
+      previous = available.findIndex((candidate, index) => index > previous && candidate.goal === entry.goal && sameSource(candidate.source, entry.source));
+      if (previous < 0) throw new Error('Reviewed source inbox changed');
+    }
+
+    const recentAdmissions = [...(state.recentAdmissions ?? []), ...selected.map(entry => entry.id)];
+    const rotate = recentAdmissions.length >= ADMISSIONS_PER_ROUTE;
+    const items = selected.map(entry => ({ ...entry, supervisor: copyTarget(supervisor), workers: workers.map(copyTarget) }));
+    const next: RecordState = { ...state, revision: revision + 1, queuePaused: true, queue: [...queue, ...items],
+      ...(rotate ? { policyId: randomUUID() } : {}), recentAdmissions: rotate ? recentAdmissions.slice(ADMISSIONS_PER_ROUTE) : recentAdmissions,
+      admissionProofs: [...(state.admissionProofs ?? []), ...selected.map(entry => admissionProof({ workspaceId, routeKey, ...entry }))].slice(-ADMISSIONS_PER_ROUTE) };
+    this.persist(file, next);
+    return this.snapshot(workspaceId, next);
   }
 
   /** Durably acknowledge text before discovery. A FIFO promotion never changes the approved recipients. */
@@ -757,12 +1700,14 @@ export class ObserveTeams {
     const reply = (current: RecordState, result: 'accepted' | 'rejected'): ObserveTeamSnapshot =>
       ({ ...this.policyView(file, workspaceId, current), admission: { id, state: result, ...(result === 'accepted' ? linked(source) : {}) } });
     if (typeof id !== 'string' || !QUEUED_GOAL_ID.test(id)) throw new Error('Invalid submission ID');
-    if (state.recentAdmissions?.includes(id) || queue.some(item => item.id === id) || state.runs.some(run => run.id === id))
+    if (state.recentAdmissions?.includes(id) || queue.some(item => item.id === id) || state.runs.some(run => run.id === id)
+      || state.sourceClosures?.some(row => row.itemId === id) || state.heldPrompts?.some(row => row.item.id === id))
       throw new Error('Check the original submission');
     if (this.routeKey(file, state) !== input.routeKey || !validTarget(state.supervisor) || !state.workers.every(validTarget)
       || active && !active.run || queue.length >= MAX_TEAM_QUEUED_GOALS
-      || source !== undefined && (!sourceOk || queue.some(item => sameSource(item.source, source))
-        || state.runs.some(run => (run.status === 'running' || run.status === 'paused') && sameSource(run.source, source)))
+      || source !== undefined && (!sourceOk || pendingHandoffReview(state, source, input.goal.trim())
+        || queue.some(item => overlapsTeamSource(item.source, source)) || sourceHeld(state, source)
+        || state.runs.some(run => (run.status === 'running' || run.status === 'paused') && overlapsTeamSource(run.source, source)))
       || input.includeQueue !== undefined && input.includeQueue !== true
       || Object.keys(input).some(key => !['workspaceId', 'action', 'routeKey', 'id', 'goal', 'includeQueue', 'source'].includes(key))
       || typeof input.goal !== 'string' || !input.goal.trim() || input.goal.length > 8000 || /\0|\[Attached file:/iu.test(input.goal))
@@ -770,14 +1715,14 @@ export class ObserveTeams {
     const item = { id, ...linked(source), goal: input.goal.trim(), supervisor: copyTarget(state.supervisor), workers: state.workers.map(copyTarget) };
     const next: RecordState = { ...state, revision: state.revision + 1, queue: [...queue, item],
       recentAdmissions: [...(state.recentAdmissions ?? []), id],
-      admissionProofs: [...(state.admissionProofs ?? []).slice(-127), admissionProof(input)],
+      admissionProofs: [...(state.admissionProofs ?? []).slice(-(ADMISSIONS_PER_ROUTE - 1)), admissionProof(input)],
       ...(active?.controller.signal.aborted && !active.resumeQueued ? { queuePaused: true } : {}) };
     // Expire the entire grant before any of its deduplication entries can
     // disappear. The receipt identifies the grant that admitted this request.
     const receipt = input.includeQueue
       ? { ...this.snapshot(workspaceId, next), admission: { id, state: 'accepted' as const, ...linked(source) } }
       : reply(next, 'accepted');
-    if (next.recentAdmissions!.length >= 128) {
+    if (next.recentAdmissions!.length >= ADMISSIONS_PER_ROUTE) {
       next.policyId = randomUUID();
       next.recentAdmissions = [];
     }
@@ -787,8 +1732,8 @@ export class ObserveTeams {
   }
 
   private scheduleQueueDrain(file: string, workspaceId: string) {
-    this.pending++;
-    void this.drainQueue(file, workspaceId).catch(() => undefined).finally(() => this.settled());
+    this.begin(file);
+    void this.drainQueue(file, workspaceId).catch(() => undefined).finally(() => this.settled(file));
   }
 
   private async drainQueue(file: string, workspaceId: string, after?: TeamRun) {
@@ -799,14 +1744,29 @@ export class ObserveTeams {
       const head = state.queue?.[0];
       if (state.queuePaused || !head || after && state.runs[0] !== after) return;
       const revision = state.revision;
+      const sourceWrite = this.sourceWrites.get(workspaceId);
       let scoped = inScope();
       let verifiedHead: TeamQueuedGoal | undefined;
-      if (scoped && head.source && canDispatchQueued(this.inventory?.runtimes ?? [], state, head)) {
-        if (await this.matchesSource(workspaceId, head.source, head.goal)) verifiedHead = head;
-        if (this.closed || this.active.has(file)) return;
-        // A new submission or reorder can arrive while the source is read. Drain the live head.
-        if (this.load(file) !== state || state.revision !== revision) continue;
-        scoped = inScope();
+      if (scoped && head.source) {
+        if (sourceWrite?.pending) return;
+        if (canDispatchQueued(this.inventory?.runtimes ?? [], state, head)) {
+          if (await this.matchesSource(workspaceId, head.source, head.goal)) verifiedHead = head;
+          if (this.closed || this.active.has(file)) return;
+          // A new submission or reorder can arrive while the source is read. Drain the live head.
+          if (this.load(file) !== state || state.revision !== revision || this.sourceWrites.get(workspaceId) !== sourceWrite) continue;
+          scoped = inScope();
+        }
+        const settlement = scoped && !verifiedHead ? this.queuedGoalSettlement(file, workspaceId, state, head) : undefined;
+        if (settlement) {
+          const evidence = await settlement.read();
+          if (this.closed || this.active.has(file)) return;
+          if (this.load(file) !== state || state.revision !== revision || this.sourceWrites.get(workspaceId) !== sourceWrite) continue;
+          scoped = inScope();
+          if (evidence) {
+            if (scoped) settlement.settle(evidence);
+            return;
+          }
+        }
       }
       if (scoped) {
         try {
@@ -834,6 +1794,7 @@ export class ObserveTeams {
 
   private admitQueuedGoal(file: string, workspaceId: string, next: RecordState, verifiedHead?: TeamQueuedGoal): RecordState {
     const head = next.queue?.[0];
+    if (next.queueHandoff) next.queuePaused = true;
     if (!head || next.queuePaused || this.active.has(file)) {
       this.persist(file, next);
       return next;
@@ -861,12 +1822,13 @@ export class ObserveTeams {
     const controller = new AbortController();
     const operation: ActiveOperation = { controller, run: control };
     this.active.set(file, operation);
-    this.pending++;
+    this.begin(file);
     void this.coordinate(file, workspaceId, control, authorized, run, controller.signal)
       .catch(() => {
         if (controller.signal.aborted) return;
         freezeClock(run);
         delete run.sourcePaused;
+        delete run.sourceLimit;
         releaseRun(control);
         run.status = 'failed';
         run.error = 'runtime';
@@ -885,7 +1847,7 @@ export class ObserveTeams {
         const before = this.load(file);
         if (!before.queue?.length || before.queuePaused) return;
         await this.drainQueue(file, workspaceId, run);
-      }).catch(() => undefined).finally(() => this.settled());
+      }).catch(() => undefined).finally(() => this.settled(file));
   }
 
   /** A changed source cancels a long call. An exact native pause leaves the adapter call in place. */
@@ -900,7 +1862,7 @@ export class ObserveTeams {
         invalid = { error };
         stale.abort();
       }).finally(() => { checking = undefined; });
-    }, 5000);
+    }, SOURCE_CHECK_INTERVAL_MS);
     timer.unref();
     let outcome: { reply: string } | { error: unknown };
     try { outcome = { reply: await this.cli.ask(target, prompt, combined) }; }
@@ -922,7 +1884,7 @@ export class ObserveTeams {
   ) {
     const { policy } = control;
     const source = run.source;
-    const codexGoal = this.codexGoalSource(source);
+    const linkedGoal = this.linkedGoalSource(source);
     let lastInventory = this.inventory;
     const save = () => this.persist(file, this.load(file));
     const guard = () => {
@@ -934,7 +1896,46 @@ export class ObserveTeams {
         || (run.editPaths && !policy.workers.every(w => live.workers.some(v => same(v, w)))))
         throw new ConsultationError('permission');
     };
-    const paused = () => control.pause?.promise;
+    const paused = () => control.pause !== undefined;
+    const originalGoal = run.goal;
+    const verify = source && (async () => {
+      while (control.sourceControlGate) await control.sourceControlGate.promise;
+      const checking = Promise.resolve().then(async () => {
+        guard();
+        if (!linkedGoal) {
+          if (!await this.matchesSource(workspace, source, originalGoal)) throw new SourceChanged();
+          return;
+        }
+        const sourceState = await this.readLinkedGoal(workspace, linkedGoal, originalGoal, control);
+        guard();
+        if (sourceState === 'active') return;
+        if (sourceState === 'complete' || sourceState === 'cancelled' || sourceState === 'blocked') throw new SourceChanged(sourceState);
+        if (sourceState === 'changed' || linkedGoal.sourceId !== 'codex') throw new SourceChanged();
+        const limit = sourceState === 'usageLimited' || sourceState === 'budgetLimited' ? sourceState : undefined;
+        if (run.status === 'running') {
+          pauseRun(control, run);
+          run.sourcePaused = true;
+        } else if (!run.sourcePaused || !limit || run.sourceLimit === limit) {
+          return;
+        }
+        if (limit) run.sourceLimit = limit;
+        const live = this.load(file);
+        live.revision++;
+        try { this.persist(file, live); }
+        catch (error) { releaseRun(control); throw error; }
+      });
+      control.sourceCheck = checking;
+      try { await checking; }
+      finally { if (control.sourceCheck === checking) delete control.sourceCheck; }
+    });
+    const waitPaused = async (verifyAfterWake = false) => {
+      const hold = control.pause;
+      if (!hold) return;
+      // The coordinator waits here between adapter calls, when the CLI watch is idle.
+      await (linkedGoal ? hold.waitForSourceCheck() : hold.promise);
+      guard();
+      if (verify && (verifyAfterWake || (linkedGoal && control.pause === hold))) await verify();
+    };
     const exhausted: TeamTarget[] = [];
     const complete = () => {
       freezeClock(run);
@@ -947,35 +1948,14 @@ export class ObserveTeams {
         guard();
         if (control.goalVersion !== version) throw new RevisedGoal();
       };
-      const verify = source && (codexGoal ? async () => {
-        while (control.codexResumeCheck) await control.codexResumeCheck.promise;
-        guardGoal();
-        const checking = this.readCodexGoal(workspace, codexGoal, goal, control).then(sourceState => {
-          guardGoal();
-          if (sourceState === 'changed') throw new SourceChanged();
-          if (sourceState === 'paused' && run.status === 'running') {
-            pauseRun(control, run);
-            run.sourcePaused = true;
-            const live = this.load(file);
-            live.revision++;
-            try { this.persist(file, live); }
-            catch (error) { releaseRun(control); throw error; }
-          }
-        });
-        control.codexSourceCheck = checking;
-        try { await checking; }
-        finally { if (control.codexSourceCheck === checking) delete control.codexSourceCheck; }
-      } : async () => {
-        if (!await this.matchesSource(workspace, source, goal)) throw new SourceChanged();
-      });
       const handoffs: { fromIndex: number; toIndex: number; reason: 'quota' }[] = [];
       const ask = async (target: TeamTarget, role: TeamStep['role'], task: string, prompt: (runtimes: TeamRuntime[]) => string) => {
         // The selected adapter repeats its own live discovery immediately before sending.
-        while (paused()) await paused();
+        while (paused()) await waitPaused();
         guardGoal();
         if (!this.inventory) this.refreshInventory();
         while (this.discovery || paused()) {
-          await (paused() ?? this.discovery);
+          await (paused() ? waitPaused() : this.discovery);
           if (!paused()) guardGoal();
         }
         guardGoal();
@@ -984,7 +1964,7 @@ export class ObserveTeams {
             await verify();
             guardGoal();
             if (!paused() && !this.discovery) break;
-            while (paused() || this.discovery) await (paused() ?? this.discovery);
+            while (paused() || this.discovery) await (paused() ? waitPaused() : this.discovery);
             guardGoal();
           }
         }
@@ -1005,11 +1985,7 @@ export class ObserveTeams {
             ? await this.askLinked(target, message, signal, verify)
             : { reply: await this.cli.ask(target, message, signal) };
           // Keep a completed native-linked reply in memory until Team Resume and a fresh source check.
-          if (codexGoal && verify) while (paused()) {
-            await paused();
-            guardGoal();
-            await verify();
-          }
+          if (linkedGoal) while (paused()) await waitPaused(true);
           if ('error' in outcome) throw outcome.error;
           result = decision(outcome.reply);
           guard();
@@ -1025,15 +2001,11 @@ export class ObserveTeams {
             if (role === 'worker') exhausted.push(target);
           }
           save();
-          while (paused()) await paused();
+          while (paused()) await waitPaused();
           guardGoal();
           throw error;
         }
-        while (paused()) {
-          await paused();
-          guardGoal();
-          if (verify) await verify();
-        }
+        while (paused()) await waitPaused(true);
         guardGoal();
         return result;
       };
@@ -1076,10 +2048,10 @@ export class ObserveTeams {
           } catch (error) {
             if (signal.aborted || !isQuotaExhausted(error)) throw error;
             if (!exhausted.some(item => same(item, target))) exhausted.push(target);
-            while (paused()) await paused();
+            while (paused()) await waitPaused();
             guardGoal();
             this.refreshInventory();
-            while (this.discovery || paused()) await (paused() ?? this.discovery);
+            while (this.discovery || paused()) await (paused() ? waitPaused() : this.discovery);
             guardGoal();
             lastInventory = this.inventory;
             const alternate = selectAlternate(lastInventory?.runtimes ?? [], target, tried);
@@ -1127,7 +2099,7 @@ export class ObserveTeams {
               ...(handoffs.length ? { handoffs } : {}),
             }));
           if (review.action === 'approve' && edits.length) {
-            while (paused()) await paused();
+            while (paused()) await waitPaused();
             guardGoal();
             run.applying = true;
             save();
@@ -1165,7 +2137,7 @@ export class ObserveTeams {
             JSON.stringify({ goal, workers: offeredWorkers, remainingWorkerTurns: turns - turn, history, pending, ...(handoffs.length ? { handoffs } : {}) });
         });
         if (response.action === 'final') {
-          while (paused()) await paused();
+          while (paused()) await waitPaused();
           guardGoal();
           complete();
           return;
@@ -1185,7 +2157,7 @@ export class ObserveTeams {
     };
     try {
       for (;;) {
-        while (paused()) await paused();
+        while (paused()) await waitPaused();
         guard();
         const version = control.goalVersion;
         try {
@@ -1194,7 +2166,7 @@ export class ObserveTeams {
         } catch (error) {
           guard();
           if (error instanceof SourceChanged) throw error;
-          while (paused()) await paused();
+          while (paused()) await waitPaused();
           // An explicitly revised goal gets a fresh bounded round. Old replies
           // remain in the run steps, but their decisions and proposals are discarded.
           if (!signal.aborted && (error instanceof RevisedGoal || control.goalVersion !== version)) continue;
@@ -1206,6 +2178,7 @@ export class ObserveTeams {
         releaseRun(control);
         run.status = 'interrupted';
         run.sourceChanged = true;
+        if (error.outcome) run.sourceOutcome = error.outcome;
         const last = run.steps.at(-1);
         if (last?.status === 'running') last.status = 'stopped';
       } else if (!signal.aborted) {
@@ -1223,14 +2196,18 @@ export class ObserveTeams {
         freezeClock(run);
         delete run.applying;
         delete run.sourcePaused;
-        if (run.status === 'failed' || run.status === 'interrupted') this.pausePendingQueue(this.load(file));
-        save();
+        delete run.sourceLimit;
+        const live = this.load(file);
+        if (run.status === 'failed' || run.status === 'interrupted') this.pausePendingQueue(live);
+        this.persist(file, rememberCompletedSource(live, run));
       }
     }
   }
 
   close() {
     this.closed = true;
+    clearTimeout(this.sourceWatchTimer);
+    this.sourceWatchTimer = undefined;
     for (const { controller, run } of this.active.values()) {
       controller.abort();
       releaseRun(run);

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { editableTeamCodexSource, validTeamSourceLink, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
+import { editableTeamCodexSource, linkedCodexGoalState, validTeamSourceLink, validTeamHandoffTarget, type TeamHandoffTarget, teamHandoffGrant, withdrawableTeamSource, type ObservedCodexNativeQueueMutation, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { CodexNativeQueueError, readCodexNativeQueue, type CodexNativeQueueResult } from './codexNativeQueue.js';
 import { canReorderNativeQueue, checkedNativeMutation, CodexNativeMutationError, mutateCodexNativeQueue, readCodexNativeQueueOwner } from './codexNativeQueueOwner.js';
 import { environmentValue, findExecutable } from './executableDiscovery.js';
@@ -158,6 +158,94 @@ export class ObservedCodexNativeQueueService {
     }
   }
 
+  async handoff(target: TeamHandoffTarget, goal: string, revision: string,
+    current: () => boolean, onPending?: (itemId: string) => void): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamHandoffTarget(target) || target.sourceId !== 'codex' || !current()) return 'changed';
+    const { sessionId, threadId } = target;
+    const before = await this.status(sessionId, { fresh: true });
+    const grant = teamHandoffGrant(goal, 'codex', before);
+    if (!current() || !grant || revision !== grant.revision || threadId !== before.threadId || sessionId !== before.sessionId) return 'changed';
+    try {
+      const after = await this.mutate(sessionId, { action: 'add', text: goal, revision }, current);
+      const added = after.items.at(-1);
+      // A consumed or concurrently edited queue cannot prove an exact append.
+      const confirmed = current() && after.state === 'ready' && after.sessionId === sessionId && after.threadId === threadId
+        && after.writeEnabled && !!after.revision && after.revision !== revision && !after.truncated && !after.queueUnavailable
+        && after.items.length === before.items.length + 1 && !!added?.id && !before.items.some(row => row.id === added.id)
+        && added.text === goal && !added.truncated && !added.nonTextItems && !added.attachments?.length
+        && JSON.stringify(before.items) === JSON.stringify(after.items.slice(0, -1))
+        && JSON.stringify(before.goal) === JSON.stringify(after.goal);
+      if (!confirmed || !added) return 'unknown';
+      onPending?.(added.id);
+      return 'confirmed';
+    } catch (error) {
+      return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
+    }
+  }
+
+  async reorderLinked(source: TeamSourceLink, itemIds: string[], revision: string,
+    current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || !source.itemId || !current()
+      || !Array.isArray(itemIds) || itemIds.length < 2 || itemIds.length > 50 || new Set(itemIds).size !== itemIds.length) return 'changed';
+    const order = [...itemIds];
+    const before = await this.status(source.sessionId, { fresh: true });
+    if (!current() || before.state !== 'ready' || before.threadId !== source.threadId || before.sessionId !== source.sessionId
+      || !before.writeEnabled || !before.reorderEnabled || before.queueUnavailable || before.truncated
+      || !revision || revision !== before.revision || order.length !== before.items.length || !order.includes(source.itemId)
+      || order.every((id, i) => id === before.items[i]?.id)) return 'changed';
+    const originals = new Map(before.items.map(row => [row.id, row]));
+    const expected = order.map(id => originals.get(id));
+    if (expected.some(row => !row || !row.editable || row.nonTextItems || row.attachments?.length || row.truncated)) return 'changed';
+    try {
+      const after = await this.mutate(source.sessionId, { action: 'reorder', itemIds: order, revision }, current);
+      // A partially consumed queue can satisfy the native acknowledgement. A
+      // paired reorder additionally needs the entire reviewed permutation.
+      return current() && after.sessionId === source.sessionId && after.threadId === source.threadId && after.state === 'ready'
+        && after.writeEnabled === true && !!after.revision && after.revision !== revision && !after.truncated && !after.queueUnavailable
+        && JSON.stringify(after.items) === JSON.stringify(expected) && JSON.stringify(after.goal) === JSON.stringify(before.goal)
+        ? 'confirmed' : 'unknown';
+    } catch (error) {
+      return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
+    }
+  }
+
+  async withdrawLinked(source: TeamSourceLink, original: string, revision: string,
+    current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || !source.itemId || !current()) return 'changed';
+    const before = await this.status(source.sessionId, { fresh: true });
+    const grant = withdrawableTeamSource({ source, goal: original }, before);
+    if (!current() || !grant || grant.revision !== revision) return 'changed';
+    const expected = before.items.filter(row => row.id !== source.itemId);
+    try {
+      // The owner must confirm deletion by ID. A concurrent consumption of
+      // another message also invalidates the reviewed queue for a paired write.
+      const after = await this.mutate(source.sessionId, { action: 'delete', itemId: source.itemId, revision }, current);
+      return current() && after.sessionId === source.sessionId && after.threadId === source.threadId && after.state === 'ready'
+        && after.writeEnabled === true && !!after.revision && after.revision !== revision && !after.truncated && !after.queueUnavailable
+        && JSON.stringify(after.items) === JSON.stringify(expected) ? 'confirmed' : 'unknown';
+    } catch (error) {
+      return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
+    }
+  }
+
+  async controlLinkedGoal(source: TeamSourceLink, goal: string, intent: 'pause' | 'resume', revision: string,
+    createdAt: number, current: () => boolean): Promise<'confirmed' | 'changed' | 'unknown'> {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || source.itemId !== undefined
+      || (intent !== 'pause' && intent !== 'resume') || !Number.isSafeInteger(createdAt) || createdAt <= 0
+      || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || !current()) return 'changed';
+    const before = await this.status(source.sessionId, { fresh: true });
+    if (!current() || before.writeEnabled !== true || before.revision !== revision || before.goal?.codexCreatedAt !== createdAt
+      || linkedCodexGoalState(source, goal, before) !== (intent === 'pause' ? 'active' : 'paused')) return 'changed';
+    try {
+      const after = await this.mutate(source.sessionId, { action: intent === 'pause' ? 'pauseGoal' : 'resumeGoal', revision }, current);
+      return current() && after.writeEnabled === true && !!after.revision && after.revision !== revision
+        && after.goal?.codexCreatedAt === createdAt && linkedCodexGoalState(source, goal, after) === (intent === 'pause' ? 'paused' : 'active')
+        ? 'confirmed' : 'unknown';
+    } catch (error) {
+      return error instanceof CodexNativeMutationError && ['input', 'stale'].includes(error.reason) ? 'changed' : 'unknown';
+    }
+  }
+
   async mutate(id: string, value: ObservedCodexNativeQueueMutation, stillLinked?: () => boolean): Promise<ObservedCodexNativeQueueStatus> {
     if (!text(id, 200)) throw new CodexNativeMutationError('input');
     const input = checkedNativeMutation(value), source = this.target(id), key = identity(source);
@@ -177,6 +265,7 @@ export class ObservedCodexNativeQueueService {
       const bin = await this.binary();
       if (!bin || !current()) throw new CodexNativeMutationError('unavailable');
       return (this.options.mutate ?? mutateCodexNativeQueue)({ bin, codexHome: source.codexHome, env: this.options.env,
+        ...(stillLinked && input.action === 'add' ? { requirePendingAppend: true } : {}),
         ...(source.cwd ? { cwd: source.cwd } : {}), transcriptPath: sourceFile, threadId: source.threadId, signal: abort.signal }, input, ownerRevision, authorize);
     }) };
     this.writes.set(key, operation);

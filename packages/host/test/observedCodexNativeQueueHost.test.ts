@@ -4,6 +4,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { AGENT_HOST_METHODS, type AgentHostApi, type TeamSourceLink } from '@extalia/platform';
 import { handleMcpJsonRpc } from '../src/hooks/mcp.js';
+import { ObserveTeams } from '../src/observeTeam.js';
 import { createAgentHost } from '../src/service.js';
 import { useTempDirs } from './helpers.js';
 
@@ -394,4 +395,61 @@ it('keeps a Codex consultation on hold through the real host until the same goal
     teamAsk.mockReset();
     await runtime.close();
   }
+});
+
+it('reconciles paused links without an inspector and stops reading while the host is private', async () => {
+  const root = await realpath(await temporary()), home = path.join(root, 'home'), project = path.join(root, 'project');
+  const sessions = path.join(home, '.codex', 'sessions'), threadId = randomUUID();
+  await mkdir(sessions, { recursive: true }); await mkdir(project);
+  await writeFile(path.join(sessions, 'rollout.jsonl'), [
+    { type: 'session_meta', payload: { id: threadId, cwd: project, timestamp: '2026-11-08T00:00:00.000Z' } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Review the example' }] } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const objective = 'Review the report', prompt = 'Verify the test count';
+  let completed = false;
+  const read = vi.fn(async () => ({
+    items: completed ? [] : [{ id: 'pending', text: prompt, nonTextItems: 0 }],
+    goal: { objective, status: completed ? 'complete' as const : 'active' as const, codexCreatedAt: 123 },
+  }));
+  const fetch = vi.fn(async () => { throw new Error('Unexpected external request'); });
+  const watch = ObserveTeams.prototype.startSourceWatch;
+  let ticks = 0;
+  // Exercise the actual service wiring and privacy boundary, shortening only the timer.
+  const start = vi.spyOn(ObserveTeams.prototype, 'startSourceWatch').mockImplementationOnce(function (this: ObserveTeams, scopes) {
+    watch.call(this, () => { ticks++; return scopes(); }, 25);
+  });
+  const runtime = await createAgentHost({ kind: 'bridge', version: 'test', dataDirectory: path.join(root, 'data'), homeDirectory: home, importHome: home,
+    env: { EXTALIA_SECRET_STORE: 'memory', EXTALIA_CODEX_BIN: process.execPath, PATH: '' }, observedCodexNativeQueueRead: read,
+    fetch, observationIntervalMs: 60_000 }).finally(() => start.mockRestore());
+  const { host } = runtime;
+  const asks = teamAsk.mock.calls.length;
+  try {
+    const workspaceId = await observeWorkspace(host, project, 'Queue workspace');
+    const submit = await pausedTeam(host, workspaceId);
+    const scan = await host.scanImports(['codex']);
+    const state = await host.observeImports(scan.scanId, [scan.sessions[0]!.id]);
+    const link = { sourceId: 'codex', sessionId: state.sessions[0]!.id, threadId } as const;
+    const saved = await submit({ ...link, itemId: 'pending' }, prompt);
+    const queued = await submit({ ...link, codexCreatedAt: 123 }, objective);
+    expect(saved.admission?.state).toBe('accepted');
+    expect(queued.admission?.state).toBe('accepted');
+    await host.setHookPrivacy({ labelsOnly: true });
+    completed = true;
+    const baseline = ticks;
+    read.mockClear();
+    await vi.waitFor(() => expect(ticks).toBeGreaterThan(baseline + 1));
+    expect(read).not.toHaveBeenCalled();
+    const policy = () => host.observeTeam!({ action: 'policy', workspaceId });
+    expect((await policy()).activity).toEqual({ queued: 2, paused: true });
+    await host.setHookPrivacy({ labelsOnly: false });
+    await vi.waitFor(async () => expect((await policy()).activity).toEqual({ queued: 0, paused: true, held: 1 }), { timeout: 3000 });
+    expect(JSON.stringify(await policy())).not.toContain(prompt);
+    const result = await host.observeTeam!({ action: 'read', workspaceId });
+    expect(result.heldPrompts).toMatchObject([{ item: { goal: prompt, id: saved.admission!.id } }]);
+    expect(result.sourceClosures).toMatchObject([{ goal: objective, itemId: queued.admission!.id, outcome: 'complete' }]);
+    expect(result.revision).toBe(queued.revision + 2);
+    expect(result.runs).toEqual([]);
+    expect(teamAsk).toHaveBeenCalledTimes(asks);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
 });

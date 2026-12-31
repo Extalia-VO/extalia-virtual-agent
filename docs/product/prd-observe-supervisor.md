@@ -256,7 +256,27 @@ run a consultation immediately or accept up to 20 waiting goals in order.
 Each item retains the approved supervisor and worker selection. Changes to
 the policy cannot silently redirect queued work. To update an obsolete
 recipient list, pause the queue, compare the original and saved team, confirm
-the change for one item and resume separately. Workers with exhausted quota
+the change for one item and resume separately.
+
+While the paused queue is idle, **Review waiting goals** compares the saved
+team or an unsaved configuration with each waiting goal. Include worker
+additions even when the old recipients could still run. Show the full text,
+original position, source, previous and proposed recipients and any change
+to the default destination. Nothing starts selected. The confirmation lists
+only the chosen goals and warns about remaining incompatible entries.
+**Save team only** retains every existing approval. Updating selected goals
+can save the new policy and its explicit default in one revision, or use
+the already saved team without changing the route key.
+
+Recheck the route, workspace, revision, runtime availability, supervisor
+quota and selected IDs. A pending handoff, active run or concurrent source
+operation prevents the update. Keep admission proofs, identities, positions,
+text and links intact. No provider write or model call is part of saving.
+On missing acknowledgement, refresh the saved policy and queue once without
+replaying the request. Resume separately and revalidate the source before
+dispatch.
+
+Workers with exhausted quota
 remain configured and are omitted from the current delegation choices. After interruption, failure
 or restart, waiting work needs explicit resumption. For a failed or
 interrupted text goal with recorded recipients, review the goal and original
@@ -273,10 +293,29 @@ submits the reviewed text. An independent draft stays intact. Attachments,
 partial messages and position-only identifiers cannot be followed.
 
 Submission binds the text, recipients and source to the same receipt.
+For new Codex goals, include the creation timestamp when reported. Recheck
+it on draft updates, admission, review, promotion and every subsequent
+source check. A changed or missing timestamp invalidates a stamped link,
+even if the text is identical. Legacy links remain readable and retain
+their original receipts. An overlapping legacy and timestamped link must
+not start duplicate work in one Team.
 Before removing a linked item from the head of the queue, the host checks
 the original workspace, watched session, permissions and approved text again.
 A paused, missing or changed source keeps the item in place and pauses the
 queue. The same rule applies when a previous run finishes automatically.
+
+If a waiting goal has already completed in Codex, paired Claude Code or
+Antigravity, or was cancelled in Antigravity, verify its exact objective
+and creation identity again at the source. A visible Team inspection,
+explicit resume or automatic promotion can trigger this check. Only the
+matching entry leaves the queue. Pause the queue, preserve independent
+work and keep up to five recent source outcomes in the workspace's Team
+history. Record the observation time and do not count a supervisor run.
+Keep the history out of policy and inspection responses. After a lost
+acknowledgement, read the latest revision before displaying a result.
+Missing identity, replaced or edited goals, pauses and quota limits never
+authorize archival. An already running supervisor uses the separate
+interruption path.
 
 While the Team queue is visible, check linked items in the other watched
 sessions of this workspace. One request identifies a queued item and the
@@ -309,6 +348,136 @@ five seconds during longer calls. Changes to the approved text, removal
 and loss of access interrupt a running consultation and pause waiting work.
 Following a prompt leaves the original queue intact.
 
+In the other direction, **Move to Codex**, **Move to Antigravity** or **Move to Claude Code** transfers
+one independent text prompt from a paused Team queue. Review the exact text,
+destination thread and model, and original recipients. The session may run it
+immediately and spend quota. This action requires the current workspace,
+an authorized native queue and unchanged recipients. It excludes linked rows,
+commands, attachments and duplicate pending text. It never sets a native goal.
+
+The host saves a hold before dispatch. It removes only that Team row after
+the Codex owner confirms an exact append or Antigravity reports the matching
+message ID and text. The Team queue remains paused. A stale review cancels
+the move. If the result is uncertain, inspect the destination queue and recent
+messages before removing the Team copy or explicitly keeping it. Restarting
+does not resend a held item.
+
+Claude Code requires a watched session with an exclusive, opted-in CLI queue.
+The first move may start the CLI. A follow-up goes to that same owned process.
+Verify the exact session, source and recipient scope before writing. The host
+accepts a matching human transcript entry with the native UUID and original text
+or a successful saved CLI result for the exact operation, message, prompt and
+reviewed pairing. A pipe write or text-only queue event cannot release a row.
+When confirmation arrives late, Team reads can settle the held row from the
+saved CLI result without resending. A concurrent keep or removal wins. The
+private operation ID never enters the Team view. The source can continue
+running and the Team queue stays paused.
+
+When a confirmed Codex or Antigravity transfer includes an exact pending
+row, show **Moved from Team** and exclude that row from bulk import.
+Keep up to 128 private transfer fingerprints per workspace. Match the
+provider, session, thread, native item ID and reviewed text. An edit or a
+different item with identical wording is eligible. History alone confirms
+no pending identity. The owner must attest the exact Codex append. A
+partial Antigravity frame cannot establish a pending ID.
+
+While the transfer is unresolved, show **Check transfer** on matching
+pending prompts in its destination. Block linked submissions and bulk
+imports for those prompts until resolution. Keep unrelated prompts and
+goals independent. Claude queue positions lack persistent identity. Require
+a fresh journal without a matching pending prompt before settling a verified
+Claude transfer, including after a restart. Never retry delivery on refresh.
+
+The supervisor shortcut and Team inbox share the selected session poll.
+Show Team status (queued, running, paused or completed) beside the original
+goal or pending text prompt. Keep native controls separate. Match the
+workspace, provider and Team revision before showing the number of new
+items. Reject duplicate, partial, private or unrecognized progress data.
+
+Exclude already linked work and exact completed matches at review and
+again at admission. Keep up to 128 completion fingerprints per workspace
+for stable prompt IDs and identified goal instances. Include the reviewed
+text and native identity in each fingerprint. Keep these private and seed
+them from retained runs after an upgrade. Claude goals use the start event
+UUID on the selected branch when available. Older unpinned goals and positional Claude
+queue entries only suppress matches within the five visible runs. A changed prompt or a new
+identified goal can enter the inbox again. A Team hold displayed against
+a paused or limited native goal never grants permission to resume it.
+An explicit single follow remains available after resolution. No entry starts selected.
+Display the active goal first and pending prompts in their original order.
+Do not present media, ambiguous IDs, incomplete prompts or unavailable
+queues as actionable. A verified goal may be available independently.
+
+Before importing, show the selected text and the saved supervisor and
+workers. Invalidate the review if their identities or the selected order
+change. Read the source once at admission, check workspace, route, queue
+capacity, exact text, source identity and revision, then persist the
+entire batch and pause the waiting queue in a single write. Unselected
+items stay in the original session. The original session and any current
+consultation can keep running independently. Import never contacts a
+model, changes a native queue or replaces a draft. Resume separately.
+On a lost acknowledgement, read back the queue and verify all entry
+identities and recipients without sending a second import.
+
+When at least two linked pending text prompts differ in order, pause the
+Team queue and select **Review queue order**. Compare the positions and
+full prompts from the current observed session. **Apply source order to
+Team** uses a fresh complete queue from Codex, Claude Code or Antigravity.
+**Apply Team order to Codex** requires the original Codex owner to grant
+reordering of the full queue. Both actions preserve the positions of
+unlinked entries, goals and other sessions. No prompts or recipients
+are copied. The queue stays paused. An independent drag changes only the
+queue being edited.
+
+**Follow order** is an opt-in for the current paused queue in the open Team
+panel. Offer it when two or more linked pending prompts in the same watched
+session are already aligned, or inside the order review when they differ.
+Use the same verified source-to-Team projection on subsequent changes.
+Only those slots may exchange positions. Do not add new messages or
+rewrite the source. Disable competing manual edits while following.
+Tie the selection to the workspace, route, recipients, exact linked text,
+identities and slots. Losing evidence or confirmation stops following.
+Leave the Team queue paused for manual review and never retry a write
+with an uncertain outcome. Skip updates while the page is hidden.
+
+When following an aligned, writable Codex queue, a drag between linked
+prompts or an arrow key on the handle opens a proposal. Show the old and
+new positions in each queue. Cancel without writing. **Apply to both
+queues** rechecks the Team revision, source revision and complete projection
+with the original owner. Commit Team positions only after Codex confirms.
+Wait for the matching native snapshot before following again so an older
+read cannot undo the move. A conflict, lost reply or readback timeout
+requires a fresh review. This action does not start work or change goals,
+unlinked slots, message contents or recipients.
+
+Explicit resume with tracking enabled identifies the first linked prompt
+in that session. After checking the head, the host reads the original
+session again and verifies the full projection before dispatch. Reject
+stale or incomplete matches and concurrent changes. Resume ends tracking.
+Following is local to this view and does not persist across reloads.
+Claude Code journal positions can change when messages are recreated.
+A different position or text requires review unless the original links
+can still be verified exactly.
+
+Discard the preview if either reviewed order, prompt or recipient changes.
+The host derives the proposed order from the two queues, checks the current
+revision and serializes with other linked writes and same-session checks.
+A partial consumption, changed goal or lost native confirmation cannot
+confirm a reorder. Read both queues again without repeating the command.
+The source queue may continue processing independently.
+
+A paused Team queue offers a separate, explicit withdrawal for a linked
+Codex or Antigravity prompt. Review the exact text, provider, supervisor
+and workers. Only a complete, unambiguous pending text item in the
+currently observed session with a fresh removal grant qualifies. Goals,
+media, Claude Code and read-only sessions retain Team-only removal.
+The host serializes the operation with same-session consultation checks,
+confirms the original deletion and the remaining order, then removes the
+matching Team row if the workspace, revision and recipients still match.
+This is a two-step operation. If either acknowledgement is lost, refresh
+both views and reconcile the remaining rows. Never repeat the native
+write automatically or resume the queue as a side effect.
+
 If the same Codex goal pauses during a consultation, Team pauses the
 existing run and freezes its timer. An issued call can finish and consume
 quota. Hold its reply in memory until the user resumes the original goal
@@ -320,6 +489,31 @@ may be indistinguishable. An active state alone never resumes Team. Stop
 or a restart discards the held reply. A paused queue entry still requires
 an active source before its first dispatch.
 
+Codex usage and budget limits also freeze an active consultation. Show the
+source reason in the draft, waiting queue and run. Keep the pending reply
+in memory. Do not increase a budget, switch supervisors or start work when
+the quota resets. Verify the original active goal on explicit Team resume.
+
+Check linked goals every five seconds while a reply is held. An exact
+completion from Codex, Claude Code or Antigravity, a blocked goal in Codex
+or Claude Code, or an Antigravity cancellation interrupts the consultation.
+Stop the timer, discard any pending answer, hold waiting work and show the
+original outcome separately from the Team result. An interrupted run with
+a recorded terminal outcome cannot be resubmitted through recovery. Missing
+or conflicting evidence never establishes a source outcome.
+
+When viewing the linked Codex session with a verified write grant, the
+user can also pause or resume both sides together. Show the exact goal,
+supervisor and workers before confirmation. Invalidate the review if the
+session, recipients, objective or either revision changes. For pause,
+persist the Team hold first. For resume, check runtime eligibility first,
+then verify that the same goal is active after the native write before
+releasing Team. The original Codex session may resume independent work.
+If a native write is uncertain, keep Team paused. If the client loses a
+receipt, refresh both states without repeating the command. Team-only
+controls remain available. Completing a consultation does not complete
+the original Codex goal.
+
 Each consultation or project edit has its own Extalia goal. Submitting it
 leaves provider goals unchanged. A user may review source text as a draft in
 the same workspace. When the original Codex server allows writes, a separate
@@ -327,6 +521,18 @@ review and save action can set a paused native goal. To replace a finished
 goal, review its removal and confirm the original objective. Active goals
 must be paused first. The owner must confirm removal and report an empty
 goal with unchanged queue entries. A new goal requires a separate save.
+
+The user may explicitly **Mark as complete** on the original Codex goal.
+Offer this only for a fully readable, identified active or paused goal
+on the authorized owner with a complete queue. Show the exact objective
+and the effect on linked Team work in a read-only confirmation. Never
+send on review, cancel or on the strength of a supervisor result alone.
+Require the approved revision, objective and creation time, then set only
+the native status with user provenance. Verify the reply and readback
+against the same thread, goal, budget and raw pending queue. A later read
+can show the same goal as complete after a lost reply, but cannot attest
+which client completed it. Do not replay the confirmation. No clear or
+replacement is needed. Existing linked work follows native terminal status.
 
 Claude Code supplies goal status through its session journal. A manual clear
 removes the objective. An evaluated success marks it complete and a failed

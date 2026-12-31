@@ -5,32 +5,48 @@ import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { Icon } from '../ui/Icon';
 import type { CodexNativeQueueControl } from './observedCodexNativeQueueModel';
 
-export type NativeEditor = Extract<ObservedCodexNativeQueueMutation, { action: 'add' | 'update' | 'delete' | 'saveGoal' }>
+export type NativeEditor = Extract<ObservedCodexNativeQueueMutation, { action: 'add' | 'update' | 'delete' | 'saveGoal' | 'completeGoal' }>
   | { action: 'clearGoal'; objective: string; revision: string }
   | { action: 'resumeGoal'; revision: string };
+
+function focusGoalReview(node: HTMLDivElement | null) {
+  if (!node) return;
+  node.focus({ preventScroll: true });
+  node.closest('form')?.scrollIntoView({ block: 'start' });
+}
 
 export function NativeQueueEditor({ t, editor, control, revision, busy, close }: {
   t: Messages; editor: NativeEditor; control: CodexNativeQueueControl; revision?: string; busy: boolean; close(): void;
 }) {
   const c = t.observedCodexNativeQueue, id = useId();
-  const initial = editor.action === 'clearGoal' ? undefined : 'text' in editor ? editor.text : 'objective' in editor ? editor.objective : undefined;
+  const submitted = useRef(false);
+  const initial = editor.action === 'clearGoal' || editor.action === 'completeGoal' ? undefined : 'text' in editor ? editor.text : 'objective' in editor ? editor.objective : undefined;
   const [draft, setDraft] = useState(initial ?? '');
   const stale = revision !== editor.revision;
   const max = editor.action === 'saveGoal' ? 4000 : 16000;
   const label = editor.action === 'resumeGoal' ? c.resumeGoal : editor.action === 'saveGoal' ? c.saveGoal
+    : editor.action === 'completeGoal' ? c.completeGoalConfirm
     : editor.action === 'clearGoal' ? c.clearGoalConfirm
     : editor.action === 'add' ? c.addNative : editor.action === 'update' ? t.promptQueue.save : t.promptQueue.remove;
   useUnsavedDraft(id, draft !== initial && initial !== undefined);
   return <form className="native-sync-editor" onSubmit={event => {
     event.preventDefault();
     if (busy || stale || initial !== undefined && (!draft.trim() || draft.length > max)) return;
+    if (editor.action === 'completeGoal') {
+      if (submitted.current || document.hidden) return;
+      submitted.current = true;
+      // A lost receipt can follow a durable change. Never reuse this confirmation.
+      void control.mutate(editor).then(close, close);
+      return;
+    }
     const edit = editor.action === 'clearGoal' ? { action: 'clearGoal' as const, revision: editor.revision }
       : editor.action === 'saveGoal' ? { ...editor, objective: draft }
       : 'text' in editor ? { ...editor, text: draft } : editor;
     void control.mutate(edit).then(ok => { if (ok) close(); });
   }}>
-    {editor.action === 'clearGoal' && <div className="native-goal-clear-confirmation">
-      <p>{c.clearGoalWarning}</p>
+    {(editor.action === 'clearGoal' || editor.action === 'completeGoal') && <div className="native-goal-clear-confirmation"
+      ref={focusGoalReview} tabIndex={-1} role="group" aria-label={label}>
+      <p>{editor.action === 'completeGoal' ? c.completeGoalWarning : c.clearGoalWarning}</p>
       <blockquote>{editor.objective}</blockquote>
     </div>}
     {initial !== undefined && <textarea aria-label={label} value={draft} rows={3} maxLength={max} autoFocus

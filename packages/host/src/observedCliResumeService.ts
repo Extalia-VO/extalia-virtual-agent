@@ -30,7 +30,10 @@ interface Options {
 }
 interface Pin { file: string; identity: string }
 interface Review { target: ObservedCliResumeTarget; pin: Pin; preview: ObservedCliResumePreview }
-interface Journal { operationId: string; digest: string; state: 'inflight' | 'completed' | 'failed' | 'unknown'; reconciled?: boolean; messageId?: string }
+interface Journal {
+  operationId: string; digest: string; state: 'inflight' | 'completed' | 'failed' | 'unknown';
+  reconciled?: boolean; messageId?: string; claudeAuthority?: string;
+}
 interface Binding { sessionId: string; pairingId: string; target: ObservedCliResumeTarget; pin: Pin; version: string; connected: boolean; journals: Journal[]; claudeQueueEnabled?: true }
 interface Owned { done: Promise<void>; stop(): void }
 type Receipt = { state: 'queued' | 'resolved' | 'unknown'; messageId?: string };
@@ -46,6 +49,10 @@ const sourceKey = (target: ObservedCliResumeTarget) => JSON.stringify([target.fa
 // Older persisted pairings remain strict until explicitly reviewed once with the new authority.
 const pairingKey = (target: ObservedCliResumeTarget) => JSON.stringify([sourceKey(target), target.authorityRevision ?? target.revision,
   target.authorityRevision !== undefined, target.family === 'claude' ? target.resumeModel : target.model, target.resumeModelSource]);
+const claudeQueueDigest = (target: ObservedCliResumeTarget, text: string) =>
+  createHash('sha256').update(JSON.stringify(['claude-queue', sourceKey(target), text])).digest('hex');
+const claudeAuthority = (binding: Binding) =>
+  createHash('sha256').update(JSON.stringify([pairingKey(binding.target), binding.pin.file, binding.pin.identity])).digest('hex');
 const targetKey = (target: ObservedCliResumeTarget) => JSON.stringify([pairingKey(target), target.revision, target.model]);
 const validTarget = (value: unknown): value is ObservedCliResumeTarget => {
   if (!value || typeof value !== 'object') return false;
@@ -102,7 +109,8 @@ export class ObservedCliResumeService {
           || typeof binding.pin.identity !== 'string' || binding.pin.identity.length > 1024 || !Array.isArray(binding.journals) || binding.journals.length > 128
           || binding.claudeQueueEnabled !== undefined && (binding.claudeQueueEnabled !== true || !supportsClaudeQueue(binding.target, binding.version))
           || binding.journals.some(j => !validId(j.operationId) || !/^[a-f0-9]{64}$/.test(j.digest) || !['inflight', 'completed', 'failed', 'unknown'].includes(j.state) || j.reconciled !== undefined && (typeof j.reconciled !== 'boolean' || j.state !== 'unknown')
-            || j.messageId !== undefined && (!claudeMessageId(j.messageId) || binding.target.family !== 'claude'))
+            || j.messageId !== undefined && (!claudeMessageId(j.messageId) || binding.target.family !== 'claude')
+            || j.claudeAuthority !== undefined && (!j.messageId || typeof j.claudeAuthority !== 'string' || !/^[a-f0-9]{64}$/.test(j.claudeAuthority)))
           || this.bindings.has(binding.sessionId)) throw new Error('Invalid CLI resume binding.');
         for (const journal of binding.journals) if (journal.state === 'inflight') { journal.state = 'unknown'; delete journal.reconciled; }
         this.bindings.set(binding.sessionId, binding);
@@ -219,6 +227,35 @@ export class ObservedCliResumeService {
     return { bindingId: binding.pairingId, generation: target.revision, actions: binding.claudeQueueEnabled && !target.claudeQueueBlocked && !target.claudeQueueOccupied && binding.journals.length < 128 ? ['start', 'queue'] : ['start'],
       relatedControls: [{ kind: 'approvals', available: false }, { kind: 'questions', available: false }] };
   }
+  /** Cheap discovery hint. The queue driver must still check the current target. */
+  hasClaudeQueuePairing(id: string): boolean {
+    const binding = this.bindings.get(id);
+    return !this.closed && !this.persistenceFailed && binding?.target.family === 'claude'
+      && binding.connected && binding.claudeQueueEnabled === true;
+  }
+  async claudeTeamReceipt(id: string, threadId: string, operationId: string, messageId: string,
+    text: string): Promise<'confirmed' | 'pending' | 'unknown'> {
+    return claudeMessageId(messageId) ? this.claudeTeamJournalState(id, threadId, operationId, text, messageId) : 'unknown';
+  }
+  async claudeTeamCompleted(id: string, threadId: string, operationId: string, text: string): Promise<boolean> {
+    return await this.claudeTeamJournalState(id, threadId, operationId, text) === 'confirmed';
+  }
+  /** Confirm only an exact Claude result after its journal transition has been saved. */
+  private async claudeTeamJournalState(id: string, threadId: string, operationId: string,
+    text: string, messageId?: string): Promise<'confirmed' | 'pending' | 'unknown'> {
+    if (!validId(operationId) || typeof text !== 'string' || Buffer.byteLength(text) > 16 * 1024) return 'unknown';
+    return this.mutate<'confirmed' | 'pending' | 'unknown'>(async () => {
+      const target = await this.target(id), binding = this.bindings.get(id);
+      if (this.closed || this.persistenceFailed || !binding?.connected || !binding.claudeQueueEnabled
+        || target?.family !== 'claude' || target.claudeQueueBlocked || target.nativeSessionId !== threadId
+        || pairingKey(target) !== pairingKey(binding.target)) return 'unknown';
+      const journal = binding.journals.find(row => row.operationId === operationId);
+      if (!journal || !claudeMessageId(journal.messageId) || (messageId !== undefined && journal.messageId !== messageId)
+        || journal.claudeAuthority !== claudeAuthority(binding) || journal.digest !== claudeQueueDigest(target, text)) return 'unknown';
+      if (journal.state === 'completed') return 'confirmed';
+      return journal.state === 'inflight' && this.claudeStreams.has(id) ? 'pending' : 'unknown';
+    }).catch(() => 'unknown');
+  }
   async dispatch(id: string, input: { action: ObservedControlAction; text: string; operationId: string }, snapshot: ObservedControlDriverSnapshot): Promise<Receipt> {
     if (input.action === 'queue') return this.dispatchClaudeQueue(id, input, snapshot);
     return this.mutate(async () => {
@@ -258,14 +295,21 @@ export class ObservedCliResumeService {
   private async dispatchClaudeQueue(id: string, input: { text: string; operationId: string }, snapshot: ObservedControlDriverSnapshot): Promise<Receipt> {
     if (!validId(input.operationId) || typeof input.text !== 'string' || !input.text.trim() || /^\s*[/!]/u.test(input.text)
       || /\[Attached file:/iu.test(input.text) || input.text.includes('\0') || Buffer.byteLength(input.text) > 16 * 1024) throw new ObservedControlRefusal('Choose a bounded, plain text Claude queue message.');
+    const beforeWrite = snapshot?.beforeWrite;
+    const authorized = () => {
+      if (!beforeWrite) return true;
+      try { return beforeWrite() === true; } catch { return false; }
+    };
     const admission = await this.mutate(async () => {
       const binding = this.bindings.get(id), target = await this.target(id), stream = this.claudeStreams.get(id);
-      if (!binding?.connected || !binding.claudeQueueEnabled || !target || this.persistenceFailed || pairingKey(target) !== pairingKey(binding.target)
-        || snapshot?.bindingId !== binding.pairingId || !snapshot.actions.includes('queue')) throw new ObservedControlRefusal('The reviewed Claude queue connection is no longer current.');
-      const digest = createHash('sha256').update(JSON.stringify(['claude-queue', sourceKey(binding.target), input.text])).digest('hex');
+      if (this.closed || this.persistenceFailed || !binding?.connected || !binding.claudeQueueEnabled || !target
+        || pairingKey(target) !== pairingKey(binding.target) || snapshot?.bindingId !== binding.pairingId
+        || !snapshot.actions.includes('queue') || !authorized()) throw new ObservedControlRefusal('The reviewed Claude queue connection is no longer current.');
+      const digest = claudeQueueDigest(target, input.text), authority = claudeAuthority(binding);
       const previous = binding.journals.find(j => j.operationId === input.operationId);
       if (previous) {
-        if (!previous.messageId || previous.digest !== digest) throw new ObservedControlRefusal('This operation belongs to another prompt.');
+        if (!previous.messageId || previous.digest !== digest || previous.claudeAuthority !== undefined && previous.claudeAuthority !== authority)
+          throw new ObservedControlRefusal('This operation belongs to another prompt.');
         const submitted = previous.state === 'completed' ? Promise.resolve('sent' as const) : previous.state === 'inflight' ? stream?.submission(previous.messageId) : undefined;
         return { messageId: previous.messageId, submitted };
       }
@@ -279,11 +323,12 @@ export class ObservedCliResumeService {
         if (!archive || !path.isAbsolute(archive.command) || archive.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new ObservedControlRefusal('The scoped archive reader is unavailable.');
         invocation = { args: claudeQueueArguments(target, archive), env: resumeEnvironment(target, this.options.env, this.options.homeDirectory) };
       }
-      const messageId = randomUUID(), journal: Journal = { operationId: input.operationId, messageId, digest, state: 'inflight' };
+      const messageId = randomUUID(), journal: Journal = { operationId: input.operationId, messageId, digest, claudeAuthority: authority, state: 'inflight' };
       binding.journals.push(journal); await this.save();
       const current = await this.target(id);
-      if (!current || current.claudeQueueBlocked || (!stream && current.claudeQueueOccupied) || (stream ? pairingKey(current) !== pairingKey(target) || !stream.canAccept() || this.claudeStreams.get(id) !== stream
-        : !current.idle || targetKey(current) !== targetKey(target))) {
+      if (this.closed || this.persistenceFailed || !current || current.claudeQueueBlocked || (!stream && current.claudeQueueOccupied)
+        || (stream ? pairingKey(current) !== pairingKey(target) || !stream.canAccept() || this.claudeStreams.get(id) !== stream
+          : !current.idle || targetKey(current) !== targetKey(target)) || !authorized()) {
         journal.state = 'failed'; await this.save(); throw new ObservedControlRefusal('The reviewed Claude queue changed before submission.');
       }
       if (stream) return { messageId, submitted: stream.enqueue(messageId, input.text) };
@@ -293,8 +338,8 @@ export class ObservedCliResumeService {
       const owner = this.ownClaudeQueue(id, binding, child);
       const submitted = owner.start(messageId, input.text, async () => {
         const latest = await this.target(id);
-        return !!latest?.idle && !latest.claudeQueueBlocked && !latest.claudeQueueOccupied && targetKey(latest) === targetKey(target) && this.claudeStreams.get(id) === owner && binding.connected;
-      });
+        return !!latest?.idle && !latest.claudeQueueBlocked && !latest.claudeQueueOccupied && targetKey(latest) === targetKey(target);
+      }, () => !this.closed && !this.persistenceFailed && binding.connected && this.claudeStreams.get(id) === owner && authorized());
       this.changed(id);
       return { messageId, submitted };
     });

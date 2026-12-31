@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MAX_TEAM_QUEUED_GOALS, type ObservedCodexNativeQueueStatus, type ObserveTeamRequest, type TeamPolicy, type TeamRuntime,
-  type TeamSourceLink, type TeamTarget } from '@extalia/platform';
+import { MAX_TEAM_QUEUED_GOALS, teamSourceInbox, type ObservedCodexNativeQueueStatus, type ObserveTeamRequest, type TeamHandoffTarget, type TeamPolicy, type TeamRuntime,
+  type TeamSourceImport, type TeamSourceLink, type TeamTarget } from '@extalia/platform';
 import { ConsultationError, ObserveTeams } from '../src/observeTeam.js';
 import * as observeEdits from '../src/observeEdits.js';
 
@@ -15,6 +15,11 @@ const inventory = [{ id: 'c', name: 'Codex', models: ['one', 'another'] }, { id:
 function codexGoalStatus(sessionId: string, threadId: string, objective: string,
   status: NonNullable<ObservedCodexNativeQueueStatus['goal']>['status'], codexCreatedAt?: number): ObservedCodexNativeQueueStatus {
   return { sessionId, threadId, state: 'ready', items: [], goal: { objective, status, ...(codexCreatedAt !== undefined ? { codexCreatedAt } : {}) } };
+}
+function linkedGoalStatus(source: TeamSourceLink, objective: string,
+  status: NonNullable<ObservedCodexNativeQueueStatus['goal']>['status']): ObservedCodexNativeQueueStatus {
+  return { sessionId: source.sessionId, threadId: source.threadId, state: 'ready', items: [],
+    goal: { objective, status, ...(source.goalId ? { instanceId: source.goalId } : {}) } };
 }
 const roots: string[] = [];
 afterEach(() => { vi.useRealTimers(); for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -29,7 +34,12 @@ async function setup(reverse = false, onIdle?: () => void,
   validateSource?: (workspaceId: string, source: TeamSourceLink, goal: string) => Promise<boolean>,
   editSource?: (workspaceId: string, source: TeamSourceLink, original: string, goal: string, sourceRevision: string,
     current: () => boolean) => Promise<'confirmed' | 'changed' | 'unknown'>,
-  readSource?: ConstructorParameters<typeof ObserveTeams>[7]) {
+  readSource?: ConstructorParameters<typeof ObserveTeams>[7],
+  controlSource?: ConstructorParameters<typeof ObserveTeams>[8],
+  withdrawSource?: ConstructorParameters<typeof ObserveTeams>[9],
+  syncCodexOrder?: ConstructorParameters<typeof ObserveTeams>[10],
+  handoffSource?: ConstructorParameters<typeof ObserveTeams>[11],
+  completedClaudeMove?: ConstructorParameters<typeof ObserveTeams>[12]) {
   const directory = mkdtempSync(path.join(tmpdir(), 'observe-team-'));
   roots.push(directory);
   const scope = vi.fn((id: string): string | undefined => id === workspaceId ? 'scope' : undefined);
@@ -43,7 +53,8 @@ async function setup(reverse = false, onIdle?: () => void,
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   const create = () => new ObserveTeams(dataRoot, scope, {
     ask, discover: async () => ({ runtimes: await discover() }),
-  }, () => ({ dataRoot, workspaces: [workspace] }), onIdle, validateSource, editSource, readSource);
+  }, () => ({ dataRoot, workspaces: [workspace] }), onIdle, validateSource, editSource, readSource, controlSource, withdrawSource, syncCodexOrder,
+  handoffSource, completedClaudeMove);
   const host = create();
   const supervisor = reverse ? agy : codex;
   const workers = [reverse ? codex : agy];
@@ -55,6 +66,60 @@ async function setup(reverse = false, onIdle?: () => void,
   const start = () => host.request({ action: 'start', workspaceId, goal: 'private goal', revision: 1 });
   const edit = (editPaths = ['sum.js']) => host.request({ action: 'start', workspaceId, goal: 'Fix sum', revision: 1, editPaths });
   return { host, create, ask, discover, scope, read, policy, submit, start, save, project, edit, dataRoot };
+}
+async function setupQueuedOrder(nativeIds: string[], syncCodexOrder?: ConstructorParameters<typeof ObserveTeams>[10],
+  sourceId: TeamSourceLink['sourceId'] = 'codex') {
+  const sessionId = 'order-sync-session', threadId = 'order-sync-thread';
+  const nativeText: Record<string, string> = { a: 'Linked prompt A', b: 'Linked prompt B', c: 'Linked prompt C', private: 'PRIVATE_NATIVE_QUEUE_TEXT' };
+  const status: ObservedCodexNativeQueueStatus = {
+    sessionId, threadId, state: 'ready',
+    ...(sourceId === 'codex' ? { revision: '1'.repeat(64), writeEnabled: true, reorderEnabled: true } : {}),
+    items: nativeIds.map(id => ({ id, text: nativeText[id] ?? `Native ${id}`, nonTextItems: 0, editable: true })),
+  };
+  const readSource = vi.fn(async () => status);
+  const validateSource = vi.fn(async () => true);
+  const env = await setup(false, undefined, validateSource, undefined, readSource, undefined, undefined, syncCodexOrder);
+  const initial = await env.policy();
+  await env.host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const items = [
+    { id: randomUUID(), goal: nativeText.a!, source: { sourceId, sessionId, threadId, itemId: 'a' } as TeamSourceLink },
+    { id: randomUUID(), goal: 'Unlinked team slot one' },
+    { id: randomUUID(), goal: nativeText.b!, source: { sourceId, sessionId, threadId, itemId: 'b' } as TeamSourceLink },
+    { id: randomUUID(), goal: 'Foreign Claude slot', source: { sourceId: 'claude-code', sessionId: 'foreign-session', threadId: 'foreign-thread', itemId: 'foreign' } as TeamSourceLink },
+    { id: randomUUID(), goal: nativeText.c!, source: { sourceId, sessionId, threadId, itemId: 'c' } as TeamSourceLink },
+    { id: randomUUID(), goal: 'Unlinked team slot two' },
+  ];
+  for (const item of items) await env.host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, ...item });
+  return { ...env, items, status, sessionId, threadId, readSource, validateSource };
+}
+function sourceInboxFixture(sessionId = 'inbox-session', threadId = 'inbox-thread') {
+  const createdAt = 1_700_000_401;
+  const status: ObservedCodexNativeQueueStatus = {
+    sessionId, threadId, state: 'ready',
+    goal: { status: 'active', objective: 'Current native goal', codexCreatedAt: createdAt },
+    items: [
+      { id: 'item-a', text: 'First pending prompt', nonTextItems: 0 },
+      { id: 'item-secret', text: 'PRIVATE_UNSELECTED_NATIVE_TEXT', nonTextItems: 0 },
+      { id: 'item-c', text: 'Last selected prompt', nonTextItems: 0 },
+    ],
+  };
+  const entries: TeamSourceImport[] = [
+    { id: randomUUID(), goal: 'Current native goal', source: { sourceId: 'codex', sessionId, threadId, codexCreatedAt: createdAt } },
+    { id: randomUUID(), goal: 'First pending prompt', source: { sourceId: 'codex', sessionId, threadId, itemId: 'item-a' } },
+    { id: randomUUID(), goal: 'Last selected prompt', source: { sourceId: 'codex', sessionId, threadId, itemId: 'item-c' } },
+  ];
+  return { createdAt, status, entries };
+}
+async function setupOutbound(target: TeamHandoffTarget, goal: string, handoffSource: NonNullable<ConstructorParameters<typeof ObserveTeams>[11]>,
+  readSource?: ConstructorParameters<typeof ObserveTeams>[7]) {
+  const env = await setup(false, undefined, async () => true, undefined, readSource, undefined, undefined, undefined, handoffSource);
+  const initial = await env.policy();
+  await env.host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const itemId = randomUUID();
+  await env.submit(initial.routeKey!, itemId, goal);
+  const before = await env.read();
+  const request = { action: 'handoffQueued', workspaceId, revision: before.revision, itemId, target, goal, sourceRevision: 'a'.repeat(64) } as const;
+  return { ...env, itemId, before, request, file: path.join(env.dataRoot, readdirSync(env.dataRoot)[0]!) };
 }
 const delegate = '{"action":"delegate","index":0,"text":"check"}';
 const final = '{"action":"final","text":"done"}';
@@ -445,6 +510,183 @@ it('requires the queue to be paused before changing any goal recipients', async 
     .rejects.toThrow('Pause the team queue');
   host.close();
   first.resolve(final);
+});
+
+it('changes only reviewed recipients in the paused queue and preserves the saved route and admission receipts', async () => {
+  const validateSource = vi.fn(async () => true);
+  const { host, ask, read, save, submit, create, dataRoot } = await setup(false, undefined, validateSource);
+  const source = { sourceId: 'codex', sessionId: 'watched-session', threadId: 'watched-thread', itemId: 'watched-item' } as const;
+  const ids = Array.from({ length: 3 }, () => randomUUID());
+  const paused = await host.request({ action: 'pauseQueue', workspaceId, revision: 1 });
+  for (const [index, id] of ids.entries()) {
+    const goal = `Queued goal ${index + 1}`;
+    if (index === 2) await host.request({ action: 'submit', workspaceId, routeKey: paused.routeKey!, id, goal, source });
+    else await submit(paused.routeKey!, id, goal);
+  }
+  const recipients = { supervisor: agy, workers: [codexWorker] };
+  const before = await save((await read()).revision, { ...recipients, defaultForObserve: true });
+  const stored = JSON.parse(statusFile(dataRoot));
+  validateSource.mockClear();
+  const result = await host.request({ action: 'applyQueueRecipients', workspaceId, revision: before.revision,
+    routeKey: before.routeKey!, itemIds: [ids[2]!, ids[0]!] });
+  const queue = before.queue!.map((item, index) => index === 1 ? item : { ...item, ...recipients });
+  expect(result).toMatchObject({ ...recipients, routeKey: before.routeKey, defaultForObserve: true, queuePaused: true,
+    queueRecipientReview: true, revision: before.revision + 1, runs: [] });
+  expect(result.queue).toEqual(queue);
+  expect(JSON.parse(statusFile(dataRoot))).toEqual({ ...stored, queue, revision: result.revision });
+  expect(validateSource).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  const receipt = await host.request({ action: 'receipt', workspaceId, routeKey: paused.routeKey!, id: ids[2]!, goal: queue[2]!.goal, source });
+  expect(receipt.admission).toEqual({ id: ids[2], state: 'accepted', verifiedRoute: paused.routeKey, source });
+  expect(receipt).not.toHaveProperty('queueRecipientReview');
+
+  host.close();
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(statusFile(dataRoot)), queueRecipientReview: false }));
+  const reopened = create();
+  expect(await reopened.request({ action: 'read', workspaceId })).toMatchObject({ queueRecipientReview: true, queue, revision: result.revision });
+  const inspection = await reopened.request({ action: 'inspectQueuedSource', workspaceId, itemId: ids[2]!, revision: result.revision });
+  expect(inspection).not.toHaveProperty('queueRecipientReview');
+  ask.mockResolvedValue(final);
+  await reopened.request({ action: 'resumeQueue', workspaceId, revision: result.revision });
+  await vi.waitFor(async () => expect(await reopened.request({ action: 'read', workspaceId })).toMatchObject({
+    queuePaused: true, queue: queue.slice(1), runs: [{ id: ids[0], status: 'completed', recipients }],
+  }));
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([agy]);
+  expect(statusFile(dataRoot)).not.toContain('queueRecipientReview');
+  reopened.close();
+});
+
+it('saves and expands recipients for only the reviewed goals in one paused revision', async () => {
+  const { host, ask, save, read, submit, policy, dataRoot } = await setup();
+  const initial = await save(1, { supervisor: codex, workers: [agy], defaultForObserve: true });
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const ids = [randomUUID(), randomUUID()];
+  for (const id of ids) await submit(initial.routeKey!, id, 'Keep the original goal text');
+  const before = await read();
+  const recipients = { supervisor: codex, workers: [agy, codexWorker] };
+  const stored = JSON.parse(statusFile(dataRoot));
+  const result = await host.request({ action: 'applyQueueRecipients', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, itemIds: [ids[1]!], policy: recipients });
+  const queue = [before.queue![0], { ...before.queue![1], ...recipients }];
+  expect(result).toMatchObject({ ...recipients, revision: before.revision + 1, queuePaused: true });
+  expect(result.queue).toEqual(queue);
+  expect(result.routeKey).not.toBe(initial.routeKey);
+  expect(await policy()).not.toHaveProperty('defaultForObserve');
+  expect(result).not.toHaveProperty('defaultForObserve');
+  const { defaultForObserve: _defaultForObserve, policyId, ...previous } = stored;
+  expect(JSON.parse(statusFile(dataRoot))).toEqual({ ...previous, ...recipients, queue, revision: result.revision, policyId: expect.any(String) });
+  expect(JSON.parse(statusFile(dataRoot)).policyId).not.toBe(policyId);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects stale, malformed or partly unchanged recipient selections without a partial save', async () => {
+  const { host, ask, discover, save, read, submit, dataRoot } = await setup();
+  const initial = await host.request({ action: 'pauseQueue', workspaceId, revision: 1 });
+  const first = randomUUID(), second = randomUUID();
+  const pending = await submit(initial.routeKey!, first, 'First goal');
+  const saved = await save(pending.revision, { supervisor: codex, workers: [agy, codexWorker] });
+  await submit(saved.routeKey!, second, 'Second goal');
+  const before = await read();
+  const stored = statusFile(dataRoot);
+  const request = { action: 'applyQueueRecipients' as const, workspaceId, revision: before.revision, routeKey: before.routeKey!, itemIds: [first] };
+  const invalid = [{ itemIds: [] }, { itemIds: [first, first] }, { itemIds: ['invalid'] }, { itemIds: [first, randomUUID()] },
+    { itemIds: [first, second], policy: { supervisor: codex, workers: [codexWorker, agy] } }, { revision: before.revision - 1 },
+    { routeKey: initial.routeKey }, { policy: undefined }, { revision: Number.MAX_SAFE_INTEGER }, { goal: 'Unexpected field' },
+    { policy: { supervisor: agy, workers: [codex], extra: true } }, { policy: { supervisor: agy, workers: [codex], defaultForObserve: 'yes' } },
+    { policy: { supervisor: { ...agy, extra: true }, workers: [codex] } }, { policy: { supervisor: agy, workers: [codex, codex] } }];
+  const probes = discover.mock.calls.length;
+  for (const override of invalid) await expect(host.request({ ...request, ...override } as ObserveTeamRequest)).rejects.toThrow();
+  expect(discover).toHaveBeenCalledTimes(probes);
+  const policy = { supervisor: agy, workers: [codex] };
+  discover.mockResolvedValueOnce([inventory[0]!, { ...inventory[1]!, quota: [{ scope: 'account', window: '5h', remainingPercent: 0 }] }]);
+  await expect(host.request({ ...request, policy })).rejects.toThrow('Team is unavailable');
+  await expect(host.request({ ...request, policy: { ...policy, workers: [{ id: 'missing', model: 'missing' }] } }))
+    .rejects.toThrow('Invalid team selection');
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects a concurrent queue change while discovering the new recipients', async () => {
+  const { host, ask, read, discover, dataRoot } = await setup();
+  const paused = await host.request({ action: 'pauseQueue', workspaceId, revision: 1 });
+  const before = await host.request({ action: 'enqueue', workspaceId, revision: paused.revision, goal: 'Original goal' });
+  const itemId = before.queue![0]!.id;
+  const probe = deferredReply<TeamRuntime[]>();
+  discover.mockReturnValueOnce(probe.promise);
+  const migration = host.request({ action: 'applyQueueRecipients', workspaceId, revision: before.revision, routeKey: before.routeKey!,
+    itemIds: [itemId], policy: { supervisor: agy, workers: [codex] } });
+  const rejection = expect(migration).rejects.toThrow('Team changed');
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+  const edited = await host.request({ action: 'editQueued', workspaceId, revision: before.revision, itemId, goal: 'Concurrent edit' });
+  const stored = statusFile(dataRoot);
+  probe.resolve(inventory);
+  await rejection;
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(await read()).toMatchObject({ revision: edited.revision, routeKey: before.routeKey, supervisor: codex, queue: edited.queue });
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects recipient changes during an active Team run even with its waiting queue paused', async () => {
+  const { host, ask, discover } = await setup();
+  const answer = deferredReply();
+  ask.mockReturnValue(answer.promise);
+  const running = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'Running goal' });
+  const queued = await host.request({ action: 'enqueue', workspaceId, revision: running.revision, goal: 'Waiting goal' });
+  const request = (revision: number) => ({ action: 'applyQueueRecipients' as const, workspaceId, revision, routeKey: queued.routeKey!,
+    itemIds: [queued.queue![0]!.id], policy: { supervisor: agy, workers: [codex] } });
+  const probes = discover.mock.calls.length;
+  await expect(host.request(request(queued.revision))).rejects.toThrow('Pause the team queue');
+  const paused = await host.request({ action: 'pauseQueue', workspaceId, revision: queued.revision });
+  await expect(host.request(request(paused.revision))).rejects.toThrow('wait for the current operation');
+  expect(discover).toHaveBeenCalledTimes(probes);
+  host.close();
+  answer.resolve(final);
+});
+
+it('rejects a source write that crosses recipient discovery or is already pending', async () => {
+  const acknowledgement = deferredReply<'changed'>();
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(() => acknowledgement.promise);
+  const { host, ask, discover, read, items, status, dataRoot } = await setupQueuedOrder(['a', 'b', 'c'], write);
+  const before = await read();
+  const stored = statusFile(dataRoot);
+  const request = { action: 'applyQueueRecipients' as const, workspaceId, revision: before.revision, routeKey: before.routeKey!,
+    itemIds: [items[0]!.id], policy: { supervisor: agy, workers: [codex] } };
+  const probe = deferredReply<TeamRuntime[]>();
+  discover.mockReturnValueOnce(probe.promise);
+  const migration = host.request(request);
+  const rejection = expect(migration).rejects.toThrow('Team changed');
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+  const reorder = host.request({ action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId: items[4]!.id, toItemId: items[0]!.id, sourceRevision: status.revision! });
+  await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  await expect(host.request(request)).rejects.toThrow('Wait for the source operation');
+  acknowledgement.resolve('changed');
+  await reorder;
+  probe.resolve(inventory);
+  await rejection;
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('preserves an unresolved handoff when reviewing different Team recipients', async () => {
+  const writer = vi.fn(async () => 'unknown' as const);
+  const target: TeamHandoffTarget = { sourceId: 'codex', sessionId: 'held-session', threadId: 'held-thread' };
+  const { host, ask, discover, request, file } = await setupOutbound(target, 'Awaiting a handoff receipt', writer);
+  const held = await host.request(request);
+  const stored = readFileSync(file, 'utf8');
+  const probes = discover.mock.calls.length;
+  await expect(host.request({ action: 'applyQueueRecipients', workspaceId, revision: held.revision, routeKey: held.routeKey!,
+    itemIds: [request.itemId], policy: { supervisor: agy, workers: [codex] } })).rejects.toThrow('Review the queued handoff first');
+  expect(readFileSync(file, 'utf8')).toBe(stored);
+  expect(discover).toHaveBeenCalledTimes(probes);
+  expect(writer).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
 });
 
 it('restores pending goals paused and leaves an interrupted delivery out of the queue', async () => {
@@ -1462,7 +1704,7 @@ it('inspects only queued identities from the selected source session with a sing
   const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'observed-session', threadId: 'native-thread', itemId: 'selected' };
   const ready: ObservedCodexNativeQueueStatus = {
     sessionId: source.sessionId, threadId: source.threadId, state: 'ready', revision: 'c'.repeat(64), writeEnabled: true,
-    goal: { status: 'paused', objective: 'Hidden paused objective' },
+    goal: { status: 'paused', objective: 'Previously approved goal' },
     items: [
       { id: 'selected', text: '  Latest source text  ', nonTextItems: 0, editable: true },
       { id: 'matching', text: 'Unchanged linked prompt', nonTextItems: 0 },
@@ -1500,7 +1742,7 @@ it('inspects only queued identities from the selected source session with a sing
   const discoveryCount = discover.mock.calls.length;
   const validationCount = validateSource.mock.calls.length;
   const reply = await cold.request({ action: 'inspectQueuedSource', workspaceId, revision: queued.revision, itemId: selected });
-  const { sourceLinks: _sourceLinks, ...view } = await cold.request({ action: 'policy', workspaceId });
+  const { sourceLinks: _sourceLinks, sourceInbox: _sourceInbox, ...view } = await cold.request({ action: 'policy', workspaceId });
   expect(reply).toEqual({ ...view, queuedSources: [
     { itemId: selected, state: 'updated', text: 'Latest source text' },
     { itemId: matching, state: 'matches' },
@@ -1524,7 +1766,7 @@ it('requires exact Antigravity goal identity and withholds unavailable source re
   const source: TeamSourceLink = { sourceId: 'antigravity', sessionId: 'observed-goal', threadId: 'current-cascade', goalId: 'a'.repeat(64) };
   const ready: ObservedCodexNativeQueueStatus = {
     sessionId: source.sessionId, threadId: source.threadId, state: 'ready', items: [],
-    goal: { status: 'paused', instanceId: source.goalId, objective: 'Private paused objective' },
+    goal: { status: 'cancelled', instanceId: source.goalId, objective: 'Approved goal' },
   };
   const nativeRead = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[7]>>(async () => ready);
   const { host, read, policy } = await setup(false, undefined, async () => true, undefined, nativeRead);
@@ -1534,7 +1776,7 @@ it('requires exact Antigravity goal identity and withholds unavailable source re
   await host.request({ action: 'submit', workspaceId, id: itemId, source, goal: 'Approved goal', routeKey: routing.routeKey! });
   const queued = await read();
   const request = { action: 'inspectQueuedSource', workspaceId, revision: queued.revision, itemId } as const;
-  await expect(host.request(request)).resolves.toMatchObject({ queuedSources: [{ itemId, state: 'paused' }] });
+  await expect(host.request(request)).resolves.toMatchObject({ queuedSources: [{ itemId, state: 'cancelled' }] });
   nativeRead.mockResolvedValueOnce({ ...ready, goal: { status: 'paused', instanceId: 'b'.repeat(64), objective: 'Replacement objective' } });
   await expect(host.request(request)).resolves.toMatchObject({ queuedSources: [{ itemId, state: 'changed' }] });
   nativeRead.mockResolvedValueOnce({ ...ready, goal: undefined }).mockResolvedValueOnce({ ...ready, threadId: 'wrong-cascade' })
@@ -1544,6 +1786,31 @@ it('requires exact Antigravity goal identity and withholds unavailable source re
     expect(result.queuedSources).toEqual([{ itemId, state: 'unavailable' }]);
   }
   expect(await read()).toEqual(queued);
+  host.close();
+});
+
+it.each([
+  ['codex', 'usageLimited'],
+  ['codex', 'budgetLimited'],
+  ['codex', 'complete'],
+  ['claude-code', 'blocked'],
+  ['antigravity', 'cancelled'],
+] as const)('projects exact %s native goal state %s when inspecting queued source', async (sourceId, goalState) => {
+  const source: TeamSourceLink = {
+    sourceId, sessionId: `inspect-${sourceId}-${goalState}`, threadId: `thread-${sourceId}-${goalState}`,
+    ...(sourceId === 'antigravity' ? { goalId: 'e'.repeat(64) } : {}),
+  };
+  const goal = `A matching ${sourceId} objective`;
+  const nativeRead = vi.fn(async () => linkedGoalStatus(source, goal, goalState));
+  const { host, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  const queued = await read();
+  const result = await host.request({ action: 'inspectQueuedSource', workspaceId, revision: queued.revision, itemId: id });
+  expect(result.queuedSources).toEqual([{ itemId: id, state: goalState }]);
+  expect((await read()).queue).toEqual(queued.queue);
   host.close();
 });
 
@@ -1773,6 +2040,499 @@ it('aborts an in-flight linked CLI call when the source changes at the five seco
   }
 });
 
+it.each(['usageLimited', 'budgetLimited'] as const)('holds a linked Codex reply while the exact native goal is %s', async limit => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: `session-${limit}`, threadId: `thread-${limit}` };
+  const goal = `Keep the ${limit} source goal held`;
+  const createdAt = 1_700_000_201;
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt);
+  const readSource = vi.fn(async () => native);
+  const controlSource = vi.fn(async () => 'confirmed' as const);
+  const validateSource = vi.fn(async () => native.goal?.status === 'active');
+  const { host, ask, policy, read } = await setup(false, undefined, validateSource, undefined, readSource, controlSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, limit, createdAt);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({
+      id, source, goal, status: 'paused', sourcePaused: true, sourceLimit: limit,
+    }));
+    const held = await read();
+    await expect(host.request({ action: 'resume', workspaceId, runId: id, revision: held.revision })).rejects.toThrow();
+    await expect(host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'resume',
+      sourceRevision: 'a'.repeat(64), revision: held.revision })).rejects.toThrow();
+    expect(controlSource).not.toHaveBeenCalled();
+    pending.resolve(final);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourceLimit: limit }));
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt);
+    const beforeResume = await read();
+    await host.request({ action: 'resume', workspaceId, runId: id, revision: beforeResume.revision });
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'completed' }));
+    expect((await read()).runs[0]).not.toHaveProperty('sourceLimit');
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    pending.resolve(final);
+  }
+});
+
+it('interrupts a limited Codex hold if the native goal completes after the supervisor reply returns', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-limit-terminal', threadId: 'thread-limit-terminal' };
+  const goal = 'Hold the reply until the limited goal completes';
+  const createdAt = 1_700_000_202;
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt);
+  const readSource = vi.fn(async () => native);
+  const validateSource = vi.fn(async () => native.goal?.status === 'active');
+  const { host, ask, policy, read } = await setup(false, undefined, validateSource, undefined, readSource);
+  const reply = deferredReply();
+  ask.mockReturnValueOnce(reply.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: 'Follower after limited goal' });
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, 'usageLimited', createdAt);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourceLimit: 'usageLimited' }));
+    reply.resolve(delegate);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourceLimit: 'usageLimited' }));
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, 'complete', createdAt);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({
+      id, status: 'interrupted', sourceChanged: true, sourceOutcome: 'complete',
+    }));
+    expect((await read()).queue).toHaveLength(1);
+    expect((await read()).queue?.[0]?.goal).toBe('Follower after limited goal');
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    reply.resolve(final);
+  }
+});
+
+it.each([
+  ['codex', 'complete'],
+  ['claude-code', 'blocked'],
+  ['antigravity', 'cancelled'],
+] as const)('interrupts an exact %s goal on terminal native status %s without consuming its reply', async (sourceId, terminal) => {
+  const source: TeamSourceLink = {
+    sourceId, sessionId: `session-terminal-${sourceId}`, threadId: `thread-terminal-${sourceId}`,
+    ...(sourceId === 'antigravity' ? { goalId: 'b'.repeat(64) } : {}),
+  };
+  const goal = `Exact ${sourceId} goal before ${terminal}`;
+  let native = linkedGoalStatus(source, goal, 'active');
+  const readSource = vi.fn(async () => native);
+  const validateSource = vi.fn(async () => native.goal?.status === 'active');
+  const { host, ask, policy, read } = await setup(false, undefined, validateSource, undefined, readSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: 'Follower remains queued' });
+    native = linkedGoalStatus(source, goal, terminal);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(ask.mock.calls[0]?.[2].aborted).toBe(true));
+    expect(ask).toHaveBeenCalledTimes(1);
+    pending.resolve(final);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({
+      id, source, goal, status: 'interrupted', sourceChanged: true, sourceOutcome: terminal,
+    }));
+    expect((await read()).queue).toHaveLength(1);
+    expect((await read()).queue?.[0]?.goal).toBe('Follower remains queued');
+    expect(ask).toHaveBeenCalledTimes(1);
+    const snapshot = await read();
+    await expect(host.request({ action: 'recoverGoal', workspaceId, runId: id, revision: snapshot.revision })).rejects.toThrow();
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    pending.resolve(final);
+  }
+});
+
+it.each([
+  ['Codex text replacement', 'codex', 'complete', 'Replacement objective', undefined],
+  ['Antigravity goal ID replacement', 'antigravity', 'cancelled', 'Same exact objective', 'c'.repeat(64)],
+] as const)('does not attribute %s as an original source outcome', async (_case, sourceId, terminal, currentText, replacementGoalId) => {
+  const source: TeamSourceLink = {
+    sourceId, sessionId: `session-replaced-${sourceId}`, threadId: `thread-replaced-${sourceId}`,
+    ...(sourceId === 'antigravity' ? { goalId: 'd'.repeat(64) } : {}),
+  };
+  const goal = 'Same exact objective';
+  let native = linkedGoalStatus(source, goal, 'active');
+  const readSource = vi.fn(async () => native);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, readSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    const replacement = sourceId === 'antigravity'
+      ? { ...linkedGoalStatus(source, currentText, terminal), goal: { ...linkedGoalStatus(source, currentText, terminal).goal!, instanceId: replacementGoalId! } }
+      : linkedGoalStatus(source, currentText, terminal);
+    native = replacement;
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(ask.mock.calls[0]?.[2].aborted).toBe(true));
+    pending.resolve(final);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'interrupted', sourceChanged: true }));
+    const interrupted = (await read()).runs[0]!;
+    expect(interrupted).not.toHaveProperty('sourceOutcome');
+    expect(interrupted.goal).toBe(goal);
+    if (currentText !== goal) expect(JSON.stringify(interrupted)).not.toContain(currentText);
+    if (replacementGoalId) expect(JSON.stringify(interrupted)).not.toContain(replacementGoalId);
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    pending.resolve(final);
+  }
+});
+
+it('does not attribute a terminal snapshot returned after the workspace scope changed', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-stale-scope', threadId: 'thread-stale-scope' };
+  const goal = 'Keep a stale scope from claiming a source outcome';
+  const native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_304);
+  const terminal = codexGoalStatus(source.sessionId, source.threadId, goal, 'complete', 1_700_000_304);
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  let holdNextRead = false;
+  const readSource = vi.fn(async () => {
+    if (holdNextRead) { holdNextRead = false; return pendingRead.promise; }
+    return native;
+  });
+  const { host, ask, scope, policy } = await setup(false, undefined, async () => true, undefined, readSource);
+  const pendingAsk = deferredReply();
+  ask.mockReturnValueOnce(pendingAsk.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    holdNextRead = true;
+    const countBefore = readSource.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(readSource.mock.calls.length).toBeGreaterThan(countBefore));
+    scope.mockReturnValue('stale scope');
+    pendingRead.resolve(terminal);
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingAsk.resolve(final);
+    await vi.waitFor(() => expect(host.isBusy).toBe(false));
+    scope.mockReturnValue('scope');
+    const run = (await host.request({ action: 'read', workspaceId })).runs[0]!;
+    expect(run).not.toHaveProperty('sourceOutcome');
+    expect(run).not.toHaveProperty('sourceChanged', true);
+    expect(run.status).toBe('failed');
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    pendingAsk.resolve(final);
+  }
+});
+
+it('pins a queued Codex goal to its creation timestamp through promotion and receipt verification', async () => {
+  const createdAt = 1_700_000_302;
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-queue-timestamp', threadId: 'thread-queue-timestamp', codexCreatedAt: createdAt };
+  const goal = 'A timestamp-pinned queued goal';
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt);
+  const validateSource = vi.fn(async (_workspace: string, candidate: TeamSourceLink, text: string) =>
+    candidate.codexCreatedAt === native.goal?.codexCreatedAt && native.goal?.status === 'active' && text === goal);
+  const { host, ask, policy } = await setup(false, undefined, validateSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  const accepted = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  const receipt = (candidate: TeamSourceLink) => host.request({ action: 'receipt', workspaceId, routeKey: initial.routeKey!, id, goal, source: candidate });
+  expect((await receipt(source)).admission).toEqual({ id, state: 'accepted', verifiedRoute: initial.routeKey, source });
+  expect(await receipt({ ...source, codexCreatedAt: createdAt + 1 })).not.toHaveProperty('admission');
+  native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt + 1);
+  const held = await host.request({ action: 'resumeQueue', workspaceId, revision: accepted.revision });
+  expect(held).toMatchObject({ queuePaused: true, queue: [{ id, source, goal }], runs: [] });
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects overlapping legacy and stamped links for one queued Codex goal', async () => {
+  const legacy: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-overlap-stamp', threadId: 'thread-overlap-stamp' };
+  const stamped: TeamSourceLink = { ...legacy, codexCreatedAt: 1_700_000_303 };
+  const validateSource = vi.fn(async () => true);
+  const { host, ask, policy, read } = await setup(false, undefined, validateSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const firstId = randomUUID(), secondId = randomUUID();
+  const first = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: firstId,
+    goal: 'One Codex goal link', source: legacy });
+  const overlapping = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: secondId,
+    goal: 'One Codex goal link', source: stamped });
+  expect(first.admission).toEqual({ id: firstId, state: 'accepted', source: legacy });
+  expect(overlapping.admission).toEqual({ id: secondId, state: 'rejected' });
+  expect((await read()).queue).toMatchObject([{ id: firstId, source: legacy, goal: 'One Codex goal link' }]);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['codex', 'antigravity'] as const)('withdraws a paused linked %s prompt in place after native confirmation', async sourceId => {
+  const source: TeamSourceLink = { sourceId, sessionId: `session-withdraw-${sourceId}`, threadId: `thread-withdraw-${sourceId}`, itemId: `native-${sourceId}` };
+  const goal = `Remove only this ${sourceId} prompt`;
+  const sourceRevision = 'a'.repeat(64);
+  const guardResults: boolean[] = [];
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async (
+    _workspace: string, _source: TeamSourceLink, _original: string, _revision: string, current: () => boolean,
+  ) => { guardResults.push(current()); return 'confirmed'; });
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID(), followerId = randomUUID(), tailId = randomUUID();
+  const admitted = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  expect(admitted.admission).toEqual({ id, state: 'accepted', source });
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: followerId, goal: 'First follower' });
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: tailId, goal: 'Second follower' });
+  const queued = await read();
+  expect(queued.queueSourceWithdrawal).toBe(true);
+  expect(await policy()).not.toHaveProperty('queueSourceWithdrawal');
+  const originalFollowers = queued.queue?.slice(1);
+  const withdrawn = await host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: id, sourceRevision });
+  expect(withdrawn).toMatchObject({ queuePaused: true, sourceWithdrawal: { itemId: id, outcome: 'confirmed' },
+    queue: originalFollowers });
+  expect(withdrawn.queue?.map(item => item.id)).toEqual([followerId, tailId]);
+  expect(guardResults).toEqual([true]);
+  expect(withdrawSource).toHaveBeenCalledExactlyOnceWith(workspaceId, source, goal, sourceRevision, expect.any(Function));
+  expect(await read()).not.toHaveProperty('sourceWithdrawal');
+  expect((await read()).queue).toEqual(originalFollowers);
+  expect((await host.request({ action: 'receipt', workspaceId, routeKey: initial.routeKey!, id, goal, source })).admission)
+    .toEqual({ id, state: 'accepted', verifiedRoute: initial.routeKey, source });
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['changed', 'unknown'] as const)('keeps a linked prompt queued when native withdrawal is %s', async outcome => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: `session-withdraw-${outcome}`, threadId: `thread-withdraw-${outcome}`, itemId: 'prompt' };
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async () => outcome);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Leave the source prompt untouched', source });
+  const before = await read();
+  const result = await host.request({ action: 'withdrawQueuedSource', workspaceId, revision: before.revision,
+    itemId: id, sourceRevision: 'b'.repeat(64) });
+  expect(result.sourceWithdrawal).toEqual({ itemId: id, outcome });
+  expect(result.queue).toEqual(before.queue);
+  expect(result.queuePaused).toBe(true);
+  expect((await read()).queue).toEqual(before.queue);
+  expect(await read()).not.toHaveProperty('sourceWithdrawal');
+  expect(withdrawSource).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each([
+  { sourceId: 'claude-code', itemId: 'claude-prompt' },
+  { sourceId: 'codex' },
+  { sourceId: 'antigravity', goalId: 'c'.repeat(64) },
+] as const)('rejects unsupported paired withdrawal target $sourceId', async unsupported => {
+  const source = { sourceId: unsupported.sourceId, sessionId: `session-unsupported-${unsupported.sourceId}`,
+    threadId: `thread-unsupported-${unsupported.sourceId}`, ...('itemId' in unsupported ? { itemId: unsupported.itemId } : {}),
+    ...('goalId' in unsupported ? { goalId: unsupported.goalId } : {}) } as TeamSourceLink;
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async () => 'confirmed');
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Unsupported paired source', source });
+  const queued = await read();
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: id, sourceRevision: 'c'.repeat(64) })).rejects.toThrow();
+  expect(withdrawSource).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(queued.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects malformed and stale source withdrawal requests before the paired callback', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-withdraw-invalid', threadId: 'thread-withdraw-invalid', itemId: 'prompt-invalid' };
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async () => 'confirmed');
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Withdrawal input validation', source });
+  const queued = await read();
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: id, sourceRevision: 'A'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision - 1,
+    itemId: id, sourceRevision: 'd'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: randomUUID(), sourceRevision: 'd'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: id, sourceRevision: 'd'.repeat(64), source } as ObserveTeamRequest)).rejects.toThrow();
+  expect(withdrawSource).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(queued.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('returns unknown after a confirmed withdrawal races with FIFO mutation and blocks competing source writes', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-withdraw-race', threadId: 'thread-withdraw-race', itemId: 'prompt-race' };
+  const deferred = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async () => deferred.promise);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID(), followerId = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Native prompt being withdrawn', source });
+  const follower = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: followerId, goal: 'Follower' });
+  const pending = host.request({ action: 'withdrawQueuedSource', workspaceId, revision: follower.revision,
+    itemId: id, sourceRevision: 'e'.repeat(64) });
+  await vi.waitFor(() => expect(withdrawSource).toHaveBeenCalledTimes(1));
+  await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: follower.revision,
+    itemId: id, sourceRevision: 'e'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ action: 'editQueuedCodexSource', workspaceId, revision: follower.revision,
+    itemId: id, sourceRevision: 'e'.repeat(64), goal: 'Competing edit' })).rejects.toThrow();
+  await expect(host.request({ action: 'resumeQueue', workspaceId, revision: follower.revision })).rejects.toThrow();
+  const reordered = await host.request({ action: 'reorderQueued', workspaceId, revision: follower.revision, itemIds: [followerId, id] });
+  deferred.resolve('confirmed');
+  const result = await pending;
+  expect(result.sourceWithdrawal).toEqual({ itemId: id, outcome: 'unknown' });
+  expect(result.queue).toEqual(reordered.queue);
+  expect(result.queue).toMatchObject([{ id: followerId, goal: 'Follower' }, { id, source, goal: 'Native prompt being withdrawn' }]);
+  expect(await read()).not.toHaveProperty('sourceWithdrawal');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['resume', 'stop', 'stop during a source read'] as const)('serializes same-session status reads and withdrawal before Team %s', async action => {
+  const goalSource: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-shared-source', threadId: 'thread-shared-source' };
+  const promptSource = { ...goalSource, itemId: 'different-native-prompt' };
+  const goal = 'Keep this consultation separate from the queued prompt';
+  const ready = codexGoalStatus(goalSource.sessionId, goalSource.threadId, goal, 'active', 1_700_000_120);
+  const statusRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const nativeWrite = deferredReply<'confirmed' | 'unknown'>();
+  const adapterReply = deferredReply();
+  let delayNextRead = false;
+  let writing = false;
+  const readSource = vi.fn(async () => {
+    if (writing) return undefined;
+    if (!delayNextRead) return ready;
+    delayNextRead = false;
+    return statusRead.promise;
+  });
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async (
+    _workspace, _source, _original, _revision, current,
+  ) => {
+    expect(current()).toBe(true);
+    writing = true;
+    try { return await nativeWrite.promise; }
+    finally { writing = false; }
+  });
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, readSource, undefined, withdrawSource);
+  const initial = await policy();
+  ask.mockReturnValueOnce(adapterReply.promise);
+  let pending: ReturnType<ObserveTeams['request']> | undefined;
+  vi.useFakeTimers();
+  try {
+    const runId = randomUUID(), itemId = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: runId, goal, source: goalSource });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await host.request({ action: 'pauseQueue', workspaceId, revision: (await read()).revision });
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: itemId, goal: 'Withdraw this queued prompt', source: promptSource });
+    const paused = await host.request({ action: 'pause', workspaceId, runId, revision: (await read()).revision });
+
+    const readsBeforeWatch = readSource.mock.calls.length;
+    delayNextRead = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readSource).toHaveBeenCalledTimes(readsBeforeWatch + 1);
+    expect(delayNextRead).toBe(false);
+    pending = host.request({ action: 'withdrawQueuedSource', workspaceId, revision: paused.revision, itemId, sourceRevision: '1'.repeat(64) });
+    expect(withdrawSource).not.toHaveBeenCalled();
+    await expect(host.request({ action: 'resume', workspaceId, runId, revision: paused.revision })).rejects.toThrow('Wait for the source check to finish');
+    if (action === 'stop during a source read') {
+      await host.request({ action: 'stop', workspaceId, runId });
+      const stopped = await pending;
+      expect(stopped).toMatchObject({ sourceWithdrawal: { itemId, outcome: 'unknown' },
+        queue: [{ id: itemId }], runs: [{ id: runId, status: 'stopped' }] });
+      await expect(host.request({ action: 'withdrawQueuedSource', workspaceId, revision: stopped.revision,
+        itemId, sourceRevision: '1'.repeat(64) })).rejects.toThrow('Wait for the source operation to finish');
+      expect(withdrawSource).not.toHaveBeenCalled();
+      return;
+    }
+    statusRead.resolve(ready);
+    await vi.waitFor(() => expect(withdrawSource).toHaveBeenCalledTimes(1));
+
+    const readsDuringWrite = readSource.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    adapterReply.resolve(final);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readSource).toHaveBeenCalledTimes(readsDuringWrite);
+    expect(ask.mock.calls[0]?.[2].aborted).toBe(false);
+    expect((await read()).runs[0]).toMatchObject({ id: runId, status: 'paused', steps: [{ status: 'running' }] });
+
+    if (action === 'stop') await host.request({ action: 'stop', workspaceId, runId });
+    nativeWrite.resolve('confirmed');
+    const result = await pending;
+    if (action === 'stop') {
+      expect(result).toMatchObject({ sourceWithdrawal: { itemId, outcome: 'unknown' },
+        queue: [{ id: itemId }], runs: [{ id: runId, status: 'stopped' }] });
+      expect(ask.mock.calls[0]?.[2].aborted).toBe(true);
+      expect(readSource).toHaveBeenCalledTimes(readsDuringWrite);
+    } else {
+      expect(result).toMatchObject({ sourceWithdrawal: { itemId, outcome: 'confirmed' },
+        queue: [], runs: [{ id: runId, status: 'paused' }] });
+      await host.request({ action: 'resume', workspaceId, runId, revision: result.revision });
+      await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id: runId, status: 'completed' }));
+    }
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally {
+    host.close();
+    statusRead.resolve(ready);
+    nativeWrite.resolve('unknown');
+    adapterReply.resolve(final);
+    await pending?.catch(() => undefined);
+  }
+});
+
+it('does not report confirmed withdrawal if workspace scope changes during the native callback', async () => {
+  const source: TeamSourceLink = { sourceId: 'antigravity', sessionId: 'session-withdraw-scope', threadId: 'thread-withdraw-scope', itemId: 'message-scope' };
+  const deferred = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const withdrawSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[9]>>(async () => deferred.promise);
+  const { host, scope, ask, policy, read } = await setup(false, undefined, async () => true, undefined, undefined, undefined, withdrawSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Antigravity prompt scope race', source });
+  const before = await read();
+  const pending = host.request({ action: 'withdrawQueuedSource', workspaceId, revision: before.revision, itemId: id,
+    sourceRevision: 'f'.repeat(64) });
+  await vi.waitFor(() => expect(withdrawSource).toHaveBeenCalledTimes(1));
+  scope.mockReturnValue('changed scope');
+  deferred.resolve('confirmed');
+  await expect(pending).rejects.toThrow('Workspace changed');
+  scope.mockReturnValue('scope');
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
 it('holds a linked Codex goal reply while its exact native goal is paused and resumes that reply once', async () => {
   const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-live-pause', threadId: 'thread-live-pause' };
   const goal = 'Review the live Codex goal';
@@ -1805,7 +2565,7 @@ it('holds a linked Codex goal reply while its exact native goal is paused and re
     await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourcePaused: true }));
     const parkedReads = readSource.mock.calls.length;
     await vi.advanceTimersByTimeAsync(15000);
-    expect(readSource.mock.calls.length).toBe(parkedReads);
+    expect(readSource.mock.calls.length).toBeGreaterThan(parkedReads);
     expect(ask).toHaveBeenCalledTimes(1);
 
     // Native Codex may resume by itself, but Extalia waits for the explicit team resume.
@@ -1892,6 +2652,1374 @@ it('keeps Stop final when a paused native Codex goal reply arrives late', async 
   }
 });
 
+it('confirms native Codex pause and resume around one held consultation reply without replaying the call', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-joint-control', threadId: 'thread-joint-control' };
+  const goal = 'Run one joint native and team pause';
+  const createdAt = 1_700_000_101, sourceRevision = '1'.repeat(64);
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', createdAt);
+  const readSource = vi.fn(async () => native);
+  const validateSource = vi.fn(async () => native.goal?.status === 'active');
+  const controlSource = vi.fn(async (_workspace: string, _source: TeamSourceLink, _goal: string, intent: 'pause' | 'resume',
+    _revision: string, _createdAt: number, current: () => boolean) => {
+    expect(current()).toBe(true);
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, intent === 'pause' ? 'paused' : 'active', createdAt);
+    return 'confirmed' as const;
+  });
+  const { host, ask, policy, read } = await setup(false, undefined, validateSource, undefined, readSource, controlSource);
+  const firstReply = deferredReply();
+  ask.mockReturnValueOnce(firstReply.promise).mockResolvedValueOnce('{"action":"result","text":"worker checked the goal"}').mockResolvedValueOnce(final);
+  const current = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    const accepted = await host.request({ action: 'submit', workspaceId, routeKey: current.routeKey!, id, goal, source });
+    expect((await read()).codexGoalControl).toBe(true);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+
+    const beforePause = await read();
+    const paused = await host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'pause',
+      sourceRevision, revision: beforePause.revision });
+    expect(paused).toMatchObject({ revision: beforePause.revision + 1, goalControl: { runId: id, intent: 'pause', outcome: 'confirmed' },
+      runs: [{ id, status: 'paused', sourcePaused: true }] });
+    expect(controlSource).toHaveBeenCalledExactlyOnceWith(workspaceId, source, goal, 'pause', sourceRevision, createdAt, expect.any(Function));
+    expect(await read()).not.toHaveProperty('goalControl');
+
+    firstReply.resolve(delegate);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourcePaused: true }));
+    expect(ask).toHaveBeenCalledTimes(1);
+    const beforeResume = await read();
+    const resumed = await host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'resume',
+      sourceRevision: '2'.repeat(64), revision: beforeResume.revision });
+    expect(resumed.goalControl).toEqual({ runId: id, intent: 'resume', outcome: 'confirmed' });
+    expect(readSource.mock.calls.length).toBeGreaterThan(1);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'completed' }));
+    expect(controlSource).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(ask.mock.calls.map(call => call[0])).toEqual([codex, agy, codex]);
+    expect(ask.mock.calls[2]?.[1]).toContain('worker checked the goal');
+    expect(accepted.admission?.state).toBe('accepted');
+  } finally {
+    firstReply.resolve(final);
+    host.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['changed', 'unknown'] as const)('keeps a joint Codex pause local when native control is %s', async outcome => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: `session-control-${outcome}`, threadId: `thread-control-${outcome}` };
+  const goal = 'Preserve a locally paused team';
+  const native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_102);
+  const readSource = vi.fn(async () => native);
+  const controlSource = vi.fn(async () => outcome);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, readSource, controlSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const current = await policy();
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: current.routeKey!, id, goal, source });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  const before = await read();
+  const reply = await host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'pause',
+    sourceRevision: '3'.repeat(64), revision: before.revision });
+  expect(reply.goalControl).toEqual({ runId: id, intent: 'pause', outcome });
+  expect(reply).toMatchObject({ runs: [{ id, status: 'paused' }] });
+  expect(await read()).not.toHaveProperty('goalControl');
+  expect(ask).toHaveBeenCalledTimes(1);
+  await host.request({ action: 'stop', workspaceId, runId: id });
+  pending.resolve(final);
+  host.close();
+});
+
+it('rejects unsupported or malformed Codex goal control before calling the native writer', async () => {
+  const source: TeamSourceLink = { sourceId: 'claude-code', sessionId: 'session-control-other', threadId: 'thread-control-other' };
+  const controlSource = vi.fn(async () => 'confirmed' as const);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined,
+    async () => linkedGoalStatus(source, 'A different provider goal', 'active'), controlSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'A different provider goal', source });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  const run = (await read()).runs[0]!;
+  await expect(host.request({ action: 'controlCodexGoal', workspaceId, runId: run.id, intent: 'pause',
+    sourceRevision: 'a'.repeat(64), revision: (await read()).revision })).rejects.toThrow();
+  await expect(host.request({ action: 'controlCodexGoal', workspaceId, runId: run.id, intent: 'pause',
+    sourceRevision: 'A'.repeat(64), revision: (await read()).revision })).rejects.toThrow();
+  await expect(host.request({ action: 'controlCodexGoal', workspaceId, runId: run.id, intent: 'pause',
+    sourceRevision: 'a'.repeat(64), revision: (await read()).revision, source } as ObserveTeamRequest)).rejects.toThrow();
+  expect(controlSource).not.toHaveBeenCalled();
+  await host.request({ action: 'stop', workspaceId, runId: run.id });
+  pending.resolve(final);
+  host.close();
+});
+
+it.each(['changed', 'unknown'] as const)('does not release a source-paused Team run when native resume is %s', async outcome => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: `session-resume-control-${outcome}`, threadId: `thread-resume-control-${outcome}` };
+  const goal = 'Keep native and Team resume joined';
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_103);
+  const readSource = vi.fn(async () => native);
+  const controlSource = vi.fn(async () => outcome);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => native.goal?.status === 'active', undefined,
+    readSource, controlSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  vi.useFakeTimers();
+  try {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, 'paused', 1_700_000_103);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourcePaused: true }));
+    const before = await read();
+    const reply = await host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'resume',
+      sourceRevision: '4'.repeat(64), revision: before.revision });
+    expect(reply.goalControl).toEqual({ runId: id, intent: 'resume', outcome });
+    expect((await read()).runs[0]).toMatchObject({ id, status: 'paused', sourcePaused: true });
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally {
+    host.close();
+    vi.useRealTimers();
+    pending.resolve(final);
+  }
+});
+
+it('invalidates a confirmed native pause when queued work changes during the native callback', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-control-queue', threadId: 'thread-control-queue' };
+  const goal = 'Pause before queuing another team goal';
+  const native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_104);
+  const readSource = vi.fn(async () => native);
+  const write = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const controlSource = vi.fn(async () => write.promise);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, readSource, controlSource);
+  const pendingAsk = deferredReply();
+  ask.mockReturnValueOnce(pendingAsk.promise);
+  const initial = await policy();
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  const before = await read();
+  const pendingControl = host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'pause',
+    sourceRevision: '5'.repeat(64), revision: before.revision });
+  await vi.waitFor(() => expect(controlSource).toHaveBeenCalledTimes(1));
+  await expect(host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'resume',
+    sourceRevision: '6'.repeat(64), revision: (await read()).revision })).rejects.toThrow();
+  await expect(host.request({ action: 'resume', workspaceId, runId: id, revision: (await read()).revision })).rejects.toThrow();
+  const queued = await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: 'Queued behind source pause' });
+  expect(queued.queue?.[0]).toMatchObject({ id: expect.any(String), goal: 'Queued behind source pause' });
+  write.resolve('confirmed');
+  const result = await pendingControl;
+  expect(result.goalControl).toEqual({ runId: id, intent: 'pause', outcome: 'unknown' });
+  expect(result).toMatchObject({ runs: [{ id, status: 'paused' }], queuePaused: false,
+    queue: [{ id: queued.queue?.[0]?.id, goal: 'Queued behind source pause' }] });
+  expect(ask).toHaveBeenCalledTimes(1);
+  await host.request({ action: 'stop', workspaceId, runId: id });
+  pendingAsk.resolve(final);
+  host.close();
+});
+
+it.each(['stop', 'scope'] as const)('discards native confirmation after a concurrent %s', async change => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: `session-control-${change}`, threadId: `thread-control-${change}` };
+  const goal = 'Guard a stale native pause result';
+  const native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_105);
+  const readSource = vi.fn(async () => native);
+  const write = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const controlSource = vi.fn(async () => write.promise);
+  const { host, ask, scope, policy, read } = await setup(false, undefined, async () => true, undefined, readSource, controlSource);
+  const pendingAsk = deferredReply();
+  ask.mockReturnValueOnce(pendingAsk.promise);
+  const initial = await policy();
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  const before = await read();
+  const pendingControl = host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'pause',
+    sourceRevision: '7'.repeat(64), revision: before.revision });
+  await vi.waitFor(() => expect(controlSource).toHaveBeenCalledTimes(1));
+  if (change === 'stop') await host.request({ action: 'stop', workspaceId, runId: id });
+  else scope.mockReturnValue('changed scope');
+  write.resolve('confirmed');
+  if (change === 'stop') {
+    const result = await pendingControl;
+    expect(result.goalControl).toEqual({ runId: id, intent: 'pause', outcome: 'unknown' });
+    expect(result.runs[0]).toMatchObject({ id, status: 'stopped' });
+    pendingAsk.resolve(final);
+    expect(ask).toHaveBeenCalledTimes(1);
+  } else {
+    await expect(pendingControl).rejects.toThrow('Workspace changed');
+  }
+  host.close();
+});
+
+it('does not persist a native control acknowledgement or grant after restart', async () => {
+  const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-control-restart', threadId: 'thread-control-restart' };
+  const goal = 'Native control is a one-shot acknowledgement';
+  let native = codexGoalStatus(source.sessionId, source.threadId, goal, 'active', 1_700_000_106);
+  const readSource = vi.fn(async () => native);
+  const controlSource = vi.fn(async (_workspace: string, _source: TeamSourceLink, _goal: string, intent: 'pause' | 'resume') => {
+    native = codexGoalStatus(source.sessionId, source.threadId, goal, intent === 'pause' ? 'paused' : 'active', 1_700_000_106);
+    return 'confirmed' as const;
+  });
+  const { host, create, ask, policy, read } = await setup(false, undefined, async () => native.goal?.status === 'active', undefined,
+    readSource, controlSource);
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const initial = await policy();
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal, source });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  const before = await read();
+  const result = await host.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'pause',
+    sourceRevision: '8'.repeat(64), revision: before.revision });
+  expect(result.goalControl).toEqual({ runId: id, intent: 'pause', outcome: 'confirmed' });
+  expect(await read()).not.toHaveProperty('goalControl');
+  host.close();
+  pending.resolve(final);
+  const reopened = create();
+  const recovered = await reopened.request({ action: 'read', workspaceId });
+  expect(recovered.runs[0]).toMatchObject({ id, status: 'interrupted' });
+  expect(recovered).not.toHaveProperty('goalControl');
+  expect(recovered.codexGoalControl).toBe(true);
+  await expect(reopened.request({ action: 'controlCodexGoal', workspaceId, runId: id, intent: 'resume',
+    sourceRevision: '9'.repeat(64), revision: recovered.revision })).rejects.toThrow();
+  expect(controlSource).toHaveBeenCalledTimes(1);
+  reopened.close();
+});
+
+it('syncs native order into linked Team slots without moving independent rows or persisting native text', async () => {
+  const nativeIds = ['b', 'private', 'c', 'a'];
+  const { host, ask, policy, read, items, dataRoot } = await setupQueuedOrder(nativeIds);
+  const before = await read();
+  expect(before.queueOrderSync).toBe(true);
+  expect(before).not.toHaveProperty('codexOrderSync');
+  expect(await policy()).not.toHaveProperty('queueOrderSync');
+  const expectedIds = [items[2]!.id, items[1]!.id, items[4]!.id, items[3]!.id, items[0]!.id, items[5]!.id];
+  const result = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toTeam', sourceItemIds: nativeIds });
+  expect(result).toMatchObject({ revision: before.revision + 1, queuePaused: true,
+    sourceOrder: { itemId: items[0]!.id, direction: 'toTeam', outcome: 'confirmed' } });
+  expect(result.queue?.map(item => item.id)).toEqual(expectedIds);
+  for (const itemId of expectedIds) expect(result.queue?.find(item => item.id === itemId)).toEqual(before.queue?.find(item => item.id === itemId));
+  expect((await read()).queue).toEqual(result.queue);
+  expect(await read()).not.toHaveProperty('sourceOrder');
+  const saved = readdirSync(dataRoot).map(file => readFileSync(path.join(dataRoot, file), 'utf8')).join('\n');
+  expect(saved).not.toContain('PRIVATE_NATIVE_QUEUE_TEXT');
+  expect(saved).not.toContain('private');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['codex', 'claude-code', 'antigravity'] as const)('resumes an aligned %s queue only after freshly verifying its followed order', async sourceId => {
+  const nativeIds = ['b', 'private', 'c', 'a'];
+  const writeOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+  const { host, ask, read, policy, items, dataRoot, readSource, validateSource } = await setupQueuedOrder(nativeIds, writeOrder, sourceId);
+  const before = await read();
+  expect(before.queueOrderFollow).toBe(true);
+  expect(await policy()).not.toHaveProperty('queueOrderFollow');
+  const aligned = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toTeam', sourceItemIds: nativeIds });
+  expect(aligned.queue?.map(item => item.id)).toEqual([2, 1, 4, 3, 0, 5].map(index => items[index]!.id));
+  expect(ask).not.toHaveBeenCalled();
+  readSource.mockClear();
+  validateSource.mockClear();
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  const anchor = items[2]!;
+  const resumed = await host.request({ action: 'resumeQueue', workspaceId, revision: aligned.revision, followOrderItemId: anchor.id });
+  expect(resumed.queuePaused).toBe(false);
+  expect(resumed.queue).toEqual(aligned.queue?.slice(1));
+  expect(resumed.runs[0]).toMatchObject({ id: anchor.id, goal: anchor.goal, source: anchor.source, recipients: { supervisor: codex, workers: [agy] } });
+  expect(readSource).toHaveBeenCalledExactlyOnceWith(workspaceId, anchor.source);
+  expect(validateSource).toHaveBeenNthCalledWith(1, workspaceId, anchor.source, anchor.goal);
+  expect(validateSource.mock.invocationCallOrder[0]).toBeLessThan(readSource.mock.invocationCallOrder[0]!);
+  expect(writeOrder).not.toHaveBeenCalled();
+  expect(statusFile(dataRoot)).not.toContain('queueOrderFollow');
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  host.close();
+  pending.resolve(final);
+});
+
+function statusFile(dataRoot: string) {
+  return readFileSync(path.join(dataRoot, readdirSync(dataRoot)[0]!), 'utf8');
+}
+
+it.each(['drifted', 'consumed', 'edited', 'partial', 'wrong session', 'read failed'] as const)(
+  'keeps the Team queue paused without a write when followed source order is %s', async change => {
+    const writeOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+    const { host, ask, read, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'private', 'b', 'c'], writeOrder);
+    const before = await read();
+    const stored = statusFile(dataRoot);
+    const fresh = structuredClone(status);
+    switch (change) {
+      case 'drifted': fresh.items.reverse(); break;
+      case 'consumed': fresh.items.pop(); break;
+      case 'edited': fresh.items[2]!.text = 'Edited after Team approval'; break;
+      case 'partial': fresh.truncated = true; break;
+      case 'wrong session': fresh.threadId = 'other-thread'; break;
+      case 'read failed': break;
+    }
+    if (change === 'read failed') readSource.mockRejectedValueOnce(new Error('Source offline'));
+    else readSource.mockResolvedValueOnce(fresh);
+    await expect(host.request({ action: 'resumeQueue', workspaceId, revision: before.revision, followOrderItemId: items[0]!.id }))
+      .rejects.toThrow('Followed queue order changed');
+    expect(await read()).toMatchObject({ queue: before.queue, queuePaused: true, revision: before.revision, runs: [] });
+    expect(statusFile(dataRoot)).toBe(stored);
+    expect(ask).not.toHaveBeenCalled();
+    expect(writeOrder).not.toHaveBeenCalled();
+    host.close();
+  });
+
+it('requires a current Team revision, the first linked prompt and retained recipients across its session', async () => {
+  const { host, ask, read, save, items, readSource, dataRoot } = await setupQueuedOrder(['a', 'b', 'c']);
+  const before = await read();
+  const request = { action: 'resumeQueue', workspaceId, revision: before.revision, followOrderItemId: items[0]!.id } as const;
+  await expect(host.request({ ...request, revision: before.revision - 1 })).rejects.toThrow('Team changed');
+  await expect(host.request({ ...request, followOrderItemId: undefined } as ObserveTeamRequest)).rejects.toThrow('Invalid followed queue order');
+  await expect(host.request({ action: 'resumeQueue', workspaceId, revision: before.revision,
+    followOrderId: items[0]!.id } as ObserveTeamRequest)).rejects.toThrow('Invalid queue resume');
+  for (const itemId of [randomUUID(), items[1]!.id, items[2]!.id, items[3]!.id])
+    await expect(host.request({ ...request, followOrderItemId: itemId })).rejects.toThrow('Followed queue order unavailable');
+  const changed = await save(before.revision, { supervisor: codex, workers: [codexWorker] });
+  const rebound = await host.request({ action: 'rebindQueued', workspaceId, revision: changed.revision, itemId: items[0]!.id });
+  const stored = statusFile(dataRoot);
+  await expect(host.request({ ...request, revision: rebound.revision })).rejects.toThrow('Followed queue order unavailable');
+  expect(readSource).not.toHaveBeenCalled();
+  expect(await read()).toMatchObject({ queue: rebound.queue, queuePaused: true, revision: rebound.revision, runs: [] });
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['Team revision', 'workspace scope', 'source reservation', 'host lifecycle'] as const)('discards a followed order after a change of %s', async change => {
+  const { host, create, ask, read, scope, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'b', 'c']);
+  const before = await read();
+  const fresh = deferredReply<ObservedCodexNativeQueueStatus>();
+  readSource.mockReturnValueOnce(fresh.promise);
+  const pending = host.request({ action: 'resumeQueue', workspaceId, revision: before.revision, followOrderItemId: items[0]!.id });
+  await vi.waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+  const concurrent = change === 'Team revision'
+    ? await host.request({ action: 'enqueue', workspaceId, revision: before.revision, goal: 'New independent prompt' }) : before;
+  if (change === 'workspace scope') scope.mockReturnValue('changed scope');
+  if (change === 'host lifecycle') host.close();
+  if (change === 'source reservation') {
+    const unchanged = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+      itemId: items[0]!.id, direction: 'toTeam', sourceItemIds: ['a', 'b', 'c'] });
+    expect(unchanged.sourceOrder?.outcome).toBe('changed');
+    expect(unchanged.revision).toBe(before.revision);
+  }
+  const stored = statusFile(dataRoot);
+  fresh.resolve(status);
+  await expect(pending).rejects.toThrow(change === 'Team revision' || change === 'source reservation' ? 'Team changed' : 'Workspace changed');
+  scope.mockReturnValue('scope');
+  const settled = change === 'host lifecycle' ? create() : host;
+  expect(await settled.request({ action: 'read', workspaceId }))
+    .toMatchObject({ queue: concurrent.queue, queuePaused: true, revision: concurrent.revision, runs: [] });
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(ask).not.toHaveBeenCalled();
+  settled.close();
+});
+
+it('syncs Team order into Codex with the reviewed native revision and keeps the queue paused', async () => {
+  const nativeIds = ['b', 'private', 'a', 'c'];
+  const guards: boolean[] = [];
+  const syncCodexOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async (
+    _workspace: string, _source: TeamSourceLink, itemIds: string[], sourceRevision: string, current: () => boolean,
+  ) => { guards.push(current()); expect(sourceRevision).toBe('1'.repeat(64)); expect(itemIds).toEqual(['a', 'private', 'b', 'c']); return 'confirmed'; });
+  const { host, ask, read, items, status } = await setupQueuedOrder(nativeIds, syncCodexOrder);
+  const before = await read();
+  expect(before.codexOrderSync).toBe(true);
+  const result = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: status.revision });
+  expect(result).toMatchObject({ revision: before.revision + 1, queuePaused: true,
+    sourceOrder: { itemId: items[0]!.id, direction: 'toCodex', outcome: 'confirmed' }, queue: before.queue });
+  expect(syncCodexOrder).toHaveBeenCalledExactlyOnceWith(workspaceId, items[0]!.source, ['a', 'private', 'b', 'c'], status.revision, expect.any(Function));
+  expect(guards).toEqual([true]);
+  expect(await read()).not.toHaveProperty('sourceOrder');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['changed', 'unknown'] as const)('does not alter or retry Team order when Codex write is %s', async outcome => {
+  const nativeIds = ['b', 'private', 'a', 'c'];
+  const syncCodexOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => outcome);
+  const { host, ask, read, items } = await setupQueuedOrder(nativeIds, syncCodexOrder);
+  const before = await read();
+  const result = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: '1'.repeat(64) });
+  expect(result.sourceOrder).toEqual({ itemId: items[0]!.id, direction: 'toCodex', outcome });
+  expect(result.revision).toBe(before.revision);
+  expect(result.queue).toEqual(before.queue);
+  expect(result.queuePaused).toBe(true);
+  expect(syncCodexOrder).toHaveBeenCalledTimes(1);
+  expect(await read()).not.toHaveProperty('sourceOrder');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects stale, malformed, or incomplete paired order requests before writing Codex order', async () => {
+  const nativeIds = ['b', 'private', 'a', 'c'];
+  const syncCodexOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+  const { host, ask, read, items } = await setupQueuedOrder(nativeIds, syncCodexOrder);
+  const before = await read();
+  const request = { action: 'syncQueuedOrder', workspaceId, revision: before.revision, itemId: items[0]!.id,
+    direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: '1'.repeat(64) } as const;
+  await expect(host.request({ ...request, sourceRevision: undefined } as ObserveTeamRequest)).rejects.toThrow();
+  await expect(host.request({ ...request, sourceRevision: 'A'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ ...request, revision: before.revision - 1 })).rejects.toThrow();
+  await expect(host.request({ ...request, sourceItemIds: ['b', 'private', 'a', 'a'] })).rejects.toThrow();
+  await expect(host.request({ ...request, itemId: items[2]!.id })).rejects.toThrow();
+  await expect(host.request({ ...request, direction: 'toTeam', sourceRevision: '1'.repeat(64) })).rejects.toThrow();
+  expect(syncCodexOrder).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('returns unknown when Team order changes during the native Codex reorder and blocks competing writes', async () => {
+  const nativeIds = ['b', 'private', 'a', 'c'];
+  const deferred = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const syncCodexOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => deferred.promise);
+  const { host, ask, read, items } = await setupQueuedOrder(nativeIds, syncCodexOrder);
+  const before = await read();
+  const pending = host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: '1'.repeat(64) });
+  await vi.waitFor(() => expect(syncCodexOrder).toHaveBeenCalledTimes(1));
+  await expect(host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: '1'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ action: 'resumeQueue', workspaceId, revision: before.revision })).rejects.toThrow();
+  const reordered = await host.request({ action: 'reorderQueued', workspaceId, revision: before.revision,
+    itemIds: [...before.queue!].reverse().map(item => item.id) });
+  deferred.resolve('confirmed');
+  const result = await pending;
+  expect(result.sourceOrder).toEqual({ itemId: items[0]!.id, direction: 'toCodex', outcome: 'unknown' });
+  expect(result.queue).toEqual(reordered.queue);
+  expect(result.queuePaused).toBe(true);
+  expect(await read()).not.toHaveProperty('sourceOrder');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('commits both linked permutations only after Codex confirms, using the first source link and the dragged Team ID', async () => {
+  const acknowledgement = deferredReply<'confirmed'>();
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(() => acknowledgement.promise);
+  const { host, create, ask, read, policy, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'private', 'b', 'c'], write);
+  const before = await read();
+  const stored = statusFile(dataRoot);
+  expect(before.queueLinkedReorder).toBe(true);
+  expect(await policy()).not.toHaveProperty('queueLinkedReorder');
+  const request = { action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId: items[4]!.id, toItemId: items[0]!.id, sourceRevision: status.revision! } as const;
+  const pending = host.request(request);
+  await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(readSource).toHaveBeenCalledExactlyOnceWith(workspaceId, items[0]!.source);
+  expect(write).toHaveBeenCalledExactlyOnceWith(workspaceId, items[0]!.source, ['c', 'private', 'a', 'b'], status.revision, expect.any(Function));
+  expect(write.mock.calls[0]![4]()).toBe(true);
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect((await read()).queue).toEqual(before.queue);
+  acknowledgement.resolve('confirmed');
+  const result = await pending;
+  const queue = [4, 1, 0, 3, 2, 5].map(index => before.queue![index]!);
+  expect(result).toMatchObject({ revision: before.revision + 1, queuePaused: true, routeKey: before.routeKey, queue,
+    sourceOrder: { itemId: request.itemId, direction: 'toCodex', outcome: 'confirmed' } });
+  expect(statusFile(dataRoot)).not.toMatch(/queueLinkedReorder|sourceOrder|PRIVATE_NATIVE_QUEUE_TEXT/);
+  await expect(host.request(request)).rejects.toThrow('Team changed');
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+  const reopened = create();
+  const saved = await reopened.request({ action: 'read', workspaceId });
+  expect(saved).toMatchObject({ queue, queuePaused: true, revision: result.revision });
+  expect(saved).not.toHaveProperty('sourceOrder');
+  reopened.close();
+});
+
+it('strips a stored linked reorder capability and requires a paused queue with an available writer', async () => {
+  const { host, scope, read, items, status, dataRoot, readSource, ask, discover } = await setupQueuedOrder(['a', 'b', 'c']);
+  const before = await read();
+  const request = { action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId: items[2]!.id, toItemId: items[0]!.id, sourceRevision: status.revision! } as const;
+  expect(before).not.toHaveProperty('queueLinkedReorder');
+  await expect(host.request(request)).rejects.toThrow('Linked Codex queue reorder unavailable');
+  expect(readSource).not.toHaveBeenCalled();
+  host.close();
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(statusFile(dataRoot)), queueLinkedReorder: true }));
+  const reopened = new ObserveTeams(dataRoot, scope, { ask, discover: async () => ({ runtimes: await discover() }) });
+  expect(await reopened.request({ action: 'read', workspaceId })).not.toHaveProperty('queueLinkedReorder');
+  await reopened.request({ action: 'pauseQueue', workspaceId, revision: before.revision });
+  expect(statusFile(dataRoot)).not.toContain('queueLinkedReorder');
+  reopened.close();
+
+  const unpaused = await setup();
+  const current = await unpaused.read();
+  await expect(unpaused.host.request({ ...request, revision: current.revision })).rejects.toThrow('Pause the team queue');
+  unpaused.host.close();
+});
+
+it('rejects malformed, stale, and unrelated linked reorder requests before reading or writing Codex', async () => {
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+  const { host, create, ask, read, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'b', 'c'], write);
+  const before = await read();
+  const request = { action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId: items[2]!.id, toItemId: items[0]!.id, sourceRevision: status.revision! } as const;
+  const { sourceRevision: _sourceRevision, ...incomplete } = request;
+  const unexpected = { ...request, sourceItemIds: ['a', 'b', 'c'] };
+  const stored = statusFile(dataRoot);
+  for (const invalid of [incomplete as ObserveTeamRequest, unexpected, { ...request, toItemId: 'b' },
+    { ...request, toItemId: request.itemId }, { ...request, sourceRevision: 'A'.repeat(64) }, { ...request, revision: Number.MAX_SAFE_INTEGER }])
+    await expect(host.request(invalid)).rejects.toThrow('Invalid linked queue reorder review');
+  await expect(host.request({ ...request, revision: before.revision - 1 })).rejects.toThrow('Team changed');
+  for (const toItemId of [randomUUID(), items[1]!.id, items[3]!.id])
+    await expect(host.request({ ...request, toItemId })).rejects.toThrow('Linked Codex queue reorder unavailable');
+  expect(statusFile(dataRoot)).toBe(stored);
+  host.close();
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  const reserved = JSON.stringify({ ...JSON.parse(stored), queueHandoff: { itemId: items[1]!.id,
+    target: { sourceId: 'codex', sessionId: status.sessionId, threadId: status.threadId } } });
+  writeFileSync(file, reserved);
+  const reopened = create();
+  await expect(reopened.request(request)).rejects.toThrow('Review the queued handoff first');
+  expect(statusFile(dataRoot)).toBe(reserved);
+  expect(readSource).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  reopened.close();
+});
+
+it.each(['revision', 'reordered', 'consumed', 'read only', 'wrong thread', 'read failed'] as const)(
+  'leaves Team and Codex alone when fresh linked reorder evidence changed: %s', async change => {
+    const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+    const { host, ask, read, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'private', 'b', 'c'], write);
+    const before = await read();
+    const stored = statusFile(dataRoot);
+    const fresh = structuredClone(status);
+    switch (change) {
+      case 'revision': fresh.revision = '2'.repeat(64); break;
+      case 'reordered': fresh.items.reverse(); break;
+      case 'consumed': fresh.items.pop(); break;
+      case 'read only': fresh.reorderEnabled = false; break;
+      case 'wrong thread': fresh.threadId = 'other-thread'; break;
+      case 'read failed': break;
+    }
+    if (change === 'read failed') readSource.mockRejectedValueOnce(new Error('Source unavailable'));
+    else readSource.mockResolvedValueOnce(fresh);
+    const itemId = items[2]!.id;
+    const result = await host.request({ action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+      itemId, toItemId: items[4]!.id, sourceRevision: status.revision! });
+    expect(result).toMatchObject({ revision: before.revision, queuePaused: true, queue: before.queue,
+      sourceOrder: { itemId, direction: 'toCodex', outcome: 'changed' } });
+    expect(statusFile(dataRoot)).toBe(stored);
+    expect(write).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    host.close();
+  });
+
+it.each(['changed', 'unknown', 'lost acknowledgement'] as const)('does not save or retry the linked Team order when the Codex result is %s', async response => {
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => {
+    if (response === 'lost acknowledgement') throw new Error('Source disconnected');
+    return response;
+  });
+  const { host, ask, read, items, status, dataRoot } = await setupQueuedOrder(['a', 'b', 'c'], write);
+  const before = await read();
+  const stored = statusFile(dataRoot);
+  const itemId = items[2]!.id;
+  const result = await host.request({ action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId, toItemId: items[4]!.id, sourceRevision: status.revision! });
+  expect(result).toMatchObject({ revision: before.revision, queuePaused: true, queue: before.queue,
+    sourceOrder: { itemId, direction: 'toCodex', outcome: response === 'changed' ? 'changed' : 'unknown' } });
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(await read()).not.toHaveProperty('sourceOrder');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['fresh read', 'native confirmation'] as const)('preserves a concurrent Team edit during linked reorder %s and serializes source writes', async stage => {
+  const nativeRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const nativeWrite = deferredReply<'confirmed'>();
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(() => nativeWrite.promise);
+  const { host, ask, read, items, status, dataRoot, readSource } = await setupQueuedOrder(['a', 'b', 'c'], write);
+  if (stage === 'fresh read') readSource.mockReturnValueOnce(nativeRead.promise);
+  const before = await read();
+  const request = { action: 'reorderLinkedCodex', workspaceId, revision: before.revision,
+    itemId: items[2]!.id, toItemId: items[4]!.id, sourceRevision: status.revision! } as const;
+  const pending = host.request(request);
+  await vi.waitFor(() => expect(stage === 'fresh read' ? readSource : write).toHaveBeenCalledTimes(1));
+  await expect(host.request(request)).rejects.toThrow('Wait for the source operation');
+  await expect(host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision, itemId: items[0]!.id,
+    direction: 'toTeam', sourceItemIds: ['a', 'b', 'c'] })).rejects.toThrow('Wait for the source operation');
+  await expect(host.request({ action: 'resumeQueue', workspaceId, revision: before.revision })).rejects.toThrow('Wait for the source operation');
+  const concurrent = await host.request({ action: 'editQueued', workspaceId, revision: before.revision,
+    itemId: items[1]!.id, goal: 'Concurrent independent edit' });
+  const stored = statusFile(dataRoot);
+  if (stage === 'fresh read') nativeRead.resolve(status);
+  else {
+    expect(write.mock.calls[0]![4]()).toBe(false);
+    nativeWrite.resolve('confirmed');
+  }
+  const result = await pending;
+  expect(result).toMatchObject({ revision: concurrent.revision, queuePaused: true, queue: concurrent.queue,
+    sourceOrder: { itemId: request.itemId, direction: 'toCodex', outcome: 'unknown' } });
+  expect(write).toHaveBeenCalledTimes(stage === 'fresh read' ? 0 : 1);
+  expect(statusFile(dataRoot)).toBe(stored);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('keeps Claude rows read-only when a Codex order sync uses fixed foreign-provider slots', async () => {
+  const nativeIds = ['b', 'private', 'c', 'a'];
+  const { host, ask, read, items } = await setupQueuedOrder(nativeIds);
+  const before = await read();
+  const result = await host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision,
+    itemId: items[0]!.id, direction: 'toTeam', sourceItemIds: nativeIds });
+  expect(result.queue?.[3]).toEqual(before.queue?.[3]);
+  expect(result.queue?.[3]?.source?.sourceId).toBe('claude-code');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('does not permit Codex reorder writes from a Claude-anchored queue plan', async () => {
+  const sessionId = 'claude-order-session', threadId = 'claude-order-thread';
+  const source: TeamSourceLink = { sourceId: 'claude-code', sessionId, threadId, itemId: 'claude-a' };
+  const nativeIds = ['claude-b', 'claude-a'];
+  const nativeRead = vi.fn(async () => ({ sessionId, threadId, state: 'ready' as const, revision: '2'.repeat(64),
+    items: nativeIds.map(id => ({ id, text: id === 'claude-a' ? 'Claude A' : 'Claude B', nonTextItems: 0 })) }));
+  const syncCodexOrder = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[10]>>(async () => 'confirmed');
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead, undefined, undefined, syncCodexOrder);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const ids = [randomUUID(), randomUUID()];
+  for (const [index, id] of ids.entries()) await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id,
+    goal: index === 0 ? 'Claude A' : 'Claude B', source: { ...source, itemId: index === 0 ? 'claude-a' : 'claude-b' } });
+  const before = await read();
+  expect(before.queueOrderSync).toBe(true);
+  expect(before.codexOrderSync).toBe(true);
+  await expect(host.request({ action: 'syncQueuedOrder', workspaceId, revision: before.revision, itemId: ids[0]!,
+    direction: 'toCodex', sourceItemIds: nativeIds, sourceRevision: '2'.repeat(64) })).rejects.toThrow();
+  expect(syncCodexOrder).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('imports an ordered source subset atomically into a paused queue and keeps receipts through restart', async () => {
+  const { status, entries } = sourceInboxFixture();
+  const nativeRead = vi.fn(async () => status);
+  const { host, create, ask, discover, policy, read, dataRoot } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  expect(initial.sourceInbox).toBe(true);
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const existing = await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: 'Existing local goal' });
+  const before = await read();
+  const discoveries = discover.mock.calls.length;
+  const result = await host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries });
+  expect(result).toMatchObject({ revision: before.revision + 1, queuePaused: true, sourceInbox: true,
+    queue: [existing.queue?.[0], ...entries.map(entry => ({ id: entry.id, goal: entry.goal, source: entry.source }))] });
+  expect(result.routeKey).toBe(initial.routeKey);
+  expect(result.queue?.slice(1).map(item => ({ supervisor: item.supervisor, workers: item.workers })))
+    .toEqual(entries.map(() => ({ supervisor: before.queue?.[0]?.supervisor, workers: before.queue?.[0]?.workers })));
+  expect(nativeRead).toHaveBeenCalledExactlyOnceWith(workspaceId, entries[0]!.source);
+  expect(discover).toHaveBeenCalledTimes(discoveries);
+  expect(ask).not.toHaveBeenCalled();
+  for (const entry of entries) {
+    expect((await host.request({ action: 'receipt', workspaceId, routeKey: initial.routeKey!, id: entry.id,
+      goal: entry.goal, source: entry.source })).admission)
+      .toEqual({ id: entry.id, state: 'accepted', verifiedRoute: initial.routeKey, source: entry.source });
+  }
+  expect(await read()).not.toHaveProperty('admission');
+  const persisted = readdirSync(dataRoot).map(file => readFileSync(path.join(dataRoot, file), 'utf8')).join('\n');
+  expect(persisted).not.toContain('PRIVATE_UNSELECTED_NATIVE_TEXT');
+  expect(persisted).not.toContain('item-secret');
+
+  const removed = await host.request({ action: 'removeQueued', workspaceId, revision: result.revision, itemId: entries[0]!.id });
+  host.close();
+  const reopened = create();
+  expect((await reopened.request({ action: 'receipt', workspaceId, routeKey: initial.routeKey!, id: entries[0]!.id,
+    goal: entries[0]!.goal, source: entries[0]!.source })).admission)
+    .toEqual({ id: entries[0]!.id, state: 'accepted', verifiedRoute: initial.routeKey, source: entries[0]!.source });
+  await expect(reopened.request({ action: 'importSourceQueue', workspaceId, revision: removed.revision,
+    routeKey: initial.routeKey!, entries: [entries[0]!] })).rejects.toThrow();
+  expect(nativeRead).toHaveBeenCalledTimes(1);
+  reopened.close();
+});
+
+it('derives source progress from only eligible rows in the current workspace without reading the provider', async () => {
+  const { status, entries } = sourceInboxFixture();
+  const first = deferredReply();
+  const second = deferredReply();
+  const nativeRead = vi.fn(async () => status);
+  const { host, ask, policy, read, scope } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  scope.mockImplementation(id => id === workspaceId ? 'scope' : id === 'other-project' ? 'other-scope' : undefined);
+  ask.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  status.teamProgress = { workspaceId: 'forged', sourceId: 'codex', revision: 0, entries: [{ state: 'completed' }] };
+  const progress = (snapshot = status) => host.sourceProgress(workspaceId, 'codex', snapshot).teamProgress;
+  try {
+    const initial = await policy();
+    expect(progress()).toEqual({ workspaceId, sourceId: 'codex', revision: initial.revision, entries: [] });
+    expect(host.sourceProgress('no-such-workspace', 'codex', status)).not.toHaveProperty('teamProgress');
+    expect(host.sourceProgress(workspaceId, 'codex', { ...status, state: 'private' })).not.toHaveProperty('teamProgress');
+    expect(nativeRead).not.toHaveBeenCalled();
+    expect(status.teamProgress.workspaceId).toBe('forged');
+
+    const selected = entries.slice(0, 2);
+    const imported = await host.request({ action: 'importSourceQueue', workspaceId, revision: initial.revision,
+      routeKey: initial.routeKey!, entries: selected });
+    const readsAfterImport = nativeRead.mock.calls.length;
+    expect(progress()).toEqual({ workspaceId, sourceId: 'codex', revision: imported.revision,
+      entries: [{ state: 'queued' }, { itemId: 'item-a', state: 'queued' }] });
+    expect(host.sourceProgress('other-project', 'codex', status).teamProgress?.entries).toEqual([]);
+    expect(host.sourceProgress(workspaceId, 'claude-code', status).teamProgress?.entries).toEqual([]);
+    expect(host.sourceProgress(workspaceId, 'codex', { ...status, threadId: 'another-thread' }).teamProgress?.entries).toEqual([]);
+    expect(progress({ ...status, truncated: true })?.entries).toEqual([{ state: 'queued' }]);
+    const privateItems = status.items.map(item => item.id === 'item-a' ? { ...item, nonTextItems: 1 } : item);
+    expect(progress({ ...status, items: privateItems })?.entries).toEqual([{ state: 'queued' }]);
+    expect(nativeRead).toHaveBeenCalledTimes(readsAfterImport);
+
+    await host.request({ action: 'resumeQueue', workspaceId, revision: imported.revision });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(progress()?.entries).toEqual([{ state: 'running' }, { itemId: 'item-a', state: 'queued' }]);
+    const paused = await host.request({ action: 'pause', workspaceId, runId: selected[0]!.id, revision: (await read()).revision });
+    expect(progress({ ...status, goal: { ...status.goal!, status: 'paused' } })?.entries)
+      .toEqual([{ state: 'paused' }, { itemId: 'item-a', state: 'queued' }]);
+    await host.request({ action: 'resume', workspaceId, runId: selected[0]!.id, revision: paused.revision });
+    first.resolve(final);
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2));
+    expect(progress()?.entries).toEqual([{ state: 'completed' }, { itemId: 'item-a', state: 'running' }]);
+    second.resolve(final);
+    await vi.waitFor(() => expect(host.isBusy).toBe(false));
+    expect(progress()?.entries).toEqual([{ state: 'completed' }, { itemId: 'item-a', state: 'completed' }]);
+  } finally {
+    host.close();
+    first.resolve(final);
+    second.resolve(final);
+  }
+});
+
+it.each(['persisted', 'migrated'] as const)('retains %s exact native completion proofs after the visible history rotates', async provenance => {
+  const { status, entries, createdAt } = sourceInboxFixture();
+  const legacySource: TeamSourceLink = { sourceId: 'claude-code', sessionId: 'legacy-session', threadId: 'legacy-thread' };
+  const legacyStatus = linkedGoalStatus(legacySource, 'Legacy goal without an instance', 'active');
+  const identifiedStatus = { ...legacyStatus, goal: { ...legacyStatus.goal!, instanceId: randomUUID() } };
+  const nativeRead = vi.fn(async (_workspaceId: string, source: TeamSourceLink) => source.sourceId === 'claude-code' ? legacyStatus : status);
+  const { host, create, ask, policy, dataRoot } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  ask.mockResolvedValue(final);
+  const initial = await policy();
+  const selected = entries.slice(0, 2);
+  const imported = await host.request({ action: 'importSourceQueue', workspaceId, revision: initial.revision,
+    routeKey: initial.routeKey!, entries: selected });
+  await host.request({ action: 'resumeQueue', workspaceId, revision: imported.revision });
+  await vi.waitFor(() => expect(host.isBusy).toBe(false));
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: randomUUID(),
+    goal: legacyStatus.goal!.objective, source: legacySource });
+  await vi.waitFor(() => expect(host.isBusy).toBe(false));
+  expect(host.sourceProgress(workspaceId, 'claude-code', identifiedStatus).teamProgress?.entries).toEqual([{ state: 'completed' }]);
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  expect(stored.completedSourceProofs).toEqual(selected.map(() => expect.stringMatching(/^[a-f0-9]{64}$/)));
+  let running = host;
+  if (provenance === 'migrated') {
+    host.close();
+    delete stored.completedSourceProofs;
+    writeFileSync(file, JSON.stringify(stored));
+    running = create();
+  }
+  try {
+    const before = await running.request({ action: 'policy', workspaceId });
+    const paused = await running.request({ action: 'pauseQueue', workspaceId, revision: before.revision });
+    let revision = paused.revision;
+    for (let index = 0; index < 6; index++) {
+      const result = await running.request({ action: 'enqueue', workspaceId, revision, goal: `Unlinked task ${index}` });
+      revision = result.revision;
+    }
+    await running.request({ action: 'resumeQueue', workspaceId, revision });
+    await vi.waitFor(() => expect(running.isBusy).toBe(false));
+  } finally {
+    running.close();
+  }
+
+  const reopened = create();
+  try {
+    const current = await reopened.request({ action: 'read', workspaceId });
+    const safePolicy = await reopened.request({ action: 'policy', workspaceId });
+    expect(current.runs).toHaveLength(5);
+    expect(current.runs.every(run => !run.source)).toBe(true);
+    expect(current).not.toHaveProperty('completedSourceProofs');
+    expect(safePolicy).not.toHaveProperty('completedSourceProofs');
+    expect(reopened.sourceProgress(workspaceId, 'codex', status).teamProgress?.entries)
+      .toEqual([{ state: 'completed' }, { itemId: 'item-a', state: 'completed' }]);
+    expect(reopened.sourceProgress(workspaceId, 'claude-code', identifiedStatus).teamProgress?.entries).toEqual([]);
+    const persisted = readFileSync(file, 'utf8');
+    for (const { goal } of selected) expect(persisted).not.toContain(goal);
+    const readsBefore = nativeRead.mock.calls.length;
+    const importEntry = (entry: TeamSourceImport) => reopened.request({ action: 'importSourceQueue', workspaceId,
+      revision: current.revision, routeKey: current.routeKey!, entries: [{ ...entry, id: randomUUID() }] });
+    await expect(importEntry(selected[1]!)).rejects.toThrow('Reviewed source inbox changed');
+    expect(nativeRead).toHaveBeenCalledTimes(readsBefore + 1);
+
+    const newGoal = { ...status.goal!, codexCreatedAt: createdAt + 1 };
+    const editedText = 'New text for the same prompt';
+    status.items[0]!.text = editedText;
+    expect(reopened.sourceProgress(workspaceId, 'codex', { ...status, goal: newGoal }).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress(workspaceId, 'codex', { ...status, sessionId: 'another-session' }).teamProgress?.entries).toEqual([]);
+    const edited = await importEntry({ ...selected[1]!, goal: editedText });
+    expect(edited.queue).toMatchObject([{ goal: editedText }]);
+
+    const repeated = await reopened.request({ action: 'submit', workspaceId, routeKey: current.routeKey!, id: randomUUID(),
+      goal: selected[0]!.goal, source: selected[0]!.source });
+    expect(repeated.admission?.state).toBe('accepted');
+    expect(reopened.sourceProgress(workspaceId, 'codex', status).teamProgress?.entries)
+      .toEqual([{ state: 'queued' }, { itemId: 'item-a', state: 'queued' }]);
+  } finally {
+    reopened.close();
+  }
+});
+
+it('bounds completed source proofs and rejects invalid saved receipts', async () => {
+  const { status, entries } = sourceInboxFixture();
+  const { host, create, ask, dataRoot } = await setup(false, undefined, async () => true, undefined, async () => status);
+  host.close();
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  const full = Array.from({ length: 128 }, (_, index) => index.toString(16).padStart(64, '0'));
+  writeFileSync(file, JSON.stringify({ ...stored, completedSourceProofs: [...full, 'damaged'] }));
+  const invalid = create();
+  await expect(invalid.request({ action: 'policy', workspaceId })).rejects.toThrow('Invalid completed source receipts');
+  invalid.close();
+  writeFileSync(file, JSON.stringify({ ...stored, completedSourceProofs: full }));
+  const reopened = create();
+  ask.mockResolvedValue(final);
+  try {
+    const { routeKey } = await reopened.request({ action: 'policy', workspaceId });
+    const { id, goal, source } = entries[1]!;
+    await reopened.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, goal, source });
+    await vi.waitFor(() => expect(reopened.isBusy).toBe(false));
+    expect(JSON.parse(readFileSync(file, 'utf8')).completedSourceProofs)
+      .toEqual([...full.slice(1), expect.stringMatching(/^[a-f0-9]{64}$/)]);
+  } finally {
+    reopened.close();
+  }
+});
+
+it('uses only visible completion for a positional Claude pending prompt', async () => {
+  const source = { sourceId: 'claude-code', sessionId: 'claude-session', threadId: 'claude-thread', itemId: 'event-3' } as const;
+  const goal = 'Claude pending prompt';
+  const { sessionId, threadId, itemId } = source;
+  const status: ObservedCodexNativeQueueStatus = { sessionId, threadId, state: 'ready', items: [{ id: itemId, text: goal, nonTextItems: 0 }] };
+  const { host, create, ask, policy, read, dataRoot } = await setup(false, undefined, async () => true);
+  ask.mockResolvedValue(final);
+  const { routeKey } = await policy();
+  await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id: randomUUID(), goal, source });
+  await vi.waitFor(async () => expect((await read()).runs[0]?.status).toBe('completed'));
+  expect(host.sourceProgress(workspaceId, 'claude-code', status).teamProgress?.entries).toEqual([{ itemId, state: 'completed' }]);
+  host.close();
+
+  const file = path.join(dataRoot, readdirSync(dataRoot)[0]!);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  expect(saved).not.toHaveProperty('completedSourceProofs');
+  const oldProof = createHash('sha256').update(JSON.stringify([['claude-code', sessionId, threadId, itemId], goal])).digest('hex');
+  writeFileSync(file, JSON.stringify({ ...saved, runs: [], completedSourceProofs: [oldProof] }));
+  const reopened = create();
+  expect(reopened.sourceProgress(workspaceId, 'claude-code', status).teamProgress?.entries).toEqual([]);
+  reopened.close();
+});
+
+it.each(['changed text', 'missing source row', 'private row', 'truncated row'] as const)('rejects an entire source inbox batch with %s', async failure => {
+  const { status, entries } = sourceInboxFixture(`inbox-${failure}`, `thread-${failure}`);
+  const nativeRead = vi.fn(async () => status);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: 'Queue remains unchanged' });
+  const before = await read();
+  const invalid = structuredClone(entries);
+  if (failure === 'changed text') invalid[1]!.goal = 'Changed native prompt';
+  if (failure === 'missing source row') invalid[1]!.source.itemId = 'removed-item';
+  if (failure === 'private row') status.items[0]!.nonTextItems = 1;
+  if (failure === 'truncated row') status.items[0]!.truncated = true;
+  await expect(host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries: invalid })).rejects.toThrow();
+  expect((await read()).revision).toBe(before.revision);
+  expect((await read()).queue).toEqual(before.queue);
+  expect((await read()).queuePaused).toBe(true);
+  expect(nativeRead).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects mixed, unordered, duplicate, or stale inbox selections atomically', async () => {
+  const { status, entries } = sourceInboxFixture('inbox-invalid', 'thread-invalid');
+  const nativeRead = vi.fn(async () => status);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const before = await read();
+  const request = { action: 'importSourceQueue', workspaceId, revision: before.revision, routeKey: initial.routeKey!, entries } as const;
+  await expect(host.request({ ...request, entries: [entries[0]!, { ...entries[1]!, source: { ...entries[1]!.source, sessionId: 'other-session' } }] })).rejects.toThrow();
+  await expect(host.request({ ...request, entries: [entries[0]!, entries[2]!, entries[1]!] })).rejects.toThrow();
+  await expect(host.request({ ...request, entries: [entries[0]!, { ...entries[1]!, id: entries[0]!.id }] })).rejects.toThrow();
+  await expect(host.request({ ...request, revision: before.revision - 1 })).rejects.toThrow();
+  await expect(host.request({ ...request, routeKey: '0'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ ...request, extra: true } as ObserveTeamRequest)).rejects.toThrow();
+  expect(nativeRead).toHaveBeenCalledTimes(1);
+  expect((await read()).revision).toBe(before.revision);
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects a source inbox entry already active or queued as a duplicate instead of partially importing peers', async () => {
+  const { status, entries } = sourceInboxFixture('inbox-duplicate', 'thread-duplicate');
+  const nativeRead = vi.fn(async () => status);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: randomUUID(),
+    goal: entries[1]!.goal, source: entries[1]!.source });
+  const before = await read();
+  await expect(host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries })).rejects.toThrow();
+  expect(nativeRead).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects source inbox overflow before reading native state', async () => {
+  const { status, entries } = sourceInboxFixture('inbox-overflow', 'thread-overflow');
+  const nativeRead = vi.fn(async () => status);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  for (let i = 0; i < MAX_TEAM_QUEUED_GOALS; i++)
+    await host.request({ action: 'enqueue', workspaceId, revision: (await read()).revision, goal: `Existing ${i}` });
+  const before = await read();
+  await expect(host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries: [entries[0]!] })).rejects.toThrow();
+  expect(nativeRead).not.toHaveBeenCalled();
+  expect((await read()).queue).toEqual(before.queue);
+  expect((await read()).queuePaused).toBe(true);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('discards an inbox read after a concurrent local queue change without importing any selection', async () => {
+  const { status, entries } = sourceInboxFixture('inbox-race', 'thread-race');
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const nativeRead = vi.fn(async () => pendingRead.promise);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const before = await read();
+  const pending = host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries });
+  await vi.waitFor(() => expect(nativeRead).toHaveBeenCalledTimes(1));
+  const changed = await host.request({ action: 'enqueue', workspaceId, revision: before.revision, goal: 'Concurrent local item' });
+  pendingRead.resolve(status);
+  await expect(pending).rejects.toThrow();
+  expect((await read()).revision).toBe(changed.revision);
+  expect((await read()).queue).toEqual(changed.queue);
+  expect((await read()).queuePaused).toBe(true);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('invalidates an inbox read after a linked source write completes without changing the Team revision', async () => {
+  const { status, entries } = sourceInboxFixture('inbox-source-write-race', 'thread-source-write-race');
+  status.items.push({ id: 'item-d', text: 'Existing linked prompt', nonTextItems: 0 });
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const nativeRead = vi.fn(async () => pendingRead.promise);
+  const nativeWithdrawal = vi.fn(async () => 'changed' as const);
+  const { host, ask, policy, read } = await setup(false, undefined, async () => true, undefined, nativeRead,
+    undefined, nativeWithdrawal);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const queuedId = randomUUID();
+  const queued = await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id: queuedId,
+    goal: 'Existing linked prompt', source: { sourceId: 'codex', sessionId: status.sessionId!, threadId: status.threadId!, itemId: 'item-d' } });
+  const before = await read();
+  const pendingImport = host.request({ action: 'importSourceQueue', workspaceId, revision: before.revision,
+    routeKey: initial.routeKey!, entries });
+  await vi.waitFor(() => expect(nativeRead).toHaveBeenCalledTimes(1));
+
+  const withdrawn = await host.request({ action: 'withdrawQueuedSource', workspaceId, revision: queued.revision,
+    itemId: queuedId, sourceRevision: '1'.repeat(64) });
+  expect(withdrawn.sourceWithdrawal).toEqual({ itemId: queuedId, outcome: 'changed' });
+  expect(withdrawn.revision).toBe(before.revision);
+  pendingRead.resolve(status);
+  await expect(pendingImport).rejects.toThrow();
+  expect((await read()).queue).toEqual(before.queue);
+  expect((await read()).revision).toBe(before.revision);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('reserves an independent paused Team row before native handoff and removes only that row after confirmation', async () => {
+  const target: TeamHandoffTarget = { sourceId: 'antigravity', sessionId: 'handoff-session', threadId: 'handoff-thread', model: 'two' };
+  const pending = deferredReply<'confirmed' | 'changed' | 'unknown'>();
+  const nativeHandoff = vi.fn(async (_workspace: string, _destination: TeamHandoffTarget, _goal: string,
+    _revision: string, current: () => boolean) => {
+    expect(current()).toBe(true);
+    return pending.promise;
+  });
+  const { host, ask, policy, read } = await setup(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, nativeHandoff);
+  const initial = await policy();
+  expect((await read()).queueHandoffEnabled).toBe(true);
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const routeKey = initial.routeKey!;
+  const firstId = randomUUID(), itemId = randomUUID(), lastId = randomUUID();
+  for (const [id, goal] of [[firstId, 'Keep first prompt'], [itemId, 'Transfer this exact prompt'], [lastId, 'Keep last prompt']] as const)
+    await host.request({ action: 'submit', workspaceId, routeKey, id, goal });
+  const before = await read();
+  const receiptsBefore = await Promise.all(([[firstId, 'Keep first prompt'], [itemId, 'Transfer this exact prompt'], [lastId, 'Keep last prompt']] as const)
+    .map(([id, goal]) => host.request({ action: 'receipt', workspaceId, routeKey, id, goal })));
+
+  const request = { action: 'handoffQueued', workspaceId, revision: before.revision, itemId, target,
+    sourceRevision: 'a'.repeat(64), goal: 'Transfer this exact prompt' } as const;
+  const handingOff = host.request(request);
+  await vi.waitFor(async () => expect(await read()).toMatchObject({ revision: before.revision + 1, queuePaused: true,
+    queueHandoff: { itemId, target }, queue: before.queue }));
+  const reserved = await read();
+  await expect(host.request({ ...request, revision: reserved.revision })).rejects.toThrow();
+  await expect(host.request({ action: 'resumeQueue', workspaceId, revision: reserved.revision })).rejects.toThrow();
+  await expect(host.request({ action: 'editQueued', workspaceId, revision: reserved.revision, itemId, goal: 'Changed locally' })).rejects.toThrow();
+  expect(nativeHandoff).toHaveBeenCalledTimes(1);
+  pending.resolve('confirmed');
+  const result = await handingOff;
+  expect(result).toMatchObject({ revision: before.revision + 2, queuePaused: true,
+    handoffReceipt: { itemId, outcome: 'confirmed' }, queue: [before.queue?.[0], before.queue?.[2]] });
+  expect(result).not.toHaveProperty('queueHandoff');
+  expect((await read()).queue).toEqual(result.queue);
+  const receiptsAfter = await Promise.all(([[firstId, 'Keep first prompt'], [lastId, 'Keep last prompt']] as const)
+    .map(([id, goal]) => host.request({ action: 'receipt', workspaceId, routeKey, id, goal })));
+  expect(receiptsAfter.map(receipt => receipt.admission)).toEqual([receiptsBefore[0]?.admission, receiptsBefore[2]?.admission]);
+  expect(await read()).not.toHaveProperty('handoffReceipt');
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['codex', 'antigravity'] as const)('suppresses only the confirmed %s handoff from the source inbox after restart', async sourceId => {
+  const target: TeamHandoffTarget = { sourceId, sessionId: 'destination-session', threadId: 'destination-thread',
+    ...(sourceId === 'antigravity' ? { model: 'selected-native-model' } : {}) };
+  const { sessionId, threadId } = target;
+  const goal = 'Move this reviewed prompt out of Team';
+  const nativeItemId = 'native-confirmed-id';
+  const nativeRow = { id: nativeItemId, text: goal, nonTextItems: 0 };
+  const newRow = { ...nativeRow, id: 'a-different-native-id' };
+  const status: ObservedCodexNativeQueueStatus = { sessionId, threadId, state: 'ready', items: [nativeRow, newRow] };
+  const writer = vi.fn(async () => ({ outcome: 'confirmed' as const, nativeItemId }));
+  const { host, create, read, request, file } = await setupOutbound(target, goal, writer, async () => status);
+  const result = await host.request(request);
+  expect(result.handoffReceipt).toEqual({ itemId: request.itemId, outcome: 'confirmed' });
+  expect(result.queue).toEqual([]);
+  expect(result.queueHandoff).toBeUndefined();
+  const expectedProof = createHash('sha256').update(JSON.stringify([[sourceId, sessionId, threadId, nativeItemId], goal])).digest('hex');
+  const persisted = readFileSync(file, 'utf8');
+  expect(JSON.parse(persisted).forwardedSourceProofs).toEqual([expectedProof]);
+  for (const privatePart of [goal, nativeItemId, sessionId, threadId, target.model].filter(Boolean)) expect(persisted).not.toContain(privatePart);
+  expect(result).not.toHaveProperty('forwardedSourceProofs');
+  expect(await read()).not.toHaveProperty('forwardedSourceProofs');
+  host.close();
+
+  const reopened = create();
+  try {
+    let current = await reopened.request({ action: 'read', workspaceId });
+    expect(current).not.toHaveProperty('forwardedSourceProofs');
+    expect(await reopened.request({ action: 'policy', workspaceId })).not.toHaveProperty('forwardedSourceProofs');
+    const progress = reopened.sourceProgress(workspaceId, sourceId, status);
+    expect(progress.teamProgress?.entries).toEqual([{ itemId: nativeItemId, state: 'forwarded' }]);
+    expect(teamSourceInbox(sourceId, progress, current.queue!, current.runs, current).map(({ source }) => source.itemId)).toEqual([newRow.id]);
+    expect(reopened.sourceProgress(workspaceId, sourceId, { ...status, threadId: 'other-thread' }).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress(workspaceId, sourceId, { ...status, sessionId: 'other-session' }).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress(workspaceId, 'claude-code', status).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress('different-workspace', sourceId, status)).not.toHaveProperty('teamProgress');
+
+    const entry = (itemId: string, text = goal): TeamSourceImport => ({ id: randomUUID(), goal: text,
+      source: { sourceId, sessionId, threadId, itemId } });
+    const importEntries = (...entries: TeamSourceImport[]) => reopened.request({ action: 'importSourceQueue', workspaceId,
+      revision: current.revision, routeKey: current.routeKey!, entries });
+    await expect(importEntries(entry(nativeItemId), entry(newRow.id))).rejects.toThrow('Reviewed source inbox changed');
+    const manual = entry(nativeItemId);
+    const followed = await reopened.request({ action: 'submit', workspaceId, routeKey: current.routeKey!, ...manual });
+    expect(followed.admission?.state).toBe('accepted');
+    expect(reopened.sourceProgress(workspaceId, sourceId, status).teamProgress?.entries).toEqual([{ itemId: nativeItemId, state: 'queued' }]);
+    current = await reopened.request({ action: 'removeQueued', workspaceId, revision: followed.revision, itemId: manual.id });
+
+    nativeRow.text = 'The native owner edited this prompt';
+    expect(reopened.sourceProgress(workspaceId, sourceId, status).teamProgress?.entries).toEqual([]);
+    const imported = await importEntries(entry(nativeItemId, nativeRow.text), entry(newRow.id));
+    expect(imported.queue?.map(item => item.goal)).toEqual([nativeRow.text, goal]);
+    expect(writer).toHaveBeenCalledTimes(1);
+  } finally {
+    reopened.close();
+  }
+});
+
+it.each([
+  ['codex', 'resolveQueuedHandoff'], ['antigravity', 'removeQueued'], ['claude-code', 'resolveQueuedHandoff'],
+] as const)('requires review only for the exact pending %s handoff until it is resolved', async (sourceId, resolution) => {
+  const target: TeamHandoffTarget = { sourceId, sessionId: 'review-session', threadId: 'review-thread',
+    ...(sourceId === 'antigravity' ? { model: 'native-model' } : {}) };
+  const { sessionId, threadId } = target;
+  const goal = 'Review uncertain native delivery';
+  const nativeItemId = sourceId === 'claude-code' ? 'event-2' : 'review-native-id';
+  const nativeGoalId = sourceId === 'antigravity' ? '1'.repeat(64) : undefined;
+  const other = { id: 'unrelated-native-id', text: 'Unrelated native message', nonTextItems: 0 };
+  const status: ObservedCodexNativeQueueStatus = { sessionId, threadId, state: 'ready',
+    items: [{ id: nativeItemId, text: goal, nonTextItems: 0 }, other],
+    goal: { status: 'active', objective: goal, ...(nativeGoalId ? { instanceId: nativeGoalId } : {}) } };
+  const delivery = deferredReply<'unknown'>();
+  const writer = vi.fn(async () => delivery.promise);
+  const { host, create, request, read, itemId, file } = await setupOutbound(target, goal, writer, async () => status);
+  const staged = host.request(request);
+  const held = await read();
+  expect(held.queueHandoff).toEqual({ itemId, target });
+  const source = { sourceId, sessionId, threadId, itemId: nativeItemId };
+  const follow = () => ({ id: randomUUID(), goal, source });
+  await expect(host.request({ action: 'submit', workspaceId, routeKey: held.routeKey!, ...follow() })).resolves.toMatchObject({ admission: { state: 'rejected' } });
+  await expect(host.request({ action: 'importSourceQueue', workspaceId, revision: held.revision, routeKey: held.routeKey!, entries: [follow()] }))
+    .rejects.toThrow('Wait for the source operation to finish');
+  delivery.resolve('unknown');
+  expect((await staged).handoffReceipt?.outcome).toBe('unknown');
+  host.close();
+
+  const reopened = create();
+  try {
+    const before = await reopened.request({ action: 'read', workspaceId });
+    expect(before.queueHandoff).toEqual({ itemId, target });
+    const progress = reopened.sourceProgress(workspaceId, sourceId, status);
+    expect(progress.teamProgress?.entries).toEqual([{ itemId: nativeItemId, state: 'review' }]);
+    expect(reopened.sourceProgress(workspaceId, sourceId, { ...status, threadId: 'other-thread' }).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress(workspaceId, sourceId, { ...status, sessionId: 'other-session' }).teamProgress?.entries).toEqual([]);
+    expect(reopened.sourceProgress(workspaceId, sourceId === 'codex' ? 'claude-code' : 'codex', status).teamProgress?.entries).toEqual([]);
+    const eligible = teamSourceInbox(sourceId, progress, before.queue!, before.runs, before);
+    expect(eligible.map(({ source, goal }) => [source.itemId, goal])).toEqual([[undefined, goal], [other.id, other.text]]);
+    const importEntries = (entries: TeamSourceImport[]) => reopened.request({ action: 'importSourceQueue', workspaceId,
+      revision: before.revision, routeKey: before.routeKey!, entries });
+    await expect(importEntries([follow()])).rejects.toThrow('Reviewed source inbox changed');
+    await expect(reopened.request({ action: 'submit', workspaceId, routeKey: before.routeKey!, ...follow() }))
+      .resolves.toMatchObject({ admission: { state: 'rejected' } });
+    const imported = await importEntries(eligible.map(entry => ({ ...entry, id: randomUUID() })));
+    expect(imported.queue?.map(item => item.goal)).toEqual([goal, goal, other.text]);
+
+    await reopened.request({ action: resolution, workspaceId, revision: imported.revision, itemId });
+    expect(reopened.sourceProgress(workspaceId, sourceId, status).teamProgress?.entries)
+      .toEqual([{ state: 'queued' }, { itemId: other.id, state: 'queued' }]);
+    await expect(reopened.request({ action: 'submit', workspaceId, routeKey: before.routeKey!, ...follow() }))
+      .resolves.toMatchObject({ admission: { state: 'accepted' } });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('forwardedSourceProofs');
+    expect(writer).toHaveBeenCalledTimes(1);
+  } finally {
+    reopened.close();
+  }
+});
+
+it.each([
+  ['antigravity', 'queuedMessages-1'], ['antigravity', 'queuedUserInputs-2'], ['antigravity', 'step-3'],
+  ['claude-code', 'valid-opaque-id'], ['codex', 'step-0'], ['codex', 'event-1'], ['codex', ''], ['codex', 'bad\u0007id'],
+  ['codex', ' trailing '], ['codex', 'l'.repeat(257)],
+] as const)('keeps the handoff held for an unusable %s receipt identity', async (sourceId, nativeItemId) => {
+  const target: TeamHandoffTarget = { sourceId, sessionId: 'held-session', threadId: 'held-thread',
+    ...(sourceId === 'antigravity' ? { model: 'native-model' } : {}) };
+  const { host, before, request, file } = await setupOutbound(target, 'Keep this pending review',
+    async () => ({ outcome: 'confirmed', nativeItemId }));
+  const result = await host.request(request);
+  expect(result.handoffReceipt).toEqual({ itemId: request.itemId, outcome: 'unknown' });
+  expect(result.queue).toEqual(before.queue);
+  expect(result.queueHandoff).toEqual({ itemId: request.itemId, target });
+  expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('forwardedSourceProofs');
+  host.close();
+});
+
+it('bounds forwarded source proofs, keeps them distinct and rejects invalid saved receipts', async () => {
+  const target: TeamHandoffTarget = { sourceId: 'codex', sessionId: 'bounded-session', threadId: 'bounded-thread' };
+  const goal = 'Move a prompt once';
+  const writer = vi.fn(async () => ({ outcome: 'confirmed' as const, nativeItemId: 'confirmed-native-id' }));
+  const { host, create, file, request } = await setupOutbound(target, goal, writer);
+  host.close();
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  const full = Array.from({ length: 128 }, (_, index) => index.toString(16).padStart(64, '0'));
+  for (const invalidProofs of [null, 'not-an-array', [...full, 'f'.repeat(64)], [full[0], full[0]], ['wrong']]) {
+    writeFileSync(file, JSON.stringify({ ...saved, forwardedSourceProofs: invalidProofs }));
+    const invalid = create();
+    await expect(invalid.request({ action: 'read', workspaceId })).rejects.toThrow('Invalid forwarded source receipts');
+    invalid.close();
+  }
+  writeFileSync(file, JSON.stringify({ ...saved, forwardedSourceProofs: full }));
+  const reopened = create();
+  try {
+    const first = await reopened.request(request);
+    expect(first.queue).toEqual([]);
+    const stored = JSON.parse(readFileSync(file, 'utf8')).forwardedSourceProofs;
+    expect(stored).toEqual([...full.slice(1), expect.stringMatching(/^[a-f0-9]{64}$/)]);
+    const next = await reopened.request({ action: 'enqueue', workspaceId, revision: first.revision, goal });
+    await reopened.request({ ...request, revision: next.revision, itemId: next.queue![0]!.id });
+    expect(JSON.parse(readFileSync(file, 'utf8')).forwardedSourceProofs).toEqual(stored);
+  } finally {
+    reopened.close();
+  }
+});
+
+it.each(['changed', 'unknown'] as const)('keeps the exact queued prompt after a %s handoff and never retries it', async outcome => {
+  const target: TeamHandoffTarget = { sourceId: 'codex', sessionId: 'handoff-codex', threadId: 'handoff-thread' };
+  const nativeHandoff = vi.fn(async () => outcome);
+  const { host, create, ask, policy, read } = await setup(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, nativeHandoff);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Leave this prompt intact' });
+  const before = await read();
+  const result = await host.request({ action: 'handoffQueued', workspaceId, revision: before.revision, itemId: id, target,
+    sourceRevision: 'b'.repeat(64), goal: 'Leave this prompt intact' });
+  expect(result.handoffReceipt).toEqual({ itemId: id, outcome });
+  expect(result.queue).toEqual(before.queue);
+  expect(result.queuePaused).toBe(true);
+  expect(nativeHandoff).toHaveBeenCalledTimes(1);
+  if (outcome === 'changed') {
+    expect(result.revision).toBe(before.revision + 2);
+    expect(result).not.toHaveProperty('queueHandoff');
+    expect(await read()).not.toHaveProperty('queueHandoff');
+  } else {
+    expect(result.revision).toBe(before.revision + 1);
+    expect(result.queueHandoff).toEqual({ itemId: id, target });
+    expect(await read()).not.toHaveProperty('handoffReceipt');
+    host.close();
+    const reopened = create();
+    const recovered = await reopened.request({ action: 'read', workspaceId });
+    expect(recovered).toMatchObject({ queueHandoff: { itemId: id, target }, queue: before.queue, queuePaused: true });
+    expect(recovered).not.toHaveProperty('handoffReceipt');
+    await expect(reopened.request({ action: 'resumeQueue', workspaceId, revision: result.revision })).rejects.toThrow();
+    await expect(reopened.request({ action: 'resolveQueuedHandoff', workspaceId, revision: result.revision - 1, itemId: id })).rejects.toThrow();
+    await expect(reopened.request({ action: 'resolveQueuedHandoff', workspaceId, revision: result.revision,
+      itemId: 'not-a-queued-id' })).rejects.toThrow();
+    await expect(reopened.request({ action: 'resolveQueuedHandoff', workspaceId, revision: result.revision, itemId: id,
+      extra: true } as ObserveTeamRequest)).rejects.toThrow();
+    const resolved = await reopened.request({ action: 'resolveQueuedHandoff', workspaceId, revision: result.revision, itemId: id });
+    expect(resolved).toMatchObject({ revision: result.revision + 1, queuePaused: true, queue: before.queue });
+    expect(resolved).not.toHaveProperty('queueHandoff');
+    expect(resolved).not.toHaveProperty('handoffReceipt');
+    expect(nativeHandoff).toHaveBeenCalledTimes(1);
+    reopened.close();
+  }
+  expect(ask).not.toHaveBeenCalled();
+  if (outcome === 'changed') host.close();
+});
+
+it('advertises no queue handoff capability and rejects handoff requests without a native writer', async () => {
+  const { host, ask, policy, read } = await setup();
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'No native handoff writer' });
+  const before = await read();
+  expect(before).not.toHaveProperty('queueHandoffEnabled');
+  await expect(host.request({ action: 'handoffQueued', workspaceId, revision: before.revision, itemId: id,
+    target: { sourceId: 'codex', sessionId: 'session', threadId: 'thread' }, sourceRevision: 'e'.repeat(64),
+    goal: 'No native handoff writer' })).rejects.toThrow();
+  expect((await read()).queue).toEqual(before.queue);
+  expect((await read()).revision).toBe(before.revision);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it('rejects malformed, stale, changed-text and unsupported queued handoffs before native write', async () => {
+  const target: TeamHandoffTarget = { sourceId: 'codex', sessionId: 'handoff-invalid', threadId: 'handoff-thread' };
+  const nativeHandoff = vi.fn(async () => 'confirmed' as const);
+  const { host, ask, policy, read } = await setup(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, nativeHandoff);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Approved prompt text' });
+  const before = await read();
+  const request = { action: 'handoffQueued', workspaceId, revision: before.revision, itemId: id, target,
+    sourceRevision: 'c'.repeat(64), goal: 'Approved prompt text' } as const;
+  await expect(host.request({ ...request, goal: 'Altered prompt text' })).rejects.toThrow();
+  await expect(host.request({ ...request, sourceRevision: 'C'.repeat(64) })).rejects.toThrow();
+  await expect(host.request({ ...request, revision: before.revision - 1 })).rejects.toThrow();
+  await expect(host.request({ ...request, target: { ...target, model: 'unexpected' } })).rejects.toThrow();
+  await expect(host.request({ ...request, target: { sourceId: 'antigravity', sessionId: 's', threadId: 't' } })).rejects.toThrow();
+  await expect(host.request({ ...request, extra: true } as ObserveTeamRequest)).rejects.toThrow();
+  expect(nativeHandoff).not.toHaveBeenCalled();
+  expect((await read()).revision).toBe(before.revision);
+  expect((await read()).queue).toEqual(before.queue);
+  expect(ask).not.toHaveBeenCalled();
+  host.close();
+});
+
+it.each(['confirmed', 'keep', 'remove', 'scope'] as const)('checks a late Claude receipt across restart and respects %s', async decision => {
+  const target: TeamHandoffTarget = { sourceId: 'claude-code', sessionId: 'watched', threadId: 'thread' };
+  const write = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[11]>>(async () => 'unknown');
+  const proof = deferredReply<boolean>();
+  const check = vi.fn(async () => proof.promise).mockResolvedValueOnce(false);
+  const env = await setup(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, write, check);
+  const initial = await env.policy();
+  await env.host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const itemId = randomUUID(), goal = 'Move this once';
+  await env.submit(initial.routeKey!, itemId, goal);
+  await env.submit(initial.routeKey!, randomUUID(), 'Stay paused');
+  const before = await env.read();
+  const held = await env.host.request({ action: 'handoffQueued', workspaceId, revision: before.revision, itemId,
+    target, goal, sourceRevision: 'a'.repeat(64) });
+  const operationId = write.mock.calls[0]?.[5];
+  expect(operationId).toMatch(/^[a-f0-9-]{36}$/);
+  expect(JSON.stringify(held)).not.toContain(operationId);
+  expect(held.queueHandoff).toEqual({ itemId, target });
+  env.host.close();
+  const reopened = env.create();
+  const read = () => reopened.request({ action: 'read', workspaceId });
+  expect((await read()).queueHandoff).toEqual(held.queueHandoff);
+  expect(check).toHaveBeenCalledWith(workspaceId, target, goal, operationId);
+  const pending = read();
+  expect(check).toHaveBeenCalledTimes(2);
+  if (decision === 'keep' || decision === 'remove') {
+    await reopened.request({ action: decision === 'keep' ? 'resolveQueuedHandoff' : 'removeQueued',
+      workspaceId, itemId, revision: held.revision });
+  }
+  if (decision === 'scope') env.scope.mockReturnValue('changed');
+  proof.resolve(true);
+  if (decision === 'scope') await expect(pending).rejects.toThrow();
+  else {
+    const result = await pending;
+    expect(result.queueHandoff).toBeUndefined();
+    expect(result.queuePaused).toBe(true);
+    expect(result.queue).toEqual(decision === 'keep' ? before.queue : before.queue!.slice(1));
+    expect(result.handoffReceipt).toEqual(decision === 'confirmed' ? { itemId, outcome: 'confirmed' } : undefined);
+    expect((await read()).handoffReceipt).toBeUndefined();
+    expect(check).toHaveBeenCalledTimes(2);
+  }
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(env.ask).not.toHaveBeenCalled();
+  reopened.close();
+});
+
+it('does not expose a stale handoff result after workspace scope changes during native delivery', async () => {
+  const target: TeamHandoffTarget = { sourceId: 'codex', sessionId: 'handoff-scope', threadId: 'handoff-thread' };
+  const pending = deferredReply<{ outcome: 'confirmed'; nativeItemId: string }>();
+  const nativeHandoff = vi.fn(async () => pending.promise);
+  const { host, scope, policy, read, dataRoot } = await setup(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, nativeHandoff);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const id = randomUUID();
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, goal: 'Scope race prompt' });
+  const before = await read();
+  const delivery = host.request({ action: 'handoffQueued', workspaceId, revision: before.revision, itemId: id, target,
+    sourceRevision: 'd'.repeat(64), goal: 'Scope race prompt' });
+  await vi.waitFor(async () => expect((await read()).queueHandoff).toEqual({ itemId: id, target }));
+  scope.mockReturnValue(undefined);
+  pending.resolve({ outcome: 'confirmed', nativeItemId: 'stale-native-id' });
+  await expect(delivery).rejects.toThrow();
+  scope.mockImplementation((value: string) => value === workspaceId ? 'scope' : undefined);
+  expect(await read()).toMatchObject({ queuePaused: true, queueHandoff: { itemId: id, target }, queue: before.queue });
+  expect(JSON.parse(readFileSync(path.join(dataRoot, readdirSync(dataRoot)[0]!), 'utf8'))).not.toHaveProperty('forwardedSourceProofs');
+  host.close();
+});
+
 it('keeps a manual stop as the final status while a linked CLI call is active', async () => {
   const source: TeamSourceLink = { sourceId: 'codex', sessionId: 'session-f', threadId: 'thread-f' };
   let sourceIsCurrent = true;
@@ -1964,4 +4092,774 @@ it('keeps an Antigravity receipt tied to its original goal after an identical re
   }
   expect(ask).not.toHaveBeenCalled();
   host.close();
+});
+
+function queuedNativeGoal(sourceId: TeamSourceLink['sourceId'], name: string) {
+  const source: TeamSourceLink = {
+    sourceId, sessionId: `session-${name}`, threadId: `thread-${name}`,
+    ...(sourceId === 'codex' ? { codexCreatedAt: 1_700_000_501 }
+      : { goalId: sourceId === 'claude-code' ? randomUUID() : 'a'.repeat(64) }),
+  };
+  const goal = `Review ${name} privately`;
+  const status = (nativeState: NonNullable<ObservedCodexNativeQueueStatus['goal']>['status']) =>
+    sourceId === 'codex' ? codexGoalStatus(source.sessionId, source.threadId, goal, nativeState, source.codexCreatedAt)
+      : linkedGoalStatus(source, goal, nativeState);
+  return { id: randomUUID(), source, goal, status };
+}
+
+it.each([
+  ['codex', 'complete'], ['claude-code', 'complete'], ['antigravity', 'complete'], ['antigravity', 'cancelled'],
+] as const)('settles a queued %s goal with an exact native %s outcome while keeping the empty queue paused', async (sourceId, outcome) => {
+  const { id, source, goal, status } = queuedNativeGoal(sourceId, 'confirmed native goal');
+  const unrelatedText = 'Unrelated native prompt';
+  const readSource = vi.fn(async () => ({ ...status(outcome),
+    items: [{ id: 'unrelated', text: unrelatedText, nonTextItems: 0 }] }));
+  const validateSource = vi.fn(async () => true);
+  const editSource = vi.fn();
+  const controlSource = vi.fn();
+  const withdrawSource = vi.fn();
+  const syncCodexOrder = vi.fn();
+  const handoffSource = vi.fn();
+  const { host, create, ask, discover, read, policy } = await setup(false, undefined, validateSource,
+    editSource, readSource, controlSource, withdrawSource, syncCodexOrder, handoffSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  const submission = { workspaceId, routeKey: initial.routeKey!, id, source, goal };
+  await host.request({ action: 'submit', ...submission });
+  const before = await read();
+  expect(before).toMatchObject({ queueGoalSettlement: true, queue: [{ id, goal, source }] });
+  const request = { action: 'settleQueuedGoal', workspaceId, revision: before.revision, itemId: id, outcome } as const;
+  const probes = discover.mock.calls.length;
+  const earliest = Date.now();
+  const settled = await host.request(request);
+  const closure = settled.sourceClosures?.[0];
+  expect(settled).toMatchObject({ revision: before.revision + 1, queue: [], queuePaused: true, runs: [] });
+  expect(settled.sourceClosures).toEqual([{ itemId: id, source, goal, outcome, observedAt: expect.any(Number) }]);
+  expect(settled).not.toHaveProperty('admissionProofs');
+  expect(JSON.stringify(settled)).not.toContain(unrelatedText);
+  expect(closure?.observedAt).toBeGreaterThanOrEqual(earliest);
+  expect(closure?.observedAt).toBeLessThanOrEqual(Date.now());
+  expect(readSource).toHaveBeenCalledExactlyOnceWith(workspaceId, source);
+  await expect(host.request(request)).rejects.toThrow('Team changed');
+  await expect(host.request({ action: 'inspectQueuedSource', workspaceId, revision: before.revision, itemId: id }))
+    .rejects.toThrow('Team changed');
+  expect(readSource).toHaveBeenCalledTimes(1);
+  expect(discover).toHaveBeenCalledTimes(probes);
+  for (const operation of [ask, editSource, controlSource, withdrawSource, syncCodexOrder, handoffSource]) {
+    expect(operation).not.toHaveBeenCalled();
+  }
+  expect(JSON.stringify(await policy())).not.toContain(goal);
+  expect(await policy()).not.toHaveProperty('sourceClosures');
+  const receipt = await host.request({ action: 'receipt', ...submission });
+  expect(receipt).toMatchObject({ runs: [], activity: { paused: true, queued: 0 },
+    admission: { id, state: 'accepted', verifiedRoute: initial.routeKey, source } });
+  expect(receipt).not.toHaveProperty('sourceClosures');
+  await expect(host.request({ action: 'submit', ...submission })).rejects.toThrow('Check the original submission');
+  host.close();
+
+  const reopened = create();
+  try {
+    expect(await reopened.request({ action: 'read', workspaceId })).toMatchObject({ queuePaused: true, queue: [], runs: [],
+      revision: settled.revision, sourceClosures: [closure] });
+    expect((await reopened.request({ action: 'receipt', ...submission })).admission).toEqual(receipt.admission);
+  } finally { reopened.close(); }
+});
+
+it('settles a middle slot and forces a hold while an unrelated consultation finishes', async () => {
+  const { id, source, goal, status } = queuedNativeGoal('codex', 'middle source');
+  const readSource = vi.fn(async () => status('complete'));
+  const { host, ask, read, policy, submit } = await setup(false, undefined, async () => true, undefined, readSource);
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise);
+  const { routeKey } = await policy();
+  const runningId = randomUUID(), headId = randomUUID(), tailId = randomUUID();
+  try {
+    await submit(routeKey!, runningId, 'Unrelated active consultation');
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await submit(routeKey!, headId, 'Waiting head');
+    await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, goal, source });
+    await submit(routeKey!, tailId, 'Waiting tail');
+    const before = await read();
+    expect(before.queuePaused).toBe(false);
+    const settled = await host.request({ action: 'settleQueuedGoal', workspaceId, revision: before.revision, itemId: id, outcome: 'complete' });
+    expect(settled).toMatchObject({ queuePaused: true, runs: [{ id: runningId, status: 'running' }] });
+    expect(settled.queue).toEqual([before.queue![0], before.queue![2]]);
+    expect(ask.mock.calls[0]![2].aborted).toBe(false);
+    first.resolve(final);
+    await vi.waitFor(() => expect(host.isBusy).toBe(false));
+    expect(await read()).toMatchObject({ queuePaused: true, runs: [{ id: runningId, status: 'completed' }],
+      queue: [{ id: headId }, { id: tailId }], sourceClosures: [{ itemId: id, outcome: 'complete' }] });
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally { host.close(); first.resolve(final); }
+});
+
+it('keeps the five newest observed native closures separate from consultation history across restart', async () => {
+  const items = Array.from({ length: 7 }, (_, index) => queuedNativeGoal('codex', `retained closure ${index}`));
+  const readSource = vi.fn(async (_workspace: string, source: TeamSourceLink) =>
+    items.find(item => item.source.sessionId === source.sessionId)?.status('complete'));
+  const { host, create, read, policy, ask } = await setup(false, undefined, async () => true, undefined, readSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  for (const { id, source, goal } of items) await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, source, goal });
+  let state = await read();
+  for (const { id } of items) {
+    state = await host.request({ action: 'settleQueuedGoal', workspaceId, revision: state.revision, itemId: id, outcome: 'complete' });
+  }
+  expect(state.runs).toEqual([]);
+  expect(state.sourceClosures?.map(closure => closure.itemId)).toEqual(items.slice(-5).reverse().map(item => item.id));
+  host.close();
+  const reopened = create();
+  try {
+    expect((await reopened.request({ action: 'read', workspaceId })).sourceClosures).toEqual(state.sourceClosures);
+    const { id, source, goal } = items[0]!;
+    expect((await reopened.request({ action: 'receipt', workspaceId, routeKey: initial.routeKey!, id, source, goal })).admission)
+      .toEqual({ id, state: 'accepted', source, verifiedRoute: initial.routeKey });
+    expect(ask).not.toHaveBeenCalled();
+  } finally { reopened.close(); }
+});
+
+it('refuses unproven queued closures and leaves their original reviews and queue intact', async () => {
+  const { id, source, goal, status } = queuedNativeGoal('codex', 'ambiguous native state');
+  const terminal = status('complete');
+  const readSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[7]>>();
+  const { host, read, policy, ask } = await setup(false, undefined, async () => true, undefined, readSource);
+  try {
+    const initial = await policy();
+    await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, source, goal });
+    const before = await read();
+    const request = { action: 'settleQueuedGoal', workspaceId, revision: before.revision, itemId: id, outcome: 'complete' } as const;
+    const rejectsWithoutChangingQueue = async (input: ObserveTeamRequest = request) => {
+      await expect(host.request(input)).rejects.toThrow();
+      expect(await read()).toEqual(before);
+    };
+    await rejectsWithoutChangingQueue({ ...request, itemId: 'invalid-id' });
+    await rejectsWithoutChangingQueue({ ...request, itemId: randomUUID() });
+    await rejectsWithoutChangingQueue({ ...request, outcome: 'blocked' } as unknown as ObserveTeamRequest);
+    await rejectsWithoutChangingQueue({ ...request, goal: 'Forged evidence' } as unknown as ObserveTeamRequest);
+    expect(readSource).not.toHaveBeenCalled();
+    for (const evidence of [undefined, { ...terminal, goal: undefined }, { ...terminal, sessionId: 'replacement-session' },
+      { ...terminal, threadId: 'replacement-thread' }, { ...terminal, state: 'unavailable' } as const,
+      { ...terminal, goal: { ...terminal.goal!, codexCreatedAt: undefined } },
+      { ...terminal, goal: { ...terminal.goal!, codexCreatedAt: source.codexCreatedAt! + 1 } },
+      { ...terminal, goal: { ...terminal.goal!, objective: 'Different objective' } },
+      { ...terminal, goal: { ...terminal.goal!, truncated: true } }, status('active'), status('blocked'), status('cancelled')]) {
+      readSource.mockResolvedValueOnce(evidence);
+      await rejectsWithoutChangingQueue();
+    }
+    readSource.mockRejectedValueOnce(new Error('Synthetic source read failure'));
+    await rejectsWithoutChangingQueue();
+    readSource.mockResolvedValueOnce(terminal);
+    await rejectsWithoutChangingQueue({ ...request, outcome: 'cancelled' });
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it.each(['codex', 'claude-code'] as const)('requires an admitted native identity before settling a legacy %s link', async sourceId => {
+  const { id, source, goal, status } = queuedNativeGoal(sourceId, 'legacy goal');
+  const readSource = vi.fn(async () => status('complete'));
+  const { host, read, policy, ask } = await setup(false, undefined, async () => true, undefined, readSource);
+  try {
+    const { revision, routeKey } = await policy();
+    await host.request({ action: 'pauseQueue', workspaceId, revision });
+    const { codexCreatedAt: _createdAt, goalId: _goalId, ...legacy } = source;
+    await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, source: legacy, goal });
+    const before = await read();
+    expect(before.queue).toMatchObject([{ id, goal, source: legacy }]);
+    await expect(host.request({ action: 'settleQueuedGoal', workspaceId, revision: before.revision, itemId: id, outcome: 'complete' }))
+      .rejects.toThrow();
+    expect(await read()).toEqual(before);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it.each(['state', 'scope'] as const)('checks the live Team %s after an explicit settlement source read resolves', async changed => {
+  const { id, source, goal, status } = queuedNativeGoal('claude-code', 'concurrent review');
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const readSource = vi.fn(async () => pendingRead.promise);
+  const { host, read, policy, scope, ask, submit } = await setup(false, undefined, async () => true, undefined, readSource);
+  try {
+    const initial = await policy();
+    await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+    await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, source, goal });
+    const before = await read();
+    const pending = host.request({ action: 'settleQueuedGoal', workspaceId, revision: before.revision, itemId: id, outcome: 'complete' });
+    const refused = expect(pending).rejects.toThrow(changed === 'state' ? 'Team changed' : 'Workspace changed');
+    await vi.waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+    const followerId = randomUUID();
+    if (changed === 'state') await submit(initial.routeKey!, followerId, 'Concurrent follower');
+    else scope.mockReturnValue('replacement-scope');
+    pendingRead.resolve(status('complete'));
+    await refused;
+    scope.mockReturnValue('scope');
+    const after = await read();
+    expect(after.queue?.map(item => item.id)).toEqual(changed === 'state' ? [id, followerId] : [id]);
+    expect(after.sourceClosures ?? []).toEqual([]);
+    expect(after.runs).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); pendingRead.resolve(status('complete')); }
+});
+
+it.each(['resume', 'drain'] as const)('settles a terminal head on %s and waits for explicit resume of its follower', async mode => {
+  const { id, source, goal, status } = queuedNativeGoal('antigravity', `terminal ${mode}`);
+  let native = status('active');
+  const readSource = vi.fn(async () => native);
+  const { host, read, policy, ask, submit } = await setup(false, undefined,
+    async (_workspace, _source, text) => native.goal?.status === 'active' && text === goal, undefined, readSource);
+  const first = deferredReply();
+  const runningId = randomUUID(), followerId = randomUUID();
+  const { revision, routeKey } = await policy();
+  try {
+    if (mode === 'resume') await host.request({ action: 'pauseQueue', workspaceId, revision });
+    else {
+      ask.mockReturnValueOnce(first.promise);
+      await submit(routeKey!, runningId, 'Prior consultation');
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    }
+    await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, source, goal });
+    await submit(routeKey!, followerId, 'Wait for the operator');
+    const before = await read();
+    native = status(mode === 'resume' ? 'complete' : 'cancelled');
+    if (mode === 'resume') await host.request({ action: 'resumeQueue', workspaceId, revision: before.revision });
+    else first.resolve(final);
+    await vi.waitFor(() => expect(host.isBusy).toBe(false));
+    const held = await read();
+    expect(held).toMatchObject({ queuePaused: true, queue: [{ id: followerId }], sourceClosures: [{ itemId: id, source, goal,
+      outcome: native.goal?.status }] });
+    expect(held.runs.map(run => [run.id, run.status])).toEqual(mode === 'resume' ? [] : [[runningId, 'completed']]);
+    expect(readSource).toHaveBeenCalledExactlyOnceWith(workspaceId, source);
+    expect(ask).toHaveBeenCalledTimes(mode === 'resume' ? 0 : 1);
+    ask.mockResolvedValue(final);
+    await host.request({ action: 'resumeQueue', workspaceId, revision: held.revision });
+    await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id: followerId, status: 'completed' }));
+  } finally { host.close(); first.resolve(final); }
+});
+
+it('holds native closure when the saved Team no longer retains the approved recipients', async () => {
+  const { id, source, goal, status } = queuedNativeGoal('codex', 'original recipients');
+  const readSource = vi.fn(async () => status('complete'));
+  const { host, read, policy, ask, save } = await setup(false, undefined, async () => true, undefined, readSource);
+  try {
+    const { revision, routeKey } = await policy();
+    await host.request({ action: 'pauseQueue', workspaceId, revision });
+    await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, source, goal });
+    const before = await read();
+    const updated = await save(before.revision, { supervisor: agy, workers: [codex] });
+    await expect(host.request({ action: 'settleQueuedGoal', workspaceId, revision: updated.revision, itemId: id, outcome: 'complete' }))
+      .rejects.toThrow();
+    const held = await host.request({ action: 'resumeQueue', workspaceId, revision: updated.revision });
+    expect(held).toMatchObject({ queuePaused: true, queue: before.queue, runs: [] });
+    expect(held.sourceClosures ?? []).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it('does not use terminal evidence for a queue head reordered during automatic drain', async () => {
+  const { id, source, goal, status } = queuedNativeGoal('codex', 'reordered drain head');
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const readSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[7]>>()
+    .mockReturnValueOnce(pendingRead.promise).mockResolvedValue(undefined);
+  let active = true;
+  const { host, read, policy, ask, submit } = await setup(false, undefined, async () => active, undefined, readSource);
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValue(final);
+  const { routeKey } = await policy();
+  const runningId = randomUUID(), followerId = randomUUID();
+  try {
+    await submit(routeKey!, runningId, 'Prior consultation before reorder');
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id, source, goal });
+    await submit(routeKey!, followerId, 'Next after reorder');
+    active = false;
+    first.resolve(final);
+    await vi.waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+    const before = await read();
+    await host.request({ action: 'reorderQueued', workspaceId, revision: before.revision, itemIds: [followerId, id] });
+    pendingRead.resolve(status('complete'));
+    await vi.waitFor(() => expect(host.isBusy).toBe(false));
+    const after = await read();
+    expect(after).toMatchObject({ queuePaused: true, queue: [{ id, source }],
+      runs: [{ id: followerId, status: 'completed' }, { id: runningId, status: 'completed' }] });
+    expect(after.sourceClosures ?? []).toEqual([]);
+    expect(ask).toHaveBeenCalledTimes(2);
+  } finally { host.close(); first.resolve(final); pendingRead.resolve(status('complete')); }
+});
+
+async function setupPromptHold(sourceId: TeamSourceLink['sourceId'] = 'codex') {
+  const sessionId = 'prompt-hold-session', threadId = 'prompt-hold-thread';
+  const source = { sourceId, sessionId, threadId, itemId: 'missing-prompt' } satisfies TeamSourceLink;
+  const itemId = randomUUID();
+  const goal = 'Keep the original reviewed prompt';
+  const unrelated = { id: 'neighbor', text: 'Unrelated native text', nonTextItems: 0 };
+  const missing: ObservedCodexNativeQueueStatus = { sessionId, threadId, state: 'ready', items: [unrelated],
+    ...(sourceId === 'antigravity' ? { antigravityQueueComplete: true } : {}) };
+  const row = { id: source.itemId, text: goal, nonTextItems: 0 };
+  const exact = { ...missing, items: [unrelated, row] };
+  const readSource = vi.fn<NonNullable<ConstructorParameters<typeof ObserveTeams>[7]>>().mockResolvedValue(missing);
+  const editSource = vi.fn();
+  const controlSource = vi.fn();
+  const withdrawSource = vi.fn();
+  const syncCodexOrder = vi.fn();
+  const handoffSource = vi.fn();
+  const nativeWrites = [editSource, controlSource, withdrawSource, syncCodexOrder, handoffSource];
+  const env = await setup(false, undefined, async () => true, editSource, readSource, controlSource,
+    withdrawSource, syncCodexOrder, handoffSource);
+  const { revision, routeKey } = await env.policy();
+  await env.host.request({ action: 'pauseQueue', workspaceId, revision });
+  await env.submit(routeKey!, randomUUID(), 'Earlier Team prompt');
+  await env.host.request({ action: 'submit', workspaceId, routeKey: routeKey!, id: itemId, goal, source });
+  await env.submit(routeKey!, randomUUID(), 'Later Team prompt');
+  const before = await env.read();
+  return { ...env, before, itemId, goal, source, readSource, nativeWrites, withdrawSource, handoffSource, row, exact, missing };
+}
+
+it.each(['codex', 'claude-code', 'antigravity'] as const)('holds and restores the exact reviewed %s prompt across restart', async sourceId => {
+  const { host, create, ask, before, itemId, goal, source, exact, missing, dataRoot, nativeWrites, readSource } = await setupPromptHold(sourceId);
+  const request = { workspaceId, revision: before.revision, itemId };
+  expect(before.queuePromptSync).toBe(true);
+  const evidence = await host.request({ ...request, action: 'inspectQueuedSource' });
+  expect(evidence.queuedSources).toEqual([{ itemId, state: 'missing' }]);
+  expect(JSON.stringify(evidence)).not.toContain(missing.items[0]!.text);
+
+  const earliest = Date.now();
+  const held = await host.request({ ...request, action: 'holdMissingPrompt' });
+  const hold = held.heldPrompts?.[0];
+  expect(held).toMatchObject({ revision: before.revision + 1, queuePaused: true, runs: [],
+    queue: [before.queue![0], before.queue![2]],
+    heldPrompts: [{ item: before.queue![1], position: 2, observedAt: expect.any(Number) }] });
+  expect(hold?.observedAt).toBeGreaterThanOrEqual(earliest);
+  expect(hold?.observedAt).toBeLessThanOrEqual(Date.now());
+  expect(readSource.mock.calls).toEqual([[workspaceId, source], [workspaceId, source]]);
+  await expect(host.request({ ...request, action: 'holdMissingPrompt' })).rejects.toThrow('Team changed');
+  expect(readSource).toHaveBeenCalledTimes(2);
+  const persisted = JSON.parse(readFileSync(path.join(dataRoot, readdirSync(dataRoot)[0]!), 'utf8'));
+  expect(persisted).toMatchObject({ heldPrompts: [hold] });
+  expect(persisted).not.toHaveProperty('queuePromptSync');
+  const policy = await host.request({ action: 'policy', workspaceId });
+  expect(policy).not.toHaveProperty('heldPrompts');
+  expect(JSON.stringify(policy)).not.toContain(goal);
+  host.close();
+
+  const reopened = create();
+  try {
+    const current = await reopened.request({ action: 'read', workspaceId });
+    expect(current).toMatchObject({ revision: held.revision, queuePaused: true, queue: held.queue, heldPrompts: [hold] });
+    readSource.mockResolvedValue(exact);
+    const progress = reopened.sourceProgress(workspaceId, sourceId, exact);
+    expect(progress.teamProgress?.entries).toEqual([{ itemId: source.itemId, state: 'held' }]);
+    expect(teamSourceInbox(sourceId, progress, current.queue!, current.runs, current).map(({ source }) => source.itemId))
+      .toEqual([missing.items[0]!.id]);
+    await expect(reopened.request({ action: 'importSourceQueue', workspaceId, revision: current.revision,
+      routeKey: current.routeKey!, entries: [{ id: randomUUID(), source, goal }] })).rejects.toThrow();
+    expect(await reopened.request({ action: 'submit', workspaceId, routeKey: current.routeKey!, id: randomUUID(), source, goal }))
+      .toMatchObject({ revision: current.revision, admission: { state: 'rejected' } });
+
+    readSource.mockClear();
+    const restored = await reopened.request({ action: 'restoreHeldPrompt', workspaceId, revision: current.revision, itemId });
+    expect(restored).toMatchObject({ revision: current.revision + 1, queuePaused: true, queue: before.queue, runs: [] });
+    expect(restored.heldPrompts ?? []).toEqual([]);
+    expect(await reopened.request({ action: 'read', workspaceId })).toMatchObject({ queue: before.queue, queuePaused: true });
+    expect(readSource).toHaveBeenCalledExactlyOnceWith(workspaceId, source);
+    for (const operation of [ask, ...nativeWrites]) expect(operation).not.toHaveBeenCalled();
+  } finally { reopened.close(); }
+});
+
+it('requires a new complete scoped absence check before holding a missing Team prompt', async () => {
+  const { host, before, itemId, read, readSource, missing, exact, row, ask } = await setupPromptHold();
+  const request = { workspaceId, revision: before.revision, itemId };
+  try {
+    expect((await host.request({ ...request, action: 'inspectQueuedSource' })).queuedSources).toEqual([{ itemId, state: 'missing' }]);
+    const ambiguous: (ObservedCodexNativeQueueStatus | undefined)[] = [
+      undefined, { ...missing, state: 'private' }, { ...missing, sessionId: 'other-session' },
+      { ...missing, threadId: 'other-thread' }, { ...missing, truncated: true }, { ...missing, queueUnavailable: true },
+      exact, { ...missing, items: [{ ...row, text: 'Edited native text' }] },
+      { ...missing, items: [{ ...row, nonTextItems: 1 }] }, { ...missing, items: [row, row] },
+      { ...missing, items: [{ ...row, id: 'replacement-id' }] },
+    ];
+    for (const status of ambiguous) {
+      readSource.mockResolvedValueOnce(status);
+      const inspection = await host.request({ ...request, action: 'inspectQueuedSource' });
+      expect(inspection.queuedSources?.[0]?.state).not.toBe('missing');
+      readSource.mockResolvedValueOnce(status);
+      await expect(host.request({ ...request, action: 'holdMissingPrompt' })).rejects.toThrow();
+    }
+    readSource.mockRejectedValueOnce(new Error('Source offline'));
+    await expect(host.request({ ...request, action: 'holdMissingPrompt' })).rejects.toThrow();
+    const after = await read();
+    expect(after).toMatchObject({ revision: before.revision, queuePaused: true, queue: before.queue, runs: [] });
+    expect(after.heldPrompts ?? []).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it.each(['holdMissingPrompt', 'restoreHeldPrompt'] as const)('invalidates %s after a concurrent Team queue change', async action => {
+  const { host, before, itemId, readSource, read, submit, missing, exact, ask } = await setupPromptHold();
+  const initial = { workspaceId, revision: before.revision, itemId };
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  const evidence = action === 'holdMissingPrompt' ? missing : exact;
+  try {
+    const current = action === 'holdMissingPrompt' ? before : await host.request({ ...initial, action: 'holdMissingPrompt' });
+    readSource.mockClear().mockReturnValueOnce(pendingRead.promise);
+    const refused = expect(host.request({ ...initial, action, revision: current.revision })).rejects.toThrow('Team changed');
+    await vi.waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+    await submit(current.routeKey!, randomUUID(), 'A concurrent Team prompt');
+    const changed = await read();
+    pendingRead.resolve(evidence);
+    await refused;
+    const after = await read();
+    expect(after).toMatchObject({ revision: changed.revision, queuePaused: true, queue: changed.queue, runs: [] });
+    expect(after.heldPrompts).toEqual(current.heldPrompts);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); pendingRead.resolve(evidence); }
+});
+
+it('invalidates missing evidence after a native write settles at the same Team revision', async () => {
+  const { host, before, itemId, readSource, read, missing, withdrawSource, ask } = await setupPromptHold();
+  const pendingRead = deferredReply<ObservedCodexNativeQueueStatus>();
+  readSource.mockReturnValueOnce(pendingRead.promise);
+  withdrawSource.mockResolvedValue('changed');
+  const request = { workspaceId, revision: before.revision, itemId };
+  try {
+    const refused = expect(host.request({ ...request, action: 'holdMissingPrompt' })).rejects.toThrow('Team changed');
+    await vi.waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+    const withdrawal = await host.request({ ...request, action: 'withdrawQueuedSource', sourceRevision: '1'.repeat(64) });
+    expect(withdrawal).toMatchObject({ revision: before.revision, sourceWithdrawal: { itemId, outcome: 'changed' } });
+    pendingRead.resolve(missing);
+    await refused;
+    const after = await read();
+    expect(after).toMatchObject({ revision: before.revision, queue: before.queue, queuePaused: true });
+    expect(after.heldPrompts ?? []).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); pendingRead.resolve(missing); }
+});
+
+it('does not hold a waiting prompt while an unrelated Team consultation is running', async () => {
+  const { host, before, itemId, readSource, read, ask } = await setupPromptHold();
+  const pendingReply = deferredReply();
+  ask.mockReturnValueOnce(pendingReply.promise);
+  try {
+    await host.request({ action: 'resumeQueue', workspaceId, revision: before.revision });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    const current = await read();
+    await expect(host.request({ action: 'holdMissingPrompt', workspaceId, revision: current.revision, itemId })).rejects.toThrow();
+    const after = await read();
+    expect(after).toMatchObject({ revision: current.revision, queue: current.queue, runs: [{ status: 'running' }] });
+    expect(after.heldPrompts ?? []).toEqual([]);
+    expect(readSource).not.toHaveBeenCalled();
+  } finally { host.close(); pendingReply.resolve(final); }
+});
+
+it('leaves a held prompt reviewable after failed restores and dismisses it locally while offline', async () => {
+  const { host, before, itemId, read, readSource, save, exact, row, missing, ask, nativeWrites } = await setupPromptHold();
+  try {
+    const held = await host.request({ action: 'holdMissingPrompt', workspaceId, revision: before.revision, itemId });
+    const restore = { action: 'restoreHeldPrompt', workspaceId, revision: held.revision, itemId } as const;
+    for (const status of [missing, { ...exact, items: [{ ...row, id: 'replacement-id' }] },
+      { ...exact, items: [{ ...row, text: `${row.text} edited` }] }, { ...exact, items: [{ ...row, nonTextItems: 1 }] },
+      { ...exact, truncated: true }]) {
+      readSource.mockResolvedValueOnce(status);
+      await expect(host.request(restore)).rejects.toThrow();
+    }
+    expect(await read()).toMatchObject({ revision: held.revision, heldPrompts: held.heldPrompts, queue: held.queue });
+    const changed = await save(held.revision, { supervisor: agy, workers: [codex] });
+    readSource.mockResolvedValue(exact);
+    await expect(host.request({ ...restore, revision: changed.revision })).rejects.toThrow();
+    expect(await read()).toMatchObject({ revision: changed.revision, heldPrompts: held.heldPrompts, queue: held.queue });
+
+    readSource.mockClear().mockRejectedValue(new Error('Source offline'));
+    const dismissed = await host.request({ ...restore, action: 'dismissHeldPrompt', revision: changed.revision });
+    expect(dismissed).toMatchObject({ revision: changed.revision + 1, queuePaused: true, queue: held.queue, runs: [] });
+    expect((await read()).heldPrompts ?? []).toEqual([]);
+    for (const operation of [readSource, ask, ...nativeWrites]) expect(operation).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it('keeps every review at capacity and clamps the original position when the live queue shrinks', async () => {
+  const { host, before, itemId, goal, source, read, readSource, exact, ask, submit } = await setupPromptHold();
+  const holdLimit = 20;
+  const addLinked = async (index: number) => {
+    const id = randomUUID();
+    await host.request({ action: 'submit', workspaceId, routeKey: before.routeKey!, id, goal: `${goal} ${index}`,
+      source: { ...source, itemId: `missing-${index}` } });
+    return id;
+  };
+  try {
+    let current = await host.request({ action: 'holdMissingPrompt', workspaceId, revision: before.revision, itemId });
+    for (let index = 1; index < holdLimit; index++) {
+      const id = await addLinked(index);
+      current = await host.request({ action: 'holdMissingPrompt', workspaceId, revision: (await read()).revision, itemId: id });
+    }
+    expect(current.heldPrompts).toHaveLength(holdLimit);
+    const overflowId = await addLinked(holdLimit);
+    const overflow = await read();
+    await expect(host.request({ action: 'holdMissingPrompt', workspaceId, revision: overflow.revision, itemId: overflowId }))
+      .rejects.toThrow();
+    expect(await read()).toMatchObject({ revision: overflow.revision, queue: overflow.queue, heldPrompts: current.heldPrompts });
+
+    for (let index = overflow.queue!.length; index < MAX_TEAM_QUEUED_GOALS; index++) {
+      await submit(before.routeKey!, randomUUID(), `Fill the live queue ${index}`);
+    }
+    readSource.mockResolvedValue(exact);
+    const restore = { action: 'restoreHeldPrompt', workspaceId, itemId } as const;
+    const full = await read();
+    await expect(host.request({ ...restore, revision: full.revision })).rejects.toThrow();
+    expect(await read()).toMatchObject({ revision: full.revision, queue: full.queue, heldPrompts: current.heldPrompts });
+
+    let emptied = full;
+    for (const row of full.queue!) {
+      emptied = await host.request({ action: 'removeQueued', workspaceId, revision: emptied.revision, itemId: row.id });
+    }
+    const restored = await host.request({ ...restore, revision: emptied.revision });
+    expect(restored).toMatchObject({ queuePaused: true, queue: [before.queue![1]], runs: [] });
+    expect(restored.heldPrompts).toEqual(current.heldPrompts?.filter(({ item }) => item.id !== itemId));
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+const sourceWatchIntervalMs = 100;
+const tickSourceWatch = () => vi.advanceTimersByTimeAsync(sourceWatchIntervalMs);
+
+it.each(['codex', 'claude-code', 'antigravity'] as const)(
+  'watches a saved %s prompt after restart and reports only its hold count in policy', async sourceId => {
+    const { host, create, before, goal, itemId, source, missing, readSource, ask, discover, nativeWrites } = await setupPromptHold(sourceId);
+    expect((await host.request({ action: 'policy', workspaceId })).activity).toEqual({ queued: 3, paused: true });
+    const discoveries = discover.mock.calls.length;
+    host.close();
+    vi.useFakeTimers();
+    const watcher = create();
+    try {
+      watcher.startSourceWatch(() => [workspaceId], sourceWatchIntervalMs);
+      expect(readSource).not.toHaveBeenCalled();
+      await tickSourceWatch();
+      expect(readSource.mock.calls).toEqual([[workspaceId, source], [workspaceId, source]]);
+      const policy = await watcher.request({ action: 'policy', workspaceId });
+      expect(policy.activity).toEqual({ queued: 2, paused: true, held: 1 });
+      expect(policy).not.toHaveProperty('heldPrompts');
+      for (const privateValue of [goal, itemId, source.itemId, missing.items[0]!.text]) {
+        expect(JSON.stringify(policy)).not.toContain(privateValue);
+      }
+      await tickSourceWatch();
+      expect(readSource).toHaveBeenCalledTimes(2);
+      expect(discover).toHaveBeenCalledTimes(discoveries);
+      for (const operation of [ask, ...nativeWrites]) expect(operation).not.toHaveBeenCalled();
+    } finally { watcher.close(); }
+
+    const reopened = create();
+    try {
+      const persisted = await reopened.request({ action: 'read', workspaceId });
+      expect(persisted).toMatchObject({
+        revision: before.revision + 1, queuePaused: true, runs: [], queue: [before.queue![0], before.queue![2]],
+        heldPrompts: [{ item: before.queue![1], position: 2, observedAt: expect.any(Number) }],
+      });
+      await reopened.request({ action: 'dismissHeldPrompt', workspaceId, revision: persisted.revision, itemId });
+      expect((await reopened.request({ action: 'policy', workspaceId })).activity).toEqual({ queued: 2, paused: true });
+    } finally { reopened.close(); }
+  },
+);
+
+it.each([
+  ['codex', 'complete'], ['claude-code', 'complete'], ['antigravity', 'complete'], ['antigravity', 'cancelled'],
+] as const)('confirms a watched %s goal is %s on a second read before closing it', async (sourceId, outcome) => {
+  const { id, source, goal, status } = queuedNativeGoal(sourceId, 'watched source');
+  const readSource = vi.fn().mockResolvedValue(status(outcome));
+  const { host, ask, discover, policy, read } = await setup(false, undefined, async () => true, undefined, readSource);
+  const initial = await policy();
+  await host.request({ action: 'pauseQueue', workspaceId, revision: initial.revision });
+  await host.request({ action: 'submit', workspaceId, routeKey: initial.routeKey!, id, source, goal });
+  const before = await read();
+  const discoveries = discover.mock.calls.length;
+  // The first observation is terminal, but the independent confirmation disagrees.
+  readSource.mockResolvedValueOnce(status(outcome)).mockResolvedValueOnce(status('active'));
+  vi.useFakeTimers();
+  try {
+    host.startSourceWatch(() => [workspaceId], sourceWatchIntervalMs);
+    await tickSourceWatch();
+    expect(readSource.mock.calls).toEqual([[workspaceId, source], [workspaceId, source]]);
+    expect(await read()).toEqual(before);
+    await tickSourceWatch();
+    expect(readSource.mock.calls.slice(2)).toEqual([[workspaceId, source], [workspaceId, source]]);
+    expect(await read()).toMatchObject({ revision: before.revision + 1, queuePaused: true, queue: [], runs: [],
+      sourceClosures: [{ itemId: id, source, goal, outcome, observedAt: expect.any(Number) }] });
+    expect((await policy()).activity).toEqual({ queued: 0, paused: true });
+    expect(discover).toHaveBeenCalledTimes(discoveries);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); }
+});
+
+it('rotates the watch across saved conversations after an unavailable read and never overlaps scans', async () => {
+  const { host, before, source, readSource, submit, scope, exact } = await setupPromptHold();
+  const second = queuedNativeGoal('claude-code', 'second conversation');
+  const third = queuedNativeGoal('antigravity', 'third conversation');
+  const otherWorkspace = 'other-project';
+  scope.mockImplementation(id => id === workspaceId ? 'scope' : id === otherWorkspace ? 'other-scope' : undefined);
+  const matching = { id: 'same-conversation', text: 'Another prompt in this conversation', nonTextItems: 0 };
+  await host.request({ action: 'submit', workspaceId, routeKey: before.routeKey!, id: randomUUID(),
+    source: { ...source, itemId: matching.id }, goal: matching.text });
+  await host.request({ action: 'submit', workspaceId, routeKey: before.routeKey!, id: second.id, source: second.source, goal: second.goal });
+  const other = await host.request({ action: 'save', workspaceId: otherWorkspace, revision: 0, policy: { supervisor: codex, workers: [agy] } });
+  await host.request({ action: 'pauseQueue', workspaceId: otherWorkspace, revision: other.revision });
+  await host.request({ action: 'submit', workspaceId: otherWorkspace, routeKey: other.routeKey!, id: third.id, source: third.source, goal: third.goal });
+  await submit(before.routeKey!, randomUUID(), 'Unlinked last row');
+  const pending = deferredReply<ObservedCodexNativeQueueStatus>();
+  const scopes = vi.fn<() => readonly string[]>().mockReturnValue([]);
+  const statuses = new Map([
+    [source.threadId, { ...exact, items: [...exact.items, matching] }],
+    [second.source.threadId, second.status('active')], [third.source.threadId, third.status('active')],
+  ]);
+  readSource.mockImplementationOnce(() => pending.promise).mockImplementation(async (_workspace, link) => statuses.get(link.threadId));
+  vi.useFakeTimers();
+  try {
+    host.startSourceWatch(scopes, sourceWatchIntervalMs);
+    await tickSourceWatch();
+    expect(readSource).not.toHaveBeenCalled();
+    scopes.mockReturnValue([workspaceId, otherWorkspace]);
+    await tickSourceWatch();
+    expect(readSource).toHaveBeenCalledTimes(1);
+    expect(host.isBusy).toBe(false);
+    await vi.advanceTimersByTimeAsync(3 * sourceWatchIntervalMs);
+    expect(readSource).toHaveBeenCalledTimes(1);
+    pending.reject(new Error('Source offline'));
+    await vi.advanceTimersByTimeAsync(0);
+    await tickSourceWatch();
+    expect(readSource).toHaveBeenCalledTimes(2);
+    await tickSourceWatch();
+    expect(readSource).toHaveBeenCalledTimes(3);
+    expect(readSource.mock.calls).toEqual(expect.arrayContaining([
+      [workspaceId, source], [workspaceId, second.source], [otherWorkspace, third.source],
+    ]));
+    await tickSourceWatch();
+    expect(readSource.mock.lastCall).toEqual(readSource.mock.calls[0]);
+  } finally { host.close(); pending.resolve(exact); }
+});
+
+it.each(['the prompt reappears', 'the queue changes', 'the workspace changes', 'a source write ends', 'the host closes'] as const)(
+  'discards a watched prompt hold if %s before confirmation', async change => {
+    const { host, before, itemId, read, create, scope, submit, readSource, withdrawSource, exact, missing } = await setupPromptHold();
+    const pending = deferredReply<ObservedCodexNativeQueueStatus>();
+    readSource.mockResolvedValueOnce(missing).mockReturnValueOnce(pending.promise);
+    vi.useFakeTimers();
+    try {
+      host.startSourceWatch(() => [workspaceId], sourceWatchIntervalMs);
+      await tickSourceWatch();
+      expect(readSource).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual(before);
+      if (change === 'the queue changes') await submit(before.routeKey!, randomUUID(), 'Concurrent Team prompt');
+      const current = await read();
+      if (change === 'the workspace changes') scope.mockReturnValue('replacement-scope');
+      if (change === 'a source write ends') {
+        withdrawSource.mockResolvedValue('changed');
+        const withdrawal = await host.request({ action: 'withdrawQueuedSource', workspaceId, revision: before.revision,
+          itemId, sourceRevision: '1'.repeat(64) });
+        expect(withdrawal).toMatchObject({ revision: before.revision, sourceWithdrawal: { itemId, outcome: 'changed' } });
+      }
+      if (change === 'the host closes') host.close();
+      pending.resolve(change === 'the prompt reappears' ? exact : missing);
+      await vi.advanceTimersByTimeAsync(0);
+      if (change === 'the workspace changes') scope.mockImplementation(id => id === workspaceId ? 'scope' : undefined);
+      const reopened = create();
+      try {
+        const persisted = await reopened.request({ action: 'read', workspaceId });
+        expect(persisted).toMatchObject({
+          revision: current.revision, queue: current.queue, queuePaused: true, runs: [],
+        });
+        expect(persisted.heldPrompts ?? []).toEqual([]);
+        if (change === 'the host closes') {
+          await vi.advanceTimersByTimeAsync(3 * sourceWatchIntervalMs);
+          expect(readSource).toHaveBeenCalledTimes(2);
+        }
+      } finally { reopened.close(); }
+    } finally { host.close(); pending.resolve(missing); }
+  },
+);
+
+it('watches a paused queue while an unrelated workspace runs a consultation', async () => {
+  const { host, before, itemId, read, ask, scope } = await setupPromptHold();
+  const otherWorkspace = 'other-project';
+  scope.mockImplementation(id => id === workspaceId ? 'scope' : id === otherWorkspace ? 'other-scope' : undefined);
+  const other = await host.request({ action: 'save', workspaceId: otherWorkspace, revision: 0, policy: { supervisor: codex, workers: [agy] } });
+  const pending = deferredReply();
+  ask.mockReturnValueOnce(pending.promise);
+  try {
+    await host.request({ action: 'start', workspaceId: otherWorkspace, revision: other.revision, goal: 'Independent consultation' });
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(host.isBusy).toBe(true);
+    vi.useFakeTimers();
+    host.startSourceWatch(() => [workspaceId, otherWorkspace], sourceWatchIntervalMs);
+    await tickSourceWatch();
+    expect(await read()).toMatchObject({ revision: before.revision + 1, queuePaused: true, runs: [],
+      heldPrompts: [{ item: { id: itemId } }] });
+    expect((await host.request({ action: 'policy', workspaceId: otherWorkspace })).activity?.latest).toBe('running');
+    expect(ask).toHaveBeenCalledTimes(1);
+  } finally { host.close(); pending.resolve(final); }
+});
+
+it.each(['invalid recipients', 'reserved handoff', 'active consultation', 'pending native write'] as const)(
+  'skips source watching for a paused queue with %s', async condition => {
+    const { host, before, itemId, read, save, ask, readSource, handoffSource, withdrawSource } = await setupPromptHold();
+    const pendingReply = deferredReply();
+    const pendingWrite = deferredReply<'changed'>();
+    let withdrawal: ReturnType<ObserveTeams['request']> | undefined;
+    try {
+      if (condition === 'invalid recipients') await save(before.revision, { supervisor: agy, workers: [codex] });
+      if (condition === 'reserved handoff') {
+        handoffSource.mockResolvedValueOnce('unknown');
+        const [item] = before.queue!;
+        const target = { sourceId: 'antigravity', sessionId: 'handoff-session', threadId: 'handoff-thread', model: 'two' } as const;
+        const reserved = await host.request({ action: 'handoffQueued', workspaceId, revision: before.revision,
+          itemId: item!.id, target, goal: item!.goal, sourceRevision: 'a'.repeat(64) });
+        expect(reserved).toMatchObject({ queueHandoff: { itemId: item!.id, target } });
+      }
+      if (condition === 'active consultation') {
+        ask.mockReturnValueOnce(pendingReply.promise);
+        await host.request({ action: 'resumeQueue', workspaceId, revision: before.revision });
+        await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+        await host.request({ action: 'pauseQueue', workspaceId, revision: (await read()).revision });
+      }
+      if (condition === 'pending native write') {
+        withdrawSource.mockReturnValueOnce(pendingWrite.promise);
+        withdrawal = host.request({ action: 'withdrawQueuedSource', workspaceId, revision: before.revision,
+          itemId, sourceRevision: '1'.repeat(64) });
+        await vi.waitFor(() => expect(withdrawSource).toHaveBeenCalledTimes(1));
+      }
+      const current = await read();
+      expect(current.queuePaused).toBe(true);
+      vi.useFakeTimers();
+      host.startSourceWatch(() => [workspaceId], sourceWatchIntervalMs);
+      await tickSourceWatch();
+      expect(readSource).not.toHaveBeenCalled();
+      expect(await read()).toEqual(current);
+    } finally {
+      pendingWrite.resolve('changed');
+      await withdrawal;
+      host.close();
+      pendingReply.resolve(final);
+    }
+  },
+);
+
+it('does not rebuild idle workspace boundaries each tick and still sees a later team save', async () => {
+  const readSource = vi.fn(async () => undefined);
+  const { host, scope, save, ask } = await setup(false, undefined, async () => true, undefined, readSource);
+  scope.mockImplementation(id => 'scope-' + id);
+  let workspaces = [workspaceId, 'other-workspace'];
+  vi.useFakeTimers();
+  try {
+    host.startSourceWatch(() => workspaces, sourceWatchIntervalMs);
+    await tickSourceWatch();
+    scope.mockClear();
+    await tickSourceWatch();
+    await tickSourceWatch();
+    expect(scope).not.toHaveBeenCalled();
+    expect(readSource).not.toHaveBeenCalled();
+    const saved = await save(0);
+    const paused = await host.request({ action: 'pauseQueue', workspaceId, revision: saved.revision });
+    const { source, id, goal } = queuedNativeGoal('codex', 'later goal');
+    await host.request({ action: 'submit', workspaceId, source, id, goal, routeKey: paused.routeKey! });
+    await tickSourceWatch();
+    expect(readSource).toHaveBeenCalledWith(workspaceId, source);
+    workspaces = ['other-workspace'];
+    await tickSourceWatch();
+    expect(readSource).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+  } finally { host.close(); vi.useRealTimers(); }
 });

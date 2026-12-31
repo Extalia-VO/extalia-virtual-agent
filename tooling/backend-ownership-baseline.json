@@ -695,9 +695,9 @@
     {
       "path": "packages/host/src/antigravityQueueStream.ts",
       "category": "legacy-backend",
-      "sha256": "40de9913237e8d3e3c878556836cc91848c196782569011a6ee63c4582bb7e9d",
-      "loc": 242,
-      "bytes": 10116,
+      "sha256": "5c00400f4c0d3dfe2c896f87f0de36b494967c14db547b0633471f65e3de5a71",
+      "loc": 243,
+      "bytes": 10230,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -760,6 +760,17 @@
       "unresolvedRuntimeImports": 0
     },
     {
+      "path": "packages/host/src/claudeTeamEvidence.ts",
+      "category": "legacy-backend",
+      "sha256": "3798fe9c80962b946022e091b4d48156ecf56fa6cebdaaefa5434ee39170c5f4",
+      "loc": 67,
+      "bytes": 3656,
+      "effectKinds": [
+        "node-builtin"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
       "path": "packages/host/src/codexNativeQueue.ts",
       "category": "legacy-backend",
       "sha256": "8cfa43b0ed9c7432329122a3f90b5ab24de7aab7a925aaa9b7977df95b78bd97",
@@ -774,9 +785,9 @@
     {
       "path": "packages/host/src/codexNativeQueueOwner.ts",
       "category": "legacy-backend",
-      "sha256": "ca24ad35e32a9c3e8fb9f7736e89a07907ee0f148b5e91ce681d717a1674d264",
-      "loc": 267,
-      "bytes": 17277,
+      "sha256": "4c54cbc273a470ec8c6ecb2c42a56066f03d5bfca99c6c6033bcad4023649b5c",
+      "loc": 295,
+      "bytes": 19498,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -1956,9 +1967,9 @@
     {
       "path": "packages/host/src/observations.ts",
       "category": "legacy-backend",
-      "sha256": "c01f91b7a7cd4fd1ceb20553e9966686b2b59030fd892fb4d761a6f86fffadbd",
-      "loc": 2254,
-      "bytes": 141905,
+      "sha256": "766098b3e5606a7a7864794a92b31b49f59a0aee70426695d3ad695130682bdd",
+      "loc": 2270,
+      "bytes": 143001,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -1992,9 +2003,9 @@
     {
       "path": "packages/host/src/observedAntigravityNativeQueue.ts",
       "category": "legacy-backend",
-      "sha256": "b0e752b1215618e90a0bb6b27e30c15acf436a2ab74325bacd14568cd0d3cf10",
-      "loc": 541,
-      "bytes": 27935,
+      "sha256": "fd151dba7c6d799eccaa62b8ea45831a08154043873a8f03c9b259d70d4b1e3f",
+      "loc": 682,
+      "bytes": 37533,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2003,12 +2014,23 @@
     {
       "path": "packages/host/src/observedClaudeQueueOwner.ts",
       "category": "legacy-backend",
-      "sha256": "d023b5007ef3e3acc0a9fa54de44376e647f0882fbd08f3e79cc09df11bbec53",
+      "sha256": "b44c76dd5032817c0188440c67a7f96ec5f97f41fab01dad7080aea04e1d6791",
       "loc": 140,
-      "bytes": 6531,
+      "bytes": 6577,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
+      ],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/host/src/observedClaudeTeamQueue.ts",
+      "category": "legacy-backend",
+      "sha256": "d451c726002d6cf188386b8f1dcbca888f8024477ac567f9c53b87bf2463ae51",
+      "loc": 95,
+      "bytes": 5675,
+      "effectKinds": [
+        "node-builtin"
       ],
       "unresolvedRuntimeImports": 0
     },
@@ -2037,9 +2059,9 @@
     {
       "path": "packages/host/src/observedCliResumeService.ts",
       "category": "legacy-backend",
-      "sha256": "f65e7c0ee3cd3f277afbdf2f7ee9d64a6ee3085eb22009c07bc592f4fa4236f0",
-      "loc": 460,
-      "bytes": 36040,
+      "sha256": "3c024d0298380a4f4cd1ee7bed4450a4886dcd4284b58dc8fec96146712d4e6a",
+      "loc": 505,
+      "bytes": 39223,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2049,9 +2071,9 @@
     {
       "path": "packages/host/src/observedCodexNativeQueueService.ts",
       "category": "legacy-backend",
-      "sha256": "63b3919f8f0ade31cf7d0fa688d80a5fdb675e561718681e5d5e4faf59674b2d",
-      "loc": 230,
-      "bytes": 15515,
+      "sha256": "867a6dee9f34e468a7af071e12bfa92773b17a18c0558d79296725dd05a1fe9c",
+      "loc": 319,
+      "bytes": 22336,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2102,9 +2124,9 @@
     {
       "path": "packages/host/src/observedControlService.ts",
       "category": "legacy-backend",
-      "sha256": "8c58fc4d5b2fb8b17f0c9609a2068d7da39dc4c1144fef7bfea98b9b65869156",
-      "loc": 163,
-      "bytes": 12422,
+      "sha256": "3a7791b11fa181e7b3a4e7acbdfac9be94d3d03edbefca19457de159a3ec9e89",
+      "loc": 170,
+      "bytes": 12920,
       "effectKinds": [
         "node-builtin"
       ],
@@ -2233,9 +2255,9 @@
     {
       "path": "packages/host/src/observeTeam.ts",
       "category": "legacy-backend",
-      "sha256": "1ddeede982fa882abfd69a2f16fd303e6fd859ad719d76bbca30bfded72f371e",
-      "loc": 1239,
-      "bytes": 67866,
+      "sha256": "0b7366884a661aeb7c3604df6e71080ed423043c5781433ef5a137a9eea35ee0",
+      "loc": 2216,
+      "bytes": 130405,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2470,9 +2492,9 @@
     {
       "path": "packages/host/src/service.ts",
       "category": "legacy-backend",
-      "sha256": "1858a89868a5cb4e7863902825454655c6a6a31e4185515f90507f6338854a0d",
-      "loc": 8926,
-      "bytes": 596151,
+      "sha256": "69cb183a6d16d7d2841df001cd940470e33ee56fe631350edfc19e4792bd7ea7",
+      "loc": 9030,
+      "bytes": 603497,
       "effectKinds": [
         "node-builtin",
         "runtime-call"
@@ -2908,9 +2930,9 @@
     {
       "path": "packages/importers/src/parsers.ts",
       "category": "legacy-backend",
-      "sha256": "57faf7a1f9ecec039b485acc4b6365c1b686763e8d61a167e7876be176ac2d99",
-      "loc": 1319,
-      "bytes": 83328,
+      "sha256": "65f863d22765c10d43d43c4c12d59f2e21769b89e96e212b7b2e6723995ec91e",
+      "loc": 1390,
+      "bytes": 86360,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3025,9 +3047,9 @@
     {
       "path": "packages/platform/src/knowledgeEdit.ts",
       "category": "shared-backend-review",
-      "sha256": "b13f88219b99c94cd829ceca63698fc232f5f89c707ea93a043e67dd7f7cf731",
-      "loc": 134,
-      "bytes": 8336,
+      "sha256": "51609ce75a6890cd855007219396e6364516d5279e590abedc606400baf93209",
+      "loc": 126,
+      "bytes": 8021,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3115,9 +3137,9 @@
     {
       "path": "packages/platform/src/observeTeam.ts",
       "category": "shared-backend-review",
-      "sha256": "dccea4195852e788212552a28f9a7027c41d2e870fd2492111df5171da2f161a",
-      "loc": 204,
-      "bytes": 10284,
+      "sha256": "d9e22eda74e9f15c106d8fb853f6d7047b71cbf8fa3e40b478202f6ddf376fbc",
+      "loc": 608,
+      "bytes": 34977,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -3208,6 +3230,15 @@
       "sha256": "51605cc1846e7c160214f5885a5ebfb55330b95edd0ad786d602eedcc3aea7f0",
       "loc": 114,
       "bytes": 6153,
+      "effectKinds": [],
+      "unresolvedRuntimeImports": 0
+    },
+    {
+      "path": "packages/platform/src/utf8Bytes.ts",
+      "category": "shared-backend-review",
+      "sha256": "9acb4e843c8437208034c3b4c26a166f9b2cc4e84c1f95ab55cec4eabf32b96d",
+      "loc": 9,
+      "bytes": 366,
       "effectKinds": [],
       "unresolvedRuntimeImports": 0
     },
@@ -4727,7 +4758,7 @@
     {
       "path": "apps/web/src/observe/observedCodexNativeQueueModel.ts",
       "category": "ui",
-      "runtimeSignature": "735319f2105bef6df39c6aaddfff402979b186fbb55a8e8d54de9c403a20bbda"
+      "runtimeSignature": "ca8d890e240db9b2dcc3b2730a9640f24f2c167622d2d485400908281b7000a6"
     },
     {
       "path": "apps/web/src/observe/ObservedCodexPermissionControls.tsx",
@@ -4857,12 +4888,12 @@
     {
       "path": "apps/web/src/observe/ObserveTeam.tsx",
       "category": "ui",
-      "runtimeSignature": "7a81f204e5e6b14f1e1f0bde0a75337e5f4d30d7440a272021a6390d1f56d032"
+      "runtimeSignature": "0644e1483fb93b2ed8da6571d54be4408b477415ce304c460d4e2538857264e1"
     },
     {
       "path": "apps/web/src/observe/ObserveTeamGoalQueue.tsx",
       "category": "ui",
-      "runtimeSignature": "b4a10bd65629d88a6907d8554f82151778758c8a33ad3622e6bb794cdfbd2062"
+      "runtimeSignature": "7aa86e157312523e8317c7dc43e6449a6ecdb75933921f4c38ebb6f156a6bc71"
     },
     {
       "path": "apps/web/src/observe/observeTeamGoals.ts",
@@ -4873,6 +4904,66 @@
       "path": "apps/web/src/observe/teamAdmission.ts",
       "category": "ui",
       "runtimeSignature": "e5b9841936b1e72ee96bc30faffd8627ea5fc4bf8b2350a92327462c49a68485"
+    },
+    {
+      "path": "apps/web/src/observe/TeamCodexGoalControl.tsx",
+      "category": "ui",
+      "runtimeSignature": "3026509c78d69067d36c16cbfde8eb1f97ddcb7e68d74fb0d349a0c41135e642"
+    },
+    {
+      "path": "apps/web/src/observe/teamGoalSettlement.ts",
+      "category": "ui",
+      "runtimeSignature": "0c500b890dfe7fb5091b9816c32ce1c80d8d222a640ec830e10a5623311de2c0"
+    },
+    {
+      "path": "apps/web/src/observe/TeamHeldPromptList.tsx",
+      "category": "ui",
+      "runtimeSignature": "c252a677f556ff1dfcf59251a17cb8689be6c0a2e6b5f69ea82f1793a4cafea4"
+    },
+    {
+      "path": "apps/web/src/observe/teamPromptHolds.ts",
+      "category": "ui",
+      "runtimeSignature": "0c500b890dfe7fb5091b9816c32ce1c80d8d222a640ec830e10a5623311de2c0"
+    },
+    {
+      "path": "apps/web/src/observe/teamQueueFollow.ts",
+      "category": "ui",
+      "runtimeSignature": "f19300491d48bf66f34b28b69dfbbe998774a9e70151f16b61dd52854bfce893"
+    },
+    {
+      "path": "apps/web/src/observe/TeamQueueHandoff.tsx",
+      "category": "ui",
+      "runtimeSignature": "c08550b3ba12a44e0fb64d8228153a5440c9ce6bb3f9e3fab129e478de1e56f8"
+    },
+    {
+      "path": "apps/web/src/observe/TeamQueueOrderReview.tsx",
+      "category": "ui",
+      "runtimeSignature": "b170d9d9d2e337bae92e6922576e3ce712016117ea5533c0399fc7d71635458c"
+    },
+    {
+      "path": "apps/web/src/observe/teamQueueRecipients.ts",
+      "category": "ui",
+      "runtimeSignature": "0c500b890dfe7fb5091b9816c32ce1c80d8d222a640ec830e10a5623311de2c0"
+    },
+    {
+      "path": "apps/web/src/observe/TeamRecipientReview.tsx",
+      "category": "ui",
+      "runtimeSignature": "71591f423a4df06b92d5869507cbda9f7ac558bedbd9cf80e578bb5f0a2f84fd"
+    },
+    {
+      "path": "apps/web/src/observe/TeamSourceClosures.tsx",
+      "category": "ui",
+      "runtimeSignature": "4efe9fe8522779c063c8d2cb1cc40e563b25aa9bd1a187bda14c6cb21047c852"
+    },
+    {
+      "path": "apps/web/src/observe/teamSourceImport.ts",
+      "category": "ui",
+      "runtimeSignature": "0c500b890dfe7fb5091b9816c32ce1c80d8d222a640ec830e10a5623311de2c0"
+    },
+    {
+      "path": "apps/web/src/observe/TeamSourceInbox.tsx",
+      "category": "ui",
+      "runtimeSignature": "c1f03223356898a46960b83d9e3b1bbaaa7fadd8277bf9e6cc85612d1e1dcaaa"
     },
     {
       "path": "apps/web/src/observe/useObservedRead.ts",
@@ -6882,7 +6973,7 @@
     {
       "path": "apps/web/src/pages/ObserverPage.tsx",
       "category": "ui",
-      "runtimeSignature": "34cb721f46abddd95488ce2e53c7be1778f3896e04613ad87fc27b2a65d60aee"
+      "runtimeSignature": "0fab55e75d3d46f94d4ea77ee380d615b70d952b09afb0faa6c450ec0846ddce"
     },
     {
       "path": "apps/web/src/pages/OfficePage.tsx",

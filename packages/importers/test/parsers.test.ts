@@ -437,6 +437,8 @@ describe('Claude Code goal receipts', () => {
   const event = (fields: Record<string, unknown>) => ({ type: 'attachment', sessionId: 's', timestamp: T1,
     attachment: { type: 'goal_status', condition: 'Build sample', met: false, ...fields } });
   const parse = (...rows: unknown[]) => parseClaude(jsonl(start, ...rows), context('claude-code'));
+  const firstId = '22222222-2222-4222-8222-222222222222';
+  const secondId = '33333333-3333-4333-8333-333333333333';
 
   it('distinguishes active, evaluated, blocked and manually cleared states without importing evaluator text', () => {
     const active = event({ sentinel: true });
@@ -460,5 +462,54 @@ describe('Claude Code goal receipts', () => {
     const clipped = parse(event({ condition: 'x'.repeat(17000) })).claudeGoal;
     expect(clipped?.truncated).toBe(true);
     expect(clipped!.objective.length).toBeLessThanOrEqual(16000);
+  });
+
+  it.each([[{}, 'active'], [{ met: true }, 'complete'], [{ failed: true }, 'blocked']])(
+    'retains the start UUID through %o evaluations', (fields, status) => {
+      const active = { ...event({ sentinel: true }), uuid: firstId, parentUuid: start.uuid };
+      expect(parse(active).claudeGoal).toEqual({ objective: 'Build sample', status: 'active', instanceId: firstId });
+      expect(parse(active, { ...event(fields), uuid: secondId, parentUuid: firstId }).claudeGoal)
+        .toEqual({ objective: 'Build sample', status, instanceId: firstId });
+    },
+  );
+
+  it('starts a fresh instance when the same condition is set again after a clear', () => {
+    const active = { ...event({ sentinel: true }), uuid: firstId };
+    const clear = event({ sentinel: true, met: true });
+    const completed = event({ met: true });
+    expect(parse(active, clear).claudeGoal).toBeNull();
+    expect(parse(active, clear, completed).claudeGoal).toEqual({ objective: 'Build sample', status: 'complete' });
+    const restarted = { ...active, uuid: secondId };
+    expect(parse(active, clear, restarted, completed).claudeGoal)
+      .toEqual({ objective: 'Build sample', status: 'complete', instanceId: secondId });
+    expect(parse(active, restarted, completed).claudeGoal)
+      .toEqual({ objective: 'Build sample', status: 'complete', instanceId: secondId });
+  });
+
+  it('stops at malformed, different, invalid-ID, and ambiguous receipts', () => {
+    const active = { ...event({ sentinel: true }), uuid: firstId };
+    const latest = event({ met: true });
+    for (const barrier of [event({ met: 'yes' }), event({ condition: 'Build sample ' }), event({ sentinel: true }),
+      { ...active, uuid: 'invalid-id' }, { ...event({ failed: true }), uuid: firstId }]) {
+      expect(parse(active, barrier, latest).claudeGoal).toEqual({ objective: 'Build sample', status: 'complete' });
+    }
+    expect(parse({ ...active, parentUuid: start.uuid }, { ...event({ met: true }), parentUuid: 'unknown' },
+      { ...latest, parentUuid: firstId }).claudeGoal).toEqual({ objective: 'Build sample', status: 'complete' });
+    expect(parse({ ...latest, uuid: secondId }).claudeGoal).toEqual({ objective: 'Build sample', status: 'complete' });
+  });
+
+  it('follows the latest conversation branch and its receipt tail within the lead session', () => {
+    const prior = { ...event({ sentinel: true }), uuid: firstId, parentUuid: start.uuid };
+    const chosen = { ...event({ sentinel: true }), uuid: secondId, parentUuid: start.uuid };
+    const reply = (uuid: string, parentUuid: string) => ({ type: 'assistant', sessionId: 's', uuid, parentUuid, timestamp: T1,
+      message: { role: 'assistant', content: 'Progress' } });
+    const rows = [prior, reply('abandoned', firstId), chosen, reply('selected', secondId)];
+    const done = { ...event({ met: true }), uuid: 'receipt', parentUuid: 'selected' };
+    const clear = { ...event({ sentinel: true, met: true }), uuid: 'clear' };
+    expect(parse(...rows, done, { ...clear, parentUuid: 'abandoned' }, { ...clear, parentUuid: 'receipt', sessionId: 'fork' },
+      { ...clear, parentUuid: 'receipt', isSidechain: true }, { ...clear, parentUuid: 'receipt', agentId: 'child' },
+      { ...clear, parentUuid: 'receipt', userType: 'test' }).claudeGoal)
+      .toEqual({ objective: 'Build sample', status: 'complete', instanceId: secondId });
+    expect(parse(...rows, done, { ...clear, parentUuid: 'selected' }).claudeGoal).toBeUndefined();
   });
 });

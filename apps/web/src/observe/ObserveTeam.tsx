@@ -1,4 +1,9 @@
-import { editableTeamCodexSource, linkedCodexGoalState, MAX_TEAM_QUEUED_GOALS, teamConsultationTurns, teamSourceText, teamTargetPaused, validTeamSourceLink } from '@extalia/platform';
+import { sourceLabel } from '@extalia/core';
+import { TeamRecipientReview, type RecipientSelection } from './TeamRecipientReview';
+import { confirmsQueueRecipients, teamRecipientRequest, teamRecipientReview } from './teamQueueRecipients';
+import { teamQueueFollowPlan } from './teamQueueFollow';
+import { buildTeamQueueHandoff } from './TeamQueueHandoff';
+import { editableTeamCodexSource, linkedTeamGoalState, linkedTeamQueueOrder, linkedTeamReorder, MAX_TEAM_QUEUED_GOALS, overlapsTeamSource, teamCodexGoalControl, teamConsultationTurns, teamSourceText, teamTargetPaused, validTeamSourceLink, withdrawableTeamSource } from '@extalia/platform';
 import type {
   AgentHostApi,
   ObservedCodexNativeQueueStatus,
@@ -10,6 +15,7 @@ import type {
   TeamRun,
   TeamRuntime,
   TeamSourceLink,
+  TeamSourceImport,
   TeamSourceInspection,
   TeamStep,
   TeamTarget,
@@ -20,6 +26,13 @@ import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { Icon } from '../ui/Icon';
 import { AgentAppLogo } from '../ui/OriginMark';
 import { Select } from '../ui/Select';
+import { TeamSourceInbox } from './TeamSourceInbox';
+import { TeamHeldPromptList } from './TeamHeldPromptList';
+import { changePromptHold, nextPromptHold } from './teamPromptHolds';
+import { TeamSourceClosures } from './TeamSourceClosures';
+import { nextGoalSettlement, settleTeamGoal } from './teamGoalSettlement';
+import { importTeamSources, matchesSourceSelection } from './teamSourceImport';
+import { TeamCodexGoalControl } from './TeamCodexGoalControl';
 import { useTeamSourceInspections } from './useTeamSourceInspections';
 import { inspectedTeamSource, ObserveTeamGoalQueue, TeamGoalSourceActions, TeamGoalSourceLabel, teamTargetLabel, type TeamGoalQueueChange } from './ObserveTeamGoalQueue';
 import {
@@ -42,9 +55,10 @@ export interface ObserveTeamProps {
   agents: ObserveTeamHost;
   workspaceId: string;
   goalDraft?: ImportedTeamGoal;
+  inboxSourceId?: TeamSourceLink['sourceId'];
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
   openSource?: (source: TeamSourceLink) => (() => void) | undefined;
-  onPolicyReady?: (policy: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks?: boolean, revision?: number) => void;
+  onPolicyReady?: (policy: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks?: boolean, revision?: number, sourceInbox?: boolean) => void;
   onSendGoalToSource?: (text: string) => void;
   copySourceGoal?: boolean | 'text';
 }
@@ -136,7 +150,7 @@ export function canRecoverTeamGoal(snapshot: ObserveTeamSnapshot, run: TeamRun, 
     && !hasRunningRun(snapshot) && !teamSettingsChanged(snapshot, draft)
     && !!run.recipients && validTeamGoal(run.goal)
     && (run.status === 'failed' || run.status === 'interrupted')
-    && !run.editPaths && !run.changes && !run.applying && !run.requeuedAs
+    && !run.editPaths && !run.changes && !run.applying && !run.requeuedAs && !run.sourceOutcome
     && (run.source === undefined || (snapshot.sourceLinks === true && validTeamSourceLink(run.source)));
 }
 
@@ -148,6 +162,78 @@ export function confirmsTeamGoalRecovery(previous: ObserveTeamSnapshot, next: Ob
     || !run.recipients || !policiesEqual(first, run.recipients)) return false;
   return next.runs.some(item => item.id === run.id && item.requeuedAs === first.id
     && item.goal === run.goal && sameTeamSourceLink(item.source, run.source));
+}
+
+type OrderChange = Extract<TeamGoalQueueChange, { action: 'syncQueuedOrder' | 'reorderLinkedCodex' }>;
+const orderDirection = (input: OrderChange) => input.action === 'reorderLinkedCodex' ? 'toCodex' : input.direction;
+
+function reviewedTeamOrder(snapshot: ObserveTeamSnapshot, status: ObservedCodexNativeQueueStatus | undefined, input: OrderChange) {
+  if (!snapshot.queue || !snapshot.queuePaused || !snapshot.queueOrderSync || !snapshot.sourceLinks) return;
+  if (input.action === 'reorderLinkedCodex') {
+    if (!snapshot.queueLinkedReorder || !snapshot.codexOrderSync || !snapshot.queueOrderFollow || snapshot.queueHandoff) return;
+    const paired = linkedTeamReorder(snapshot.queue, status, input.itemId, input.toItemId);
+    if (paired?.sourceRevision && paired.sourceRevision === input.sourceRevision) return paired.teamItemIds;
+    return;
+  }
+  const plan = linkedTeamQueueOrder(snapshot.queue, status);
+  if (!plan || input.itemId !== plan.itemId || input.sourceItemIds.length !== plan.sourceItemIds.length
+    || !plan.sourceItemIds.every((id, i) => input.sourceItemIds[i] === id)) return;
+  if (input.direction === 'toTeam' && input.sourceRevision === undefined) return plan.teamItemIds;
+  if (input.direction === 'toCodex' && snapshot.codexOrderSync && plan.codexItemIds && plan.sourceRevision
+    && input.sourceRevision === plan.sourceRevision) return snapshot.queue.map(row => row.id);
+}
+
+export function confirmsTeamOrder(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot, status: ObservedCodexNativeQueueStatus | undefined,
+  input: OrderChange, workspaceId: string): boolean {
+  const order = reviewedTeamOrder(previous, status, input);
+  if (!order || !next.queue || next.queue.length !== order.length || !next.queueOrderSync || !next.queuePaused || !next.sourceLinks
+    || (input.action === 'reorderLinkedCodex' && (!next.queueLinkedReorder || !next.queueOrderFollow || next.queueHandoff))
+    || (orderDirection(input) === 'toCodex' && !next.codexOrderSync) || previous.workspaceId !== workspaceId || next.workspaceId !== workspaceId
+    || next.revision !== previous.revision + 1 || next.routeKey !== previous.routeKey || teamSettingsChanged(previous, next)
+    || next.sourceOrder?.outcome !== 'confirmed' || next.sourceOrder.itemId !== input.itemId || next.sourceOrder.direction !== orderDirection(input)) return false;
+  const original = new Map(previous.queue!.map(item => [item.id, item]));
+  return order.every((id, i) => {
+    const row = next.queue![i], before = original.get(id);
+    return row?.id === id && !!before && row.goal === before.goal && sameTeamSourceLink(row.source, before.source)
+      && targetsEqual(row.supervisor, before.supervisor) && row.workers.length === before.workers.length
+      && before.workers.every((target, j) => targetsEqual(target, row.workers[j]!));
+  });
+}
+
+export function confirmsTeamWithdrawal(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot,
+  itemId: string, workspaceId: string): boolean {
+  const before = previous.queue, after = next.queue;
+  const source = before?.find(item => item.id === itemId)?.source;
+  if (!before || !after || !validTeamSourceLink(source) || !source.itemId || source.sourceId === 'claude-code'
+    || !previous.queueSourceWithdrawal || !next.queueSourceWithdrawal || !previous.sourceLinks || !next.sourceLinks
+    || !previous.queuePaused || !next.queuePaused || previous.workspaceId !== workspaceId || next.workspaceId !== workspaceId
+    || next.revision !== previous.revision + 1 || next.routeKey !== previous.routeKey || teamSettingsChanged(previous, next)
+    || next.sourceWithdrawal?.itemId !== itemId || next.sourceWithdrawal.outcome !== 'confirmed'
+    || before.length !== after.length + 1 || before.filter(item => item.id === itemId).length !== 1) return false;
+  return sameQueueRows(before.filter(item => item.id !== itemId), after);
+}
+
+export function confirmsTeamHandoff(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot, itemId: string,
+  workspaceId: string, outcome: 'confirmed' | 'changed' | 'kept'): boolean {
+  const before = previous.queue;
+  const item = before?.find(row => row.id === itemId);
+  if (!before || !item || item.source || !next.queue || next.queueHandoff || !previous.queuePaused || !next.queuePaused
+    || previous.workspaceId !== workspaceId || next.workspaceId !== workspaceId || next.routeKey !== previous.routeKey
+    || teamSettingsChanged(previous, next) || before.filter(row => row.id === itemId).length !== 1) return false;
+  if (outcome === 'kept') return previous.queueHandoff?.itemId === itemId && next.revision === previous.revision + 1
+    && !next.handoffReceipt && sameQueueRows(before, next.queue);
+  return !previous.queueHandoff && !!previous.queueHandoffEnabled && !!next.queueHandoffEnabled
+    && next.revision === previous.revision + 2 && next.handoffReceipt?.itemId === itemId && next.handoffReceipt.outcome === outcome
+    && sameQueueRows(outcome === 'confirmed' ? before.filter(row => row.id !== itemId) : before, next.queue);
+}
+
+function sameQueueRows(before: NonNullable<ObserveTeamSnapshot['queue']>, after: NonNullable<ObserveTeamSnapshot['queue']>) {
+  return before.length === after.length && before.every((item, index) => {
+    const current = after[index];
+    return current?.id === item.id && current.goal === item.goal && sameTeamSourceLink(current.source, item.source)
+      && targetsEqual(current.supervisor, item.supervisor) && current.workers.length === item.workers.length
+      && item.workers.every((worker, position) => targetsEqual(worker, current.workers[position]!));
+  });
 }
 
 /** An acknowledgement must describe the same paused queue, with only the reviewed text revised. */
@@ -314,13 +400,18 @@ export function canStartTeamRun(input: {
   return true;
 }
 
+function alreadyFollowing(snapshot: ObserveTeamSnapshot, source: TeamSourceLink) {
+  return snapshot.queue?.some(item => overlapsTeamSource(item.source, source))
+    || snapshot.runs.some(run => (run.status === 'running' || run.status === 'paused') && overlapsTeamSource(run.source, source));
+}
+
 export function canSubmitTeamGoal(input: Parameters<typeof canStartTeamRun>[0] & {
   source?: TeamSourceLink;
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
 }): boolean {
   const queue = input.snapshot?.queue;
   if (input.source !== undefined && (input.editMode || input.snapshot?.sourceLinks !== true || !input.snapshot.routeKey
-    || !queue || teamSourceText(input.source, input.sourceSnapshot) !== input.goal.trim())) return false;
+    || !queue || alreadyFollowing(input.snapshot, input.source) || teamSourceText(input.source, input.sourceSnapshot) !== input.goal.trim())) return false;
   if ((input.editMode && queue?.length) || (!input.editMode && queue && queue.length >= MAX_TEAM_QUEUED_GOALS)) return false;
   return canStartTeamRun({ ...input, running: input.running && (queue === undefined || !!input.editMode) });
 }
@@ -492,12 +583,36 @@ function GoalTimer({ run, label }: { run: TeamRun; label: string }) {
   );
 }
 
+type ControlCodexGoal = (runId: string, intent: 'pause' | 'resume', revision: number, sourceRevision: string) => Promise<boolean>;
+
+export function confirmsTeamCodexControl(previous: ObserveTeamSnapshot, next: ObserveTeamSnapshot,
+  runId: string, intent: 'pause' | 'resume', workspaceId: string): boolean {
+  const before = previous.runs[0], after = next.runs[0], receipt = next.goalControl;
+  return previous.codexGoalControl === true && next.codexGoalControl === true && previous.workspaceId === workspaceId
+    && next.workspaceId === workspaceId && next.revision === previous.revision + 1
+    && receipt?.outcome === 'confirmed' && receipt.runId === runId && receipt.intent === intent
+    && before?.id === runId && after?.id === runId && after.goal === before.goal
+    && before.source?.sourceId === 'codex' && before.source.itemId === undefined && sameTeamSourceLink(before.source, after.source)
+    && !!before.recipients && !!after.recipients && policiesEqual(before.recipients, after.recipients) && !after.sourceChanged
+    && (intent === 'pause' ? before.status === 'running' && after.status === 'paused' && after.sourcePaused === true
+      : before.status === 'paused' && after.status === 'running' && !after.sourcePaused);
+}
+
 type ChangeGoal = (runId: string, action: 'pause' | 'resume' | 'editGoal', goal?: string) => Promise<boolean>;
 
-function GoalControls({ t, run, busy, onChangeGoal, onStop, sourceActions, sourceSnapshot, openSource }: {
+function sourceHoldFor(run: TeamRun, snapshot?: ObservedCodexNativeQueueStatus) {
+  const source = run.source;
+  if (run.status !== 'paused' || !validTeamSourceLink(source) || source.itemId !== undefined) return;
+  const state = snapshot?.sessionId === source.sessionId ? linkedTeamGoalState(source, run.goal, snapshot) : undefined;
+  if (!run.sourcePaused && (!state || state === 'active' || state === 'paused' || state === 'changed')) return;
+  return { source, state };
+}
+
+function GoalControls({ t, run, busy, paired, onChangeGoal, onStop, sourceActions, sourceSnapshot, openSource }: {
   t: Messages;
   run: TeamRun;
   busy: boolean;
+  paired: boolean;
   onChangeGoal: ChangeGoal;
   onStop: (id: string) => void;
   sourceActions?: ReactNode;
@@ -507,11 +622,18 @@ function GoalControls({ t, run, busy, onChangeGoal, onStop, sourceActions, sourc
   const copy = t.observeTeam;
   const [draft, setDraft] = useState<string | null>(null);
   const paused = run.status === 'paused';
-  const held = paused && run.sourcePaused && run.source?.sourceId === 'codex' && run.source.itemId === undefined
-    ? run.source : undefined;
-  const local = held && sourceSnapshot?.sessionId === held.sessionId;
-  const state = local ? linkedCodexGoalState(held, run.goal, sourceSnapshot) : undefined;
-  const navigate = held && !local ? openSource?.(held) : undefined;
+  const hold = sourceHoldFor(run, sourceSnapshot);
+  const state = hold?.state;
+  const navigate = hold && !state ? openSource?.(hold.source) : undefined;
+  const displayedState = hold && (state ?? run.sourceLimit ?? 'other');
+  const holdNotices = {
+    active: copy.sourceHoldReady,
+    paused: paired ? copy.sourceHoldPaired : copy.sourceHoldWaiting,
+    changed: copy.sourceHoldChanged,
+    other: copy.sourceHoldOther,
+    ...copy.sourceHoldStates,
+  };
+  const holdNotice = displayedState && holdNotices[displayedState];
   const edit = async () => {
     if (run.source) return;
     if (paused || await onChangeGoal(run.id, 'pause')) setDraft(run.goal);
@@ -540,15 +662,12 @@ function GoalControls({ t, run, busy, onChangeGoal, onStop, sourceActions, sourc
   return (
     <>
       {sourceActions}
-      {held && <p className="observe-team-muted" role="status" data-team-goal-hold={state ?? 'other'}>
-        {state === 'paused' ? copy.sourceHoldWaiting : state === 'active' ? copy.sourceHoldReady
-          : state === 'changed' ? copy.sourceHoldChanged : copy.sourceHoldOther}
-      </p>}
+      {holdNotice && <p className="observe-team-muted" role="status" data-team-goal-hold={displayedState}>{holdNotice}</p>}
       <div className="observe-team-actions">
         {navigate && <button type="button" className="observe-team-btn" disabled={busy} onClick={navigate}>{copy.queueOpenSource}</button>}
-        <button type="button" className="observe-team-btn primary" disabled={busy || state === 'paused' || state === 'changed'}
+        <button type="button" className="observe-team-btn primary" disabled={busy || !!state && state !== 'active'}
           onClick={() => void onChangeGoal(run.id, paused ? 'resume' : 'pause')}>
-          <Icon name={paused ? 'play' : 'pause'} />{held && !local ? copy.checkSourceResume : paused ? copy.resume : copy.pause}
+          <Icon name={paused ? 'play' : 'pause'} />{hold && !state ? copy.checkSourceResume : paused ? copy.resume : copy.pause}
         </button>
         {!run.source && <button type="button" className="observe-team-btn" disabled={busy} onClick={edit}>
           <Icon name="edit" />{copy.editGoal}
@@ -626,6 +745,7 @@ function RunCard({
   onSendGoalToSource,
   copySourceGoal,
   recovery,
+  jointControl,
   sourceSnapshot,
   openSource,
 }: {
@@ -640,6 +760,7 @@ function RunCard({
   onSendGoalToSource?: (text: string) => void;
   copySourceGoal?: boolean | 'text';
   recovery?: GoalRecoveryOptions;
+  jointControl?: ReactNode;
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
   openSource?: ObserveTeamProps['openSource'];
 }) {
@@ -649,6 +770,8 @@ function RunCard({
   const hasChanges = Boolean(run.changes && run.changes.length > 0);
   const isEditRun = Boolean(run.editPaths && run.editPaths.length > 0);
   const undoAllowed = canUndoTeamRun({ run, busy, running });
+  const sourceOutcome = run.status === 'interrupted' && run.sourceChanged && validTeamSourceLink(run.source)
+    && run.source.itemId === undefined && run.sourceOutcome;
   const sourceActions = !run.source && <TeamGoalSourceActions t={t} text={run.goal} disabled={busy} copySourceGoal={copySourceGoal}
     onSendGoalToSource={onSendGoalToSource} />;
 
@@ -666,7 +789,9 @@ function RunCard({
           {t.observeTeam.statuses[run.status]}
         </span>
       </div>
-      {run.sourceChanged && <p className="observe-team-muted" role="status">{t.observeTeam.linkedInterrupted}</p>}
+      {run.sourceChanged && <p className="observe-team-muted" role="status">
+        {sourceOutcome ? t.observeTeam.linkedOutcomes[sourceOutcome] : t.observeTeam.linkedInterrupted}
+      </p>}
       {!run.sourceChanged && errorText && (
         <div className="observe-team-alert error" role="alert">
           {errorText}
@@ -706,8 +831,9 @@ function RunCard({
         </div>
       )}
       <GoalTimer run={run} label={t.observeTeam.elapsed} />
+      {jointControl}
       {run.status === 'running' || run.status === 'paused'
-        ? <GoalControls key={run.goal} t={t} run={run} busy={busy} onChangeGoal={onChangeGoal} onStop={onStop} sourceActions={sourceActions}
+        ? <GoalControls key={run.goal} paired={!!jointControl} t={t} run={run} busy={busy} onChangeGoal={onChangeGoal} onStop={onStop} sourceActions={sourceActions}
           sourceSnapshot={sourceSnapshot} openSource={openSource} />
         : sourceActions}
       <GoalRecovery t={t} run={run} options={recovery} />
@@ -746,11 +872,14 @@ function RunCard({
 }
 
 export interface ObserveTeamViewProps {
+  onControlCodexGoal?: ControlCodexGoal;
   t: Messages;
   snapshot: ObserveTeamSnapshot | null;
   draft: TeamPolicy;
   goal: string;
   goalSource?: TeamSourceLink;
+  inboxSourceId?: TeamSourceLink['sourceId'];
+  onImportSources?: (entries: TeamSourceImport[], revision: number) => Promise<boolean>;
   sourceSnapshot?: ObservedCodexNativeQueueStatus;
   inspections?: ReadonlyMap<string, TeamSourceInspection>;
   openSource?: ObserveTeamProps['openSource'];
@@ -784,6 +913,7 @@ export interface ObserveTeamViewProps {
   onToggleExpand: (runtimeId: string) => void;
   onRemoveStale: (entry: StaleTeamTarget) => void;
   onSavePolicy: () => void;
+  onApplyRecipients?: (selection: RecipientSelection) => void;
   onGoalChange: (value: string) => void;
   onEditModeChange?: (enabled: boolean) => void;
   onEditPathsChange?: (value: string) => void;
@@ -844,9 +974,10 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
     ? ready.find(runtime => runtime.id === draft.supervisor?.id)
     : undefined;
   const saveAllowed = canSaveTeamPolicy({ snapshot, draft, running, busy: unverified });
-  const sourceState = (source: TeamSourceLink) => snapshot?.sourceLinks === true
-    ? teamSourceState(source, sourceSnapshot) : 'hostUnsupported';
-  const linkedState = goalSource && sourceState(goalSource);
+  const sourceState = (source: TeamSourceLink, text: string) => snapshot?.sourceLinks === true
+    ? teamSourceState(source, sourceSnapshot, text) : 'hostUnsupported';
+  const linkedState = goalSource && sourceState(goalSource, goal);
+  const duplicate = linkedState === 'ready' && snapshot && goalSource && alreadyFollowing(snapshot, goalSource);
   const hideSource = !!goalSource && linkedState !== 'ready' && !(linkedState === 'paused'
     && !sourceSnapshot?.goal?.truncated && sourceSnapshot?.goal?.objective.trim() === goal);
   const startAllowed = !props.onAcknowledgeDelivery && canSubmitTeamGoal({
@@ -865,6 +996,16 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
   const goalPaused = latestRun?.status === 'paused';
   const historyRuns = snapshot?.runs.filter(run => run !== latestRun) ?? [];
   const queued = snapshot?.queue;
+  const review = snapshot && props.onApplyRecipients && !editMode && !props.onAcknowledgeDelivery && !props.discoveryFailed
+    ? teamRecipientReview(snapshot, draft) : undefined;
+  const saveTeamButton = <button type="button" className="observe-team-btn" disabled={!saveAllowed} onClick={props.onSavePolicy}>
+    {props.saving ? copy.savingPolicy : review?.saving ? copy.recipientSaveOnly : copy.savePolicy}
+  </button>;
+  const recipientControl = snapshot && review && props.onApplyRecipients
+    ? <TeamRecipientReview t={t} snapshot={snapshot} draft={draft} review={review}
+        disabled={unverified || (review.saving && !saveAllowed)} onApply={props.onApplyRecipients}>
+        {review.saving && saveTeamButton}
+      </TeamRecipientReview> : null;
   const queueWillWait = queued !== undefined && (running || !!queued.length || snapshot!.queuePaused === true);
   const savedSupervisor = snapshot?.supervisor;
   const savedRuntime = runtimes.find(runtime => runtime.id === savedSupervisor?.id);
@@ -932,6 +1073,12 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
         checking && <TeamDiscoverySkeleton />
       ) : (
         <>
+          {props.inboxSourceId && sourceSnapshot && props.onImportSources && snapshot.sourceInbox && snapshot.sourceLinks
+            && snapshot.routeKey && savedSupervisor && snapshot.queue && !props.onAcknowledgeDelivery && (
+              <TeamSourceInbox key={JSON.stringify([props.inboxSourceId, sourceSnapshot.sessionId, sourceSnapshot.threadId])}
+                t={t} snapshot={snapshot} sourceId={props.inboxSourceId} status={sourceSnapshot}
+                disabled={unverified || teamSettingsChanged(snapshot, draft) || !!editMode} onImport={props.onImportSources} />
+            )}
           {((savedSupervisor && (!running || queued !== undefined)) || goalSource || props.incomingGoals?.some(item => item.source)) && (
             <form className="observe-team-section observe-team-composer" onSubmit={event => {
               event.preventDefault();
@@ -951,7 +1098,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               {dirty && <p className="observe-team-muted" role="status">{copy.policyUnsaved}</p>}
               {props.incomingGoals?.map(incoming => {
                 const text = incoming.source ? teamSourceText(incoming.source, sourceSnapshot) : incoming.text;
-                const state = incoming.source && sourceState(incoming.source);
+                const state = incoming.source && sourceState(incoming.source, incoming.text);
                 const draftConflict = !!goalSource || (!!incoming.source && !!goal.trim());
                 return <div key={incoming.key} className="observe-team-import">
                   {text && <details><summary>{copy.importedGoal}</summary><p>{text}</p></details>}
@@ -1017,7 +1164,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                   onChange={goalSource ? undefined : event => props.onGoalChange(event.target.value)}
                 />
                 {linkedState && <>
-                  <p id="observe-team-source-state" role="status" className="observe-team-muted">{copy.linkedStates[linkedState]}</p>
+                  <p id="observe-team-source-state" role="status" className="observe-team-muted">{duplicate ? copy.alreadyFollowing : copy.linkedStates[linkedState]}</p>
                   <div className="observe-team-actions">
                     <button type="button" className="observe-team-btn" disabled={busy || hideSource} onClick={props.onDetachGoal}>{copy.detachLinkedGoal}</button>
                     <button type="button" className="observe-team-btn" disabled={busy} onClick={props.onDiscardLinkedGoal}>{copy.discardLinkedGoal}</button>
@@ -1063,6 +1210,10 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
                 key={latestRun.id}
                 run={latestRun}
                 sourceSnapshot={sourceSnapshot} openSource={props.openSource}
+                jointControl={snapshot?.codexGoalControl && !props.onAcknowledgeDelivery && props.onControlCodexGoal && teamCodexGoalControl(latestRun, sourceSnapshot) && (
+                  <TeamCodexGoalControl t={t} run={latestRun} revision={snapshot.revision} busy={unverified}
+                    sourceSnapshot={sourceSnapshot} onControl={props.onControlCodexGoal} />
+                )}
                 recovery={recoveryFor(latestRun)}
                 busy={busy}
                 running={running}
@@ -1101,10 +1252,23 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
             )}
           </div>
 
+          <TeamSourceClosures t={t} snapshot={snapshot} />
+          {props.onQueueChange && <TeamHeldPromptList t={t} snapshot={snapshot} onChange={props.onQueueChange}
+            disabled={unverified || running || dirty || editMode || !!props.onAcknowledgeDelivery} />}
+          {!review?.saving && recipientControl}
           {queued && props.onQueueChange && <ObserveTeamGoalQueue t={t} policy={snapshot} items={queued} paused={snapshot.queuePaused === true}
             runtimes={runtimes} revision={snapshot.revision} disabled={unverified} onChange={props.onQueueChange}
             sourceSnapshot={sourceSnapshot} openSource={props.openSource} inspections={props.inspections}
             codexSourceEdit={snapshot.sourceLinks && snapshot.codexSourceEdit && !props.onAcknowledgeDelivery}
+            queueOrderSync={snapshot.sourceLinks && snapshot.queueOrderSync && !props.onAcknowledgeDelivery}
+            codexOrderSync={snapshot.codexOrderSync} queueLinkedReorder={snapshot.queueLinkedReorder}
+            workspaceId={snapshot.workspaceId} routeKey={snapshot.routeKey}
+            followSourceId={snapshot.queueOrderFollow && !editMode && !teamSettingsChanged(snapshot, draft)
+              ? props.inboxSourceId : undefined}
+            queueHandoff={snapshot.queueHandoff}
+            handoffSourceId={snapshot.sourceLinks && snapshot.queueHandoffEnabled && !running && !props.onAcknowledgeDelivery
+              && !editMode && !teamSettingsChanged(snapshot, draft) ? props.inboxSourceId : undefined}
+            queueSourceWithdrawal={snapshot.sourceLinks && snapshot.queueSourceWithdrawal && !props.onAcknowledgeDelivery}
             queueSourceReview={snapshot.sourceLinks && snapshot.queueSourceReview && !props.onAcknowledgeDelivery}
             onSendGoalToSource={props.onSendGoalToSource} copySourceGoal={props.copySourceGoal} />}
 
@@ -1242,16 +1406,7 @@ export function ObserveTeamView(props: ObserveTeamViewProps) {
               <p id={defaultHintId} className="observe-team-muted">{copy.defaultForObserveHint}</p>
             </div>}
 
-            <div className="observe-team-actions">
-              <button
-                type="button"
-                className="observe-team-btn"
-                disabled={!saveAllowed}
-                onClick={props.onSavePolicy}
-              >
-                {props.saving ? copy.savingPolicy : copy.savePolicy}
-              </button>
-            </div>
+            {review?.saving ? recipientControl : <div className="observe-team-actions">{saveTeamButton}</div>}
             {dirty && !savedSupervisor && <p className="observe-team-muted">{copy.policyUnsaved}</p>}
           </div>
 
@@ -1329,7 +1484,7 @@ export function ObserveTeam(props: ObserveTeamProps) {
 }
 
 function ObserveTeamProject({
-  t, agents, workspaceId, active = true, refreshKey, teamRevision, onSourceEdit, goalDraft, sourceSnapshot, openSource, onPolicyReady, onSendGoalToSource, copySourceGoal,
+  t, agents, workspaceId, active = true, refreshKey, teamRevision, onSourceEdit, goalDraft, sourceSnapshot, inboxSourceId, openSource, onPolicyReady, onSendGoalToSource, copySourceGoal,
 }: ObserveTeamProps) {
   const trimmedWorkspaceId = workspaceId.trim();
   const hasWorkspace = trimmedWorkspaceId.length > 0;
@@ -1403,11 +1558,12 @@ function ObserveTeamProject({
   useEffect(() => {
     if (!onPolicyReady || !snapshot) return;
     const policy = savedTeamPolicy(snapshot);
-    const activity = { queued: snapshot.queue?.length ?? 0, paused: !!snapshot.queuePaused, latest: snapshot.runs[0]?.status };
-    const identity = JSON.stringify([policy, snapshot.routeKey, activity, snapshot.sourceLinks, snapshot.revision]);
+    const activity = { queued: snapshot.queue?.length ?? 0, paused: !!snapshot.queuePaused, latest: snapshot.runs[0]?.status,
+      ...(snapshot.heldPrompts?.length ? { held: snapshot.heldPrompts.length } : {}) };
+    const identity = JSON.stringify([policy, snapshot.routeKey, activity, snapshot.sourceLinks, snapshot.revision, snapshot.sourceInbox]);
     if (identity !== reportedPolicy.current) {
       reportedPolicy.current = identity;
-      onPolicyReady(policy, snapshot.routeKey, activity, snapshot.sourceLinks === true, snapshot.revision);
+      onPolicyReady(policy, snapshot.routeKey, activity, snapshot.sourceLinks === true, snapshot.revision, snapshot.sourceInbox === true);
     }
   }, [onPolicyReady, snapshot]);
 
@@ -1433,7 +1589,14 @@ function ObserveTeamProject({
     if (!background) setRefreshing(true);
     try {
       const next = await rpc({ action, workspaceId: trimmedWorkspaceId });
-      if (currentRead.current === request) applySnapshot(next, dirtyRef.current);
+      if (currentRead.current === request) {
+        applySnapshot(next, dirtyRef.current);
+        if (next.handoffReceipt?.outcome === 'confirmed' && !next.queueHandoff && next.queuePaused
+          && next.queue && !next.queue.some(row => row.id === next.handoffReceipt?.itemId)) {
+          setError(null);
+          setNotice(t.observeTeam.queueHandoffConfirmed(sourceLabel('claude-code')));
+        }
+      }
     } catch {
       if (currentRead.current === request) setDiscoveryFailed(true);
     } finally {
@@ -1442,7 +1605,7 @@ function ObserveTeamProject({
         setRefreshing(false);
       }
     }
-  }, [applySnapshot, hasWorkspace, rpc, trimmedWorkspaceId]);
+  }, [applySnapshot, hasWorkspace, rpc, trimmedWorkspaceId, t]);
 
   useEffect(() => {
     if (!active) return;
@@ -1464,6 +1627,42 @@ function ObserveTeamProject({
     return () => clearTimeout(timer);
   }, [active, refreshing, mutating, localRevision, teamRevision, discover]);
 
+  // Use existing native and cross-session reads. A hidden inspector never initiates a transition.
+  const lastSettlement = useRef<{ key: string; at: number } | undefined>(undefined);
+  const settlement = active && !mutating && !loading && !refreshing && !discoveryFailed && !uncertainDelivery
+    && !policyDirty && !editMode && snapshot && (teamRevision === undefined || teamRevision <= snapshot.revision)
+    ? nextGoalSettlement(snapshot, trimmedWorkspaceId, inboxSourceId, sourceSnapshot, inspections, openSource)
+      ?? nextPromptHold(snapshot, trimmedWorkspaceId, inboxSourceId, sourceSnapshot, inspections, openSource) : undefined;
+  const settleId = settlement?.itemId;
+  const settleOutcome = settlement?.action === 'holdMissingPrompt' ? 'missing' : settlement?.outcome;
+  useEffect(() => {
+    if (!rpc || !snapshot || !settleId || !settleOutcome || document.hidden) return;
+    const revision = snapshot.revision;
+    const key = JSON.stringify([trimmedWorkspaceId, revision, settleId, settleOutcome]);
+    const timer = setTimeout(() => {
+      const previous = lastSettlement.current;
+      if (document.hidden || !mountedRef.current || (previous?.key === key && Date.now() - previous.at < 15_000)
+        || !claimMutation()) return;
+      lastSettlement.current = { key, at: Date.now() };
+      setChangingQueue(true);
+      const scope = { workspaceId: trimmedWorkspaceId, revision, itemId: settleId };
+      const pending = settleOutcome === 'missing'
+        ? changePromptHold(rpc, snapshot, { ...scope, action: 'holdMissingPrompt' })
+        : settleTeamGoal(rpc, snapshot, { ...scope, action: 'settleQueuedGoal', outcome: settleOutcome });
+      void pending.then(next => {
+        if (next && mountedRef.current) {
+          applySnapshot(next, dirtyRef.current);
+          setNotice(settleOutcome === 'missing' ? t.observeTeam.heldPromptSaved : t.observeTeam.queueSourceSettled);
+        }
+      }).catch(() => { /* A missing receipt never authorizes dispatch. Refresh on the next observation. */ })
+        .finally(() => {
+          mutation.current = false;
+          if (mountedRef.current) setChangingQueue(false);
+        });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [rpc, snapshot, settleId, settleOutcome, sourceSnapshot?.observedAt, inspections, trimmedWorkspaceId, claimMutation, applySnapshot, t]);
+
   const handleRefresh = useCallback(() => {
     setError(null);
     setNotice(null);
@@ -1484,7 +1683,8 @@ function ObserveTeamProject({
       const resets = snapshot.runtimes.flatMap(item => item.quota ?? [])
         .filter(q => q.remainingPercent === 0 && q.resetAt)
         .map(q => Date.parse(q.resetAt!) - now).filter(ms => ms > 0);
-      const observingWork = running || Boolean(snapshot.queue?.length && !snapshot.queuePaused);
+      const observingWork = running || Boolean(snapshot.queue?.length && !snapshot.queuePaused)
+        || snapshot.queueHandoff?.target.sourceId === 'claude-code';
       const delay = observingWork ? POLL_INTERVAL_MS : Math.min(snapshot.discoveryPartial || discoveryFailed ? 30_000 : 300_000, ...resets.map(ms => Math.max(10_000, ms + 1500)));
       timer = setTimeout(async () => {
         if (document.visibilityState === 'visible') await discover(observingWork ? 'read' : 'refresh', observingWork);
@@ -1497,6 +1697,35 @@ function ObserveTeamProject({
       clearTimeout(timer);
     };
   }, [active, snapshot, running, refreshing, mutating, discover, discoveryFailed]);
+
+  async function handleApplyRecipients(selection: RecipientSelection) {
+    if (!active || !hasWorkspace || !rpc || !snapshot || document.hidden || uncertainDelivery || editMode
+      || mutating || refreshing || loading || discoveryFailed || snapshot.workspaceId !== trimmedWorkspaceId
+      || (teamRevision !== undefined && teamRevision > snapshot.revision)) return;
+    const request = teamRecipientRequest(snapshot, draft, selection.evidence, selection.itemIds);
+    if (!request || (request.policy && !canSaveTeamPolicy({ snapshot, draft, running, busy: false })) || !claimMutation()) return;
+    setChangingQueue(true);
+    setError(null);
+    setNotice(null);
+    let refresh = false;
+    try {
+      const next = await rpc(request);
+      if (!mountedRef.current) return;
+      if (!confirmsQueueRecipients(snapshot, next, request)) throw new Error('Unverified recipient update');
+      applySnapshot(next, false);
+      setNotice(t.observeTeam.recipientDone(request.itemIds.length));
+    } catch {
+      if (!mountedRef.current) return;
+      refresh = true;
+      setError(t.observeTeam.recipientUnknown);
+    } finally {
+      mutation.current = false;
+      if (mountedRef.current) {
+        setChangingQueue(false);
+        if (refresh) void discover('read');
+      }
+    }
+  }
 
   const handleSavePolicy = useCallback(() => {
     if (!hasWorkspace || !rpc || !snapshot || !canSaveTeamPolicy({ snapshot, draft, running,
@@ -1607,11 +1836,80 @@ function ObserveTeamProject({
     trimmedWorkspaceId,
   ]);
 
+  async function handleImportSources(entries: TeamSourceImport[], revision: number) {
+    if (!active || !hasWorkspace || !rpc || !snapshot || snapshot.workspaceId !== trimmedWorkspaceId || snapshot.revision !== revision
+      || (teamRevision !== undefined && teamRevision > revision) || !sourceSnapshot || !inboxSourceId || document.hidden
+      || mutating || loading || refreshing || discoveryFailed || policyDirty || uncertainDelivery || editMode
+      || !matchesSourceSelection(snapshot, inboxSourceId, sourceSnapshot, entries) || !claimMutation()) return false;
+    setChangingQueue(true);
+    setError(null);
+    setNotice(null);
+    let confirmed = false;
+    try {
+      const next = await importTeamSources(rpc, snapshot, entries);
+      if (!mountedRef.current || !next) return false;
+      applySnapshot(next, dirtyRef.current);
+      setNotice(t.observeTeam.sourceInboxAdded(entries.length));
+      confirmed = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      mutation.current = false;
+      if (mountedRef.current) {
+        setChangingQueue(false);
+        if (!confirmed) {
+          setError(t.observeTeam.sourceInboxUnknown);
+          onSourceEdit?.();
+          void discover('read', true);
+        }
+      }
+    }
+  }
+
   async function handleQueueChange(input: TeamGoalQueueChange, reviewedRevision?: number): Promise<boolean> {
     if (!hasWorkspace || !rpc || !snapshot?.queue || mutating || loading || refreshing || discoveryFailed) return false;
+    const heldChange = input.action === 'restoreHeldPrompt' || input.action === 'dismissHeldPrompt';
+    if (heldChange && (!active || document.hidden || uncertainDelivery || policyDirty || editMode || running
+      || !snapshot.queuePromptSync || snapshot.queueHandoff || !snapshot.queuePaused || reviewedRevision !== snapshot.revision
+      || snapshot.workspaceId !== trimmedWorkspaceId || (teamRevision !== undefined && teamRevision > snapshot.revision)
+      || !snapshot.heldPrompts?.some(row => row.item.id === input.itemId))) return false;
     const recovering = input.action === 'recoverGoal' ? snapshot.runs.find(run => run.id === input.runId) : undefined;
     if (input.action === 'recoverGoal' && (!recovering || reviewedRevision !== snapshot.revision
       || uncertainDelivery || !canRecoverTeamGoal(snapshot, recovering, draft))) return false;
+    if (input.action === 'resumeQueue' && input.followOrderItemId !== undefined) {
+      const plan = teamQueueFollowPlan(snapshot.queue, snapshot, inboxSourceId, sourceSnapshot, trimmedWorkspaceId, snapshot.routeKey);
+      if (!active || document.hidden || !snapshot.queueOrderFollow || !snapshot.queueOrderSync || !snapshot.sourceLinks
+        || !snapshot.queuePaused || snapshot.queueHandoff || snapshot.workspaceId !== trimmedWorkspaceId || uncertainDelivery
+        || policyDirty || editMode || (teamRevision !== undefined && teamRevision > snapshot.revision)
+        || reviewedRevision !== snapshot.revision || !plan || plan.change || plan.itemId !== input.followOrderItemId) return false;
+    }
+    if (input.action === 'reorderLinkedCodex' && (editMode || policyDirty || inboxSourceId !== 'codex'
+      || !teamQueueFollowPlan(snapshot.queue, snapshot, inboxSourceId, sourceSnapshot, trimmedWorkspaceId, snapshot.routeKey))) return false;
+    const orderChange = input.action === 'syncQueuedOrder' || input.action === 'reorderLinkedCodex';
+    if (orderChange && (!active || document.hidden || snapshot.queueHandoff
+      || (teamRevision !== undefined && teamRevision > snapshot.revision) || uncertainDelivery || snapshot.workspaceId !== trimmedWorkspaceId
+      || reviewedRevision !== snapshot.revision || !reviewedTeamOrder(snapshot, sourceSnapshot, input))) return false;
+    if (input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff') {
+      if (!active || document.hidden || snapshot.workspaceId !== trimmedWorkspaceId || !snapshot.queuePaused
+        || reviewedRevision !== snapshot.revision || (teamRevision !== undefined && teamRevision > snapshot.revision)) return false;
+      if (input.action === 'resolveQueuedHandoff') {
+        if (snapshot.queueHandoff?.itemId !== input.itemId) return false;
+      } else {
+        const row = snapshot.queue.find(item => item.id === input.itemId);
+        const review = row && buildTeamQueueHandoff(row, snapshot, snapshot.revision, inboxSourceId, sourceSnapshot);
+        if (!snapshot.sourceLinks || !snapshot.queueHandoffEnabled || snapshot.queueHandoff || uncertainDelivery || running
+          || policyDirty || editMode || !review || review.goal !== input.goal || review.sourceRevision !== input.sourceRevision
+          || JSON.stringify(review.target) !== JSON.stringify(input.target)) return false;
+      }
+    }
+    if (input.action === 'withdrawQueuedSource') {
+      const item = snapshot.queue.find(candidate => candidate.id === input.itemId);
+      const grant = item && withdrawableTeamSource(item, sourceSnapshot);
+      if (!snapshot.queuePaused || !snapshot.sourceLinks || !snapshot.queueSourceWithdrawal || uncertainDelivery
+        || snapshot.workspaceId !== trimmedWorkspaceId || reviewedRevision !== snapshot.revision
+        || !grant || grant.revision !== input.sourceRevision) return false;
+    }
     if (input.action === 'editQueuedCodexSource') {
       const item = snapshot.queue.find(candidate => candidate.id === input.itemId);
       const grant = item && editableTeamCodexSource(item, sourceSnapshot);
@@ -1634,8 +1932,33 @@ function ObserveTeamProject({
     setError(null);
     let failed = false;
     try {
-      const next = await rpc({ ...input, workspaceId: trimmedWorkspaceId, revision: snapshot.revision });
+      const scope = { workspaceId: trimmedWorkspaceId, revision: snapshot.revision };
+      const next = heldChange ? await changePromptHold(rpc, snapshot, { ...input, ...scope }) : await rpc({ ...input, ...scope });
       if (!mountedRef.current) return false;
+      if (!next) throw new Error('Missing prompt receipt');
+      if (orderChange && !confirmsTeamOrder(snapshot, next, sourceSnapshot, input, trimmedWorkspaceId)) {
+        failed = true;
+        const changed = next.workspaceId === trimmedWorkspaceId && next.sourceOrder?.itemId === input.itemId
+          && next.sourceOrder.direction === orderDirection(input) && next.sourceOrder.outcome === 'changed';
+        setError(changed ? t.observeTeam.queueOrderChanged : t.observeTeam.queueOrderUnknown);
+        return false;
+      }
+      if (input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff') {
+        const expected = input.action === 'handoffQueued' ? 'confirmed' : 'kept';
+        if (!confirmsTeamHandoff(snapshot, next, input.itemId, trimmedWorkspaceId, expected)) {
+          failed = true;
+          const changed = input.action === 'handoffQueued' && confirmsTeamHandoff(snapshot, next, input.itemId, trimmedWorkspaceId, 'changed');
+          setError(changed ? t.observeTeam.queueHandoffChanged : t.observeTeam.queueHandoffUnknown);
+          return false;
+        }
+      }
+      if (input.action === 'withdrawQueuedSource' && !confirmsTeamWithdrawal(snapshot, next, input.itemId, trimmedWorkspaceId)) {
+        failed = true;
+        const changed = next.workspaceId === trimmedWorkspaceId && next.sourceWithdrawal?.itemId === input.itemId
+          && next.sourceWithdrawal.outcome === 'changed';
+        setError(changed ? t.observeTeam.queueWithdrawalChanged : t.observeTeam.queueWithdrawalUnknown);
+        return false;
+      }
       if (input.action === 'editQueuedCodexSource' && !confirmsQueuedSourceReview(snapshot, next, input, trimmedWorkspaceId)) {
         failed = true;
         const changed = next.workspaceId === trimmedWorkspaceId && next.sourceEdit?.itemId === input.itemId
@@ -1647,29 +1970,84 @@ function ObserveTeamProject({
         || (input.action === 'refreshQueuedSource' && !confirmsQueuedSourceReview(snapshot, next, input, trimmedWorkspaceId))
         || (recovering && !confirmsTeamGoalRecovery(snapshot, next, recovering, trimmedWorkspaceId))) throw new Error('Missing queue receipt');
       applySnapshot(next, dirtyRef.current);
+      if (input.action === 'restoreHeldPrompt') setNotice(t.observeTeam.heldPromptRestored);
       if (recovering) setNotice(t.observeTeam.recoverGoalDone);
+      if (input.action === 'reorderLinkedCodex') setNotice(t.observeTeam.queuePairDone);
+      if (input.action === 'syncQueuedOrder') setNotice(input.direction === 'toCodex'
+        ? t.observeTeam.queueOrderSyncedToCodex : t.observeTeam.queueOrderSyncedToTeam);
+      if (input.action === 'handoffQueued') setNotice(t.observeTeam.queueHandoffConfirmed(sourceLabel(input.target.sourceId)));
+      if (input.action === 'resolveQueuedHandoff') setNotice(t.observeTeam.queueHandoffKept);
+      if (input.action === 'withdrawQueuedSource') setNotice(t.observeTeam.queueWithdrawn);
       if (input.action === 'editQueuedCodexSource') setNotice(t.observeTeam.codexSourceSaved);
       if (input.action === 'refreshQueuedSource') setNotice(t.observeTeam.queueSourceUpdated);
-      if (input.action === 'resumeQueue' && next.queuePaused) setNotice(t.observeTeam.queueSourceHeld);
+      if (input.action === 'resumeQueue' && next.queuePaused) {
+        const closed = next.sourceClosures?.[0];
+        setNotice(closed && closed.itemId === snapshot.queue[0]?.id && !next.queue.some(item => item.id === closed.itemId)
+          ? t.observeTeam.queueSourceSettled : t.observeTeam.queueSourceHeld);
+      }
       return true;
     } catch {
       failed = true;
-      if (mountedRef.current) setError(input.action === 'editQueuedCodexSource' ? t.observeTeam.codexSourceUnknown : t.observeTeam.queueError);
+      if (mountedRef.current) setError(input.action === 'resumeQueue' && input.followOrderItemId !== undefined
+        ? t.observeTeam.queueFollowResumeUnknown : input.action === 'restoreHeldPrompt' ? t.observeTeam.heldPromptFailed
+        : orderChange ? t.observeTeam.queueOrderUnknown
+        : input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff' ? t.observeTeam.queueHandoffUnknown
+        : input.action === 'withdrawQueuedSource' ? t.observeTeam.queueWithdrawalUnknown
+        : input.action === 'editQueuedCodexSource' ? t.observeTeam.codexSourceUnknown : t.observeTeam.queueError);
       return false;
     } finally {
       mutation.current = false;
       if (mountedRef.current) {
-        if (input.action === 'editQueuedCodexSource') onSourceEdit?.();
+        if ((input.action === 'resumeQueue' && input.followOrderItemId !== undefined)
+          || input.action === 'editQueuedCodexSource' || input.action === 'withdrawQueuedSource' || orderChange
+          || input.action === 'handoffQueued' || input.action === 'resolveQueuedHandoff') onSourceEdit?.();
         setChangingQueue(false);
-        if (failed) void discover('read', true);
+        // Block stale controls while checking a potentially persisted handoff.
+        if (failed) void discover('read', input.action !== 'handoffQueued' && input.action !== 'resolveQueuedHandoff');
       }
     }
   }
 
+  const handleControlCodexGoal: ControlCodexGoal = async (runId, intent, revision, sourceRevision) => {
+    const run = snapshot?.runs[0];
+    const grant = run && teamCodexGoalControl(run, sourceSnapshot);
+    if (!rpc || !hasWorkspace || !snapshot?.codexGoalControl || snapshot.workspaceId !== trimmedWorkspaceId
+      || uncertainDelivery || discoveryFailed || snapshot.revision !== revision || run?.id !== runId
+      || grant?.intent !== intent || grant.sourceRevision !== sourceRevision || !claimMutation()) return false;
+    setChangingGoal(true);
+    setNotice(null);
+    setError(null);
+    let confirmed = false;
+    try {
+      const next = await rpc({ action: 'controlCodexGoal', workspaceId: trimmedWorkspaceId, runId, intent, revision, sourceRevision });
+      if (!mountedRef.current) return false;
+      if (!confirmsTeamCodexControl(snapshot, next, runId, intent, trimmedWorkspaceId)) {
+        setError(next.goalControl?.outcome === 'changed' && next.goalControl.runId === runId && next.goalControl.intent === intent
+          ? t.observeTeam.codexControlChanged : t.observeTeam.codexControlUnknown);
+        return false;
+      }
+      applySnapshot(next, dirtyRef.current);
+      setNotice(intent === 'pause' ? t.observeTeam.codexBothPaused : t.observeTeam.codexBothResumed);
+      confirmed = true;
+      return true;
+    } catch {
+      if (mountedRef.current) setError(t.observeTeam.codexControlUnknown);
+      return false;
+    } finally {
+      mutation.current = false;
+      if (mountedRef.current) {
+        setChangingGoal(false);
+        if (!confirmed) void discover('read', true);
+        onSourceEdit?.();
+      }
+    }
+  };
+
   const handleChangeGoal: ChangeGoal = async (runId, action, value) => {
-    if (!hasWorkspace || !rpc || !snapshot
-      || (action === 'editGoal' && !snapshot.runs.some(run => run.id === runId && !run.source))
-      || !claimMutation()) return false;
+    const run = snapshot?.runs.find(candidate => candidate.id === runId);
+    if (!hasWorkspace || !rpc || !snapshot || !run || (action === 'editGoal' && run.source)) return false;
+    const sourceState = action === 'resume' ? sourceHoldFor(run, sourceSnapshot)?.state : undefined;
+    if ((sourceState && sourceState !== 'active') || !claimMutation()) return false;
     setChangingGoal(true);
     setNotice(null);
     setError(null);
@@ -1682,8 +2060,8 @@ function ObserveTeamProject({
       return true;
     } catch {
       if (mountedRef.current) {
-        const source = snapshot.runs.find(run => run.id === runId)?.source;
-        setError(action === 'resume' && source?.sourceId === 'codex' && source.itemId === undefined
+        const source = run.source;
+        setError(action === 'resume' && validTeamSourceLink(source) && source.itemId === undefined
           ? t.observeTeam.sourceResumeFailed : t.observeTeam.goalError);
       }
       return false;
@@ -1751,6 +2129,8 @@ function ObserveTeamProject({
       draft={draft}
       goal={goal}
       goalSource={goalSource}
+      inboxSourceId={active && (teamRevision === undefined || teamRevision <= (snapshot?.revision ?? -1)) ? inboxSourceId : undefined}
+      onImportSources={handleImportSources}
       sourceSnapshot={sourceSnapshot}
       openSource={openSource}
       inspections={inspections}
@@ -1806,6 +2186,8 @@ function ObserveTeamProject({
         setDraft(prev => removeInvalidTarget(prev, entry));
       }}
       onSavePolicy={handleSavePolicy}
+      onApplyRecipients={active && (teamRevision === undefined || teamRevision <= (snapshot?.revision ?? -1))
+        ? selection => void handleApplyRecipients(selection) : undefined}
       onGoalChange={text => setGoalEditor(previous => editTeamGoalDraft(previous, text))}
       onEditModeChange={enabled => {
         if (enabled && goalSource) return;
@@ -1816,6 +2198,7 @@ function ObserveTeamProject({
       onStart={handleStart}
       onQueueChange={handleQueueChange}
       onSendGoalToSource={onSendGoalToSource} copySourceGoal={copySourceGoal}
+      onControlCodexGoal={uncertainDelivery || discoveryFailed ? undefined : handleControlCodexGoal}
       onChangeGoal={handleChangeGoal}
       onStop={handleStop}
       onUndo={handleUndo}

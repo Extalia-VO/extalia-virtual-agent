@@ -7,6 +7,7 @@ import { sourceLabel, type PortableSession } from '@extalia/core';
 import { useObservedInputs } from '../observe/ObservedInputProvider';
 import { useObservedRead } from '../observe/useObservedRead';
 import { useObserveScroll } from '../observe/useObserveScroll';
+import { teamSourceInbox } from '@extalia/platform';
 import type { AgentHostApi, HostState, ObservedCodexNativeQueueStatus, SessionSummary, TeamActivity, TeamPolicy, TeamSourceLink } from '@extalia/platform';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { SessionList } from '../chat/SessionList';
@@ -109,12 +110,12 @@ function useSupervisorLink(agents: AgentHostApi, teamKey: string, refreshKey: nu
   const onNativeTarget = useCallback((target?: NativeDestination) => {
     setNativeTarget(target ? { key: teamKey, target } : undefined);
   }, [teamKey]);
-  const [policy, setPolicy] = useState<{ key: string; value: TeamPolicy; revision?: number; routeKey?: string; activity?: TeamActivity; sourceLinks?: boolean }>();
+  const [policy, setPolicy] = useState<{ key: string; value: TeamPolicy; revision?: number; routeKey?: string; activity?: TeamActivity; sourceLinks?: boolean; sourceInbox?: boolean }>();
   const policyEpoch = useRef(0);
-  const policyReady = useCallback((value: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks = false, revision?: number) => {
+  const policyReady = useCallback((value: TeamPolicy, routeKey?: string, activity?: TeamActivity, sourceLinks = false, revision?: number, sourceInbox = false) => {
     policyEpoch.current++;
     setPolicy(previous => previous?.key === teamKey && previous.revision !== undefined && revision !== undefined && previous.revision > revision
-      ? previous : { key: teamKey, value, revision, routeKey, activity, sourceLinks });
+      ? previous : { key: teamKey, value, revision, routeKey, activity, sourceLinks, sourceInbox });
   }, [teamKey]);
   useEffect(() => {
     if (!teamWorkspaceId || !agents.observeTeam) return;
@@ -130,7 +131,7 @@ function useSupervisorLink(agents: AgentHostApi, teamKey: string, refreshKey: nu
         if (!live || epoch !== policyEpoch.current || result.workspaceId !== teamWorkspaceId) return;
         const { supervisor, workers, defaultForObserve, routeKey, activity } = result;
         if (activity?.latest === 'running' || activity?.queued) delay = 2000;
-        const next = { key: teamKey, value: { supervisor, workers, defaultForObserve }, revision: result.revision, routeKey, activity, sourceLinks: result.sourceLinks === true };
+        const next = { key: teamKey, value: { supervisor, workers, defaultForObserve }, revision: result.revision, routeKey, activity, sourceLinks: result.sourceLinks === true, sourceInbox: result.sourceInbox === true };
         setPolicy(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
       } catch { /* The saved recipients stay visible. A changed host grant cannot accept their drafts. */ }
       finally {
@@ -151,6 +152,7 @@ function useSupervisorLink(agents: AgentHostApi, teamKey: string, refreshKey: nu
   const [sourceAccess, setSourceAccess] = useState<string>();
   const onGoalAccess = useCallback((ready: boolean) => setSourceAccess(ready ? teamKey : undefined), [teamKey]);
   return { onSourceSnapshot, sourceSnapshot: sourceView?.key === teamKey ? sourceView.value : undefined,
+    sourceInbox: selectedPolicy?.sourceInbox === true,
     teamRevision: selectedPolicy?.revision, sourceLinks: selectedPolicy?.sourceLinks === true, supervisor, policyReady, sourceAccess, onGoalAccess, nativeTarget, onNativeTarget, policy: selectedPolicy?.value, routeKey: selectedPolicy?.routeKey, activity: selectedPolicy?.activity };
 }
 
@@ -208,15 +210,40 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
   // A shortcut is scoped to the workspace and source selected by the user. It never
   // retargets the normal composer, pinned conversations, attachments or an existing draft.
   const teamKey = JSON.stringify([teamContext, teamProject?.id, teamProject?.projectLocation, teamProject?.additionalProjectLocations]);
-  const teamWorkspaceId = teamProject?.id;
+  const teamWorkspaceId = teamProject ? String(teamProject.id) : undefined;
   const [teamRefresh, setTeamRefresh] = useState(0);
   const [sourceRefresh, setSourceRefresh] = useState(0);
-  const { sourceLinks, teamRevision, onSourceSnapshot, sourceSnapshot, supervisor, policy, routeKey, activity, policyReady, sourceAccess, onGoalAccess, nativeTarget, onNativeTarget } = useSupervisorLink(agents, teamKey, teamRefresh, teamWorkspaceId);
+  const { sourceLinks, sourceInbox, teamRevision, onSourceSnapshot, sourceSnapshot, supervisor, policy, routeKey, activity, policyReady, sourceAccess, onGoalAccess, nativeTarget, onNativeTarget } = useSupervisorLink(agents, teamKey, teamRefresh, teamWorkspaceId);
   const [goalTransfer, setGoalTransfer] = useState<{ scope: string; to: 'team' | 'source'; key: string; text: string; source?: TeamSourceLink; attachMatchingDraft?: true; clear?: boolean; cascade?: Extract<NativeDestination, { sourceId: 'antigravity' }> }>();
   const transfer = goalTransfer?.scope === teamKey ? goalTransfer : undefined;
   if (goalTransfer && !transfer) setGoalTransfer(undefined);
   const linked = !!agents.observeTeam && !!selected?.workspaceId && selected.workspaceId === teamWorkspaceId
     && !!selected.observation?.watching && selected.observation.status === 'watching';
+  const observedProvider = selected?.observation?.sourceId;
+  const inboxSourceId = linked && !selected.pendingApprovalId && selected.id === sourceSnapshot?.sessionId
+    && selected.observation?.nativeSessionId === sourceSnapshot.threadId
+    && (observedProvider === 'codex' || observedProvider === 'claude-code' || observedProvider === 'antigravity')
+    ? observedProvider : undefined;
+  // Use the same workspace revision as the review panel. Refresh once when Team moves ahead of the native poll.
+  const progressRevision = sourceSnapshot?.teamProgress?.workspaceId === teamWorkspaceId ? sourceSnapshot?.teamProgress?.revision : undefined;
+  const requestedProgress = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!inboxSourceId || progressRevision === undefined || teamRevision === undefined || teamRevision <= progressRevision) return;
+    const request = JSON.stringify([teamKey, teamRevision]);
+    if (requestedProgress.current === request) return;
+    requestedProgress.current = request;
+    setSourceRefresh(value => value + 1);
+  }, [teamKey, inboxSourceId, teamRevision, progressRevision]);
+  const atSource = useMemo(() => sourceLinks && sourceInbox && inboxSourceId
+    ? teamSourceInbox(inboxSourceId, sourceSnapshot, [], [], { workspaceId: teamWorkspaceId, revision: teamRevision }).length : 0,
+  [sourceLinks, sourceInbox, inboxSourceId, sourceSnapshot, teamWorkspaceId, teamRevision]);
+  const supervisorStatus = [
+    activity?.held ? t.observeTeam.heldCount(activity.held) : '',
+    activity?.latest && t.observeTeam.statuses[activity.latest],
+    activity?.queued ? t.observeTeam.waitingCount(activity.queued) : '',
+    activity?.paused ? t.observeTeam.queuePaused : '',
+    atSource ? t.observeTeam.sourceInboxCount(atSource) : '',
+  ].filter(Boolean).join(' · ');
   const claudeTransfer = linked && selected.observation?.sourceId === 'claude-code' && !!agents.observedCliResumeStatus
     && !!agents.observedControlStatus && !!agents.dispatchObservedControl;
   const antigravityTransfer = linked && selected.observation?.sourceId === 'antigravity';
@@ -389,10 +416,9 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
               {observation?.error && <p role="alert" className="form-error">{observation.error}</p>}
               {supervisor && <button type="button" className="observe-supervisor-shortcut" onClick={openTeam}>
                 <Icon name="users" /><span>{t.observedCodexNativeQueue.supervisor} · {supervisor.model}</span>
-                <small title={teamProject?.name}>{activity?.latest || activity?.queued || activity?.paused
-                  ? [activity.latest && t.observeTeam.statuses[activity.latest], activity.queued ? t.observeTeam.waitingCount(activity.queued) : '',
-                    activity.paused ? t.observeTeam.queuePaused : ''].filter(Boolean).join(' · ')
-                  : teamProject?.name}</small><Icon name="chevron" />
+                <small title={[teamProject?.name, supervisorStatus].filter(Boolean).join(' · ')}>
+                  {supervisorStatus || teamProject?.name}
+                </small><Icon name="chevron" />
               </button>}
               <ObservedCodexNativeQueue key={teamKey} refreshKey={sourceRefresh} t={t} agents={agents} session={selected}
                 onNativeTarget={onNativeTarget} onGoalAccess={onGoalAccess}
@@ -456,6 +482,7 @@ export function ObserverPage({ t, language, agents, state, initialSessionId, onS
               {teamProject ? <ObserveTeam key={JSON.stringify([teamProject.id, teamProject.projectLocation, teamProject.additionalProjectLocations])}
                 agents={agents} t={t} workspaceId={teamProject.id} active={teamActive} refreshKey={teamRefresh} teamRevision={teamRevision} onPolicyReady={policyReady}
                 onSourceEdit={() => setSourceRefresh(value => value + 1)}
+                inboxSourceId={inboxSourceId}
                 sourceSnapshot={linked && !selected.pendingApprovalId ? sourceSnapshot : undefined}
                 openSource={source => {
                   if (busy || source.sessionId === selectedId) return;

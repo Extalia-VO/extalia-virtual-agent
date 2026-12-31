@@ -36,10 +36,11 @@ export function createGraphNodeMaterial() {
         float radius = worldRadius > 0.0
           ? clamp(worldRadius * pixelsPerWorldUnit, aMinRadius, max(12.0, aMinRadius * 1.8)) / pixelsPerWorldUnit
           : 0.0;
-        // The source fires first. Direct neighbours react as the moving crest arrives.
-        float peak = aSignalRole == 1.0 ? 0.12 : 0.80;
+        // Neighbours fire on arrival, followed by a softer second ring on selection.
+        float peak = aSignalRole == 1.0 ? 0.12 : aSignalRole == 2.0 ? 0.80 : 1.46;
         float rise = smoothstep(peak - 0.12, peak, uSignal);
         vActivation = aSignalRole > 0.0 ? rise * (1.0 - smoothstep(peak, peak + 0.20, uSignal)) : 0.0;
+        if (aSignalRole == 3.0) vActivation *= 0.72;
         mvPosition.xy += position.xy * radius * (1.0 + 0.32 * vActivation);
         vGraphColour = instanceColor;
         vGraphUv = uv;

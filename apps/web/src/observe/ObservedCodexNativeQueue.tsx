@@ -1,10 +1,10 @@
 import type { NativeDestination } from './observeDelivery';
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { teamSourceText, type AgentHostApi, type ObservedCodexNativeQueueStatus, type SessionSummary, type TeamSourceLink } from '@extalia/platform';
+import { teamSourceText, validatedTeamProgress, type AgentHostApi, type ObservedCodexNativeQueueStatus, type SessionSummary, type TeamSourceLink } from '@extalia/platform';
 import { Icon } from '../ui/Icon';
 import type { Messages } from '../i18n';
 import { QueuedPromptPreview, previewLine } from '../chat/QueuedPromptPreview';
-import { createCodexNativeQueueControl, isAntigravityNativeGoal, type CodexNativeQueueControl, type CodexNativeQueueView } from './observedCodexNativeQueueModel';
+import { codexGoalCompletion, createCodexNativeQueueControl, isAntigravityNativeGoal, type CodexNativeQueueControl, type CodexNativeQueueView } from './observedCodexNativeQueueModel';
 import { MAX_TEAM_GOAL_LENGTH } from './observeTeamGoals';
 import { NativeQueueEditor, useNativeReorder, type NativeEditor } from './NativeQueueEditor';
 import { ClaudeGoalPanel } from './ClaudeGoalReview';
@@ -50,7 +50,7 @@ function NativeQueueSession({ t, agents, session, disabled, refreshKey, ...links
   useLayoutEffect(() => {
     if (lastRefresh.current === refreshKey) return;
     lastRefresh.current = refreshKey;
-    if (sourceId === 'codex' && !paused) void control.refresh();
+    if ((sourceId === 'codex' || sourceId === 'antigravity' || sourceId === 'claude-code') && !paused) void control.refreshAfterTeamWrite();
   }, [refreshKey, control, sourceId, paused]);
   // Share the existing poll with Team, including disappearance and privacy changes.
   const { onSourceSnapshot } = links;
@@ -69,15 +69,18 @@ function NativeQueueSession({ t, agents, session, disabled, refreshKey, ...links
   const incoming = sourceId === 'claude-code' ? links.incomingGoal : undefined;
   const showSnapshot = sourceId !== 'claude-code' || !paused && !!(view.status?.items.length || view.status?.goal);
   return <>
-    {showSnapshot && <ObservedCodexNativeQueueContent {...links} t={t} control={control} view={view} disabled={paused} sourceLabel={sourceLabel} />}
+    {showSnapshot && <ObservedCodexNativeQueueContent {...links} t={t} control={control} view={view} disabled={paused}
+      sourceLabel={sourceLabel} sourceId={sourceId} workspaceId={session.workspaceId ?? undefined} />}
     {incoming && !paused && view.phase !== 'private' && (!incoming.clear || view.status?.threadId === nativeSessionId) && links.onDismissGoal && <ClaudeGoalPanel key={incoming.key} agents={agents} t={t} session={session}
       request={{ operationId: incoming.key, objective: incoming.text, clear: incoming.clear }}
       status={view.status} close={links.onDismissGoal} />}
   </>;
 }
 
-export function ObservedCodexNativeQueueContent({ t, control, view, disabled = false, sourceLabel = 'Codex', onTeamGoal, onFollowSource, onGoalAccess, onNativeTarget, incomingGoal, onClearClaudeGoal }: Transfers & {
-  t: Messages; control: CodexNativeQueueControl; view: CodexNativeQueueView; disabled?: boolean; sourceLabel?: string;
+export function ObservedCodexNativeQueueContent({ t, control, view, disabled = false, sourceLabel = 'Codex',
+  sourceId = sourceLabel === 'Antigravity' ? 'antigravity' : sourceLabel === 'Claude Code' ? 'claude-code' : 'codex',
+  workspaceId, onTeamGoal, onFollowSource, onGoalAccess, onNativeTarget, incomingGoal, onClearClaudeGoal }: Transfers & {
+  t: Messages; control: CodexNativeQueueControl; view: CodexNativeQueueView; disabled?: boolean; sourceLabel?: string; sourceId?: string; workspaceId?: string;
 }) {
   const c = t.observedCodexNativeQueue, id = useId();
   const isAntigravity = sourceLabel === 'Antigravity';
@@ -85,6 +88,11 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
   // Render-time masking prevents a previous snapshot flashing before layout cleanup.
   const phase = disabled ? 'paused' : view.phase;
   const status = phase === 'ready' ? view.status : undefined;
+  const teamProgressByItem = useMemo(() => {
+    if (!workspaceId || !status || status.teamProgress?.workspaceId !== workspaceId) return;
+    const progress = validatedTeamProgress(status, sourceId);
+    return progress && new Map(progress.entries.map(({ itemId, state }) => [itemId, state]));
+  }, [sourceId, status, workspaceId]);
   const antigravityGoal = isAntigravity && status?.threadId && isAntigravityNativeGoal(status.goal) ? status.goal : undefined;
   const goal = isAntigravity ? antigravityGoal
     : sourceLabel === 'Codex' || sourceLabel === 'Claude Code' && status?.threadId ? status?.goal : undefined;
@@ -102,6 +110,7 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
   const itemLabel = isAntigravity ? c.antigravityItems : sourceCopy(c.items);
   const revision = sourceLabel === 'Codex' && control.canMutate && status?.writeEnabled ? status.revision : undefined;
   const antigravityEnqueue = isAntigravity && !queueUnavailable && control.canEnqueueAntigravity ? status?.antigravityEnqueue : undefined;
+  const completion = sourceId === 'codex' && revision && phase === 'ready' ? codexGoalCompletion(status) : undefined;
   const canSetGoal = !!revision && goal !== undefined && !goal?.truncated && (!goal || goal.status === 'paused');
   const [editor, setEditor] = useState<NativeEditor>();
   const details = useRef<HTMLDetailsElement>(null);
@@ -146,12 +155,17 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
     const source: TeamSourceLink = {
       sessionId: status.sessionId, threadId: status.threadId,
       sourceId: isAntigravity ? 'antigravity' : sourceLabel === 'Claude Code' ? 'claude-code' : 'codex',
-      ...(itemId !== undefined ? { itemId } : antigravityGoal ? { goalId: antigravityGoal.instanceId } : {}),
+      ...(itemId !== undefined ? { itemId } : sourceId !== 'codex' && goal?.instanceId ? { goalId: goal.instanceId }
+        : sourceLabel === 'Codex' && goal?.codexCreatedAt !== undefined ? { codexCreatedAt: goal.codexCreatedAt } : {}),
     };
     const text = teamSourceText(source, status);
     if (!text) return null;
     return <button type="button" disabled={busy} title={c.followTeamHint}
       onClick={() => onFollowSource(text, source)}>{c.followTeam}</button>;
+  }
+  function teamProgress(itemId?: string) {
+    const state = teamProgressByItem?.get(itemId);
+    return state && <span className="native-team-progress" data-state={state}>{c.teamProgress[state]}</span>;
   }
   const preview = items[0] ? previewLine(items[0].text) : goal?.objective;
   const goalState = goal ? c.statesGoal[goal.status] : '';
@@ -176,7 +190,10 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
       </div>
       {status && (goal || revision) && <div className="native-sync-panel">
         {goal && <div className="native-goal">
-          <strong>{t.chat.goalUpdate} · {goalState}</strong>
+          <div className="native-goal-heading">
+            <strong>{t.chat.goalUpdate} · {goalState}</strong>
+            {teamProgress()}
+          </div>
           <p>{goal.objective}</p>
           {goal.truncated && <p>{c.itemTruncated}</p>}
         </div>}
@@ -190,6 +207,8 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
             onClick={() => { void control.mutate({ action: 'pauseGoal', revision }); }}>{c.pauseGoal}</button>}
           {revision && goal?.status === 'paused' && !goal.truncated && <button type="button" disabled={busy}
             onClick={() => setEditor({ action: 'resumeGoal', revision })}>{c.resumeGoal}</button>}
+          {completion && <button type="button" disabled={busy}
+            onClick={() => setEditor(completion)}>{c.completeGoalReview}</button>}
           {revision && goal && goal.status !== 'active' && !goal.truncated && <button type="button" disabled={busy}
             onClick={() => setEditor({ action: 'clearGoal', objective: goal.objective, revision })}>{c.clearGoalReview}</button>}
           {onTeamGoal && goal && !goal.truncated && goal.objective.length <= MAX_TEAM_GOAL_LENGTH && <button type="button" disabled={busy}
@@ -202,7 +221,9 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
         </div>
         {pendingGoal && editor && <p>{c.pendingGoal}</p>}
       </div>}
-      {status && editor && <NativeQueueEditor t={t} control={control} editor={editor} revision={editor.action === 'add' && !status.addEnabled ? undefined : revision}
+      {status && editor && <NativeQueueEditor t={t} control={control} editor={editor} revision={
+        (editor.action === 'add' && !status.addEnabled) || (editor.action === 'completeGoal' && (!completion
+          || completion.objective !== editor.objective || completion.codexCreatedAt !== editor.codexCreatedAt)) ? undefined : revision}
         busy={!!view.writing} close={() => setEditor(undefined)} />}
       {status && view.notice && <p role="status">{c.syncNotice[view.notice]}</p>}
       {isAntigravity && !disabled && <p role="status" className="observed-queue-removal-status">
@@ -219,13 +240,19 @@ export function ObservedCodexNativeQueueContent({ t, control, view, disabled = f
             onClick={() => setEditor({ action: 'delete', itemId: item.id, revision })}><Icon name="trash" /></button>
         </div>}
         {item.text.trim() ? <details className="observed-queue-item">
-          <summary><Icon name="chevron" /><span>{previewLine(item.text) || c.noText}</span></summary>
+          <summary>
+            <Icon name="chevron" />
+            <span className="observed-queue-item-preview">{previewLine(item.text) || c.noText}</span>
+            {teamProgress(item.id)}
+          </summary>
           <QueuedPromptPreview t={t} text={item.text} attachments={item.attachments} />
-          {onTeamGoal && !item.truncated && !item.nonTextItems && !item.attachments?.length && item.text.length <= MAX_TEAM_GOAL_LENGTH &&
+          {teamProgressByItem?.get(item.id) === 'review' ? <p className="observed-codex-native-queue-hint">{c.transferPending}</p>
+            : teamProgressByItem?.get(item.id) === 'held' ? <p className="observed-codex-native-queue-hint">{c.promptHeld}</p>
+            : onTeamGoal && !item.truncated && !item.nonTextItems && !item.attachments?.length && item.text.length <= MAX_TEAM_GOAL_LENGTH &&
             <div className="native-sync-actions">
               <button type="button" disabled={busy} onClick={() => onTeamGoal(item.text)}>{c.reviewTeam}</button>
               {followButton(item.id)}
-              <small>{c.keepOriginal}</small>
+              <small>{teamProgressByItem?.get(item.id) === 'forwarded' ? c.transferred : c.keepOriginal}</small>
             </div>}
         </details> : <QueuedPromptPreview t={t} text={item.text} attachments={item.attachments} />}
         {item.nonTextItems > (item.attachments?.length ?? 0) && <p className="observed-codex-native-queue-hint">{c.nonText.replace('{count}', String(item.nonTextItems - (item.attachments?.length ?? 0)))}</p>}

@@ -35,7 +35,7 @@ import {
 } from './projectProvisioning.js';
 import { ObserveTeams } from './observeTeam.js';
 import { observeTeamAdapters } from './observeTeamAdapters.js';
-import { teamSourceText, validTeamSourceLink, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
+import { teamSourceText, validTeamSourceLink, validTeamHandoffTarget, type TeamHandoffTarget, type ObservedCodexNativeQueueStatus, type TeamSourceLink } from '@extalia/platform';
 import { discoverHandoverHarnesses } from './handoverHarnesses.js';
 import { SessionContinuity, type ContinuitySourceSnapshot } from './sessionContinuity.js';
 import { handoverEvidence } from './handoverEvidence.js';
@@ -76,6 +76,7 @@ import { ObservedReplyChannels } from './observedReplyChannel.js';
 import { ObservedInboxChannels } from './observedInboxChannel.js';
 import { ObservedControlService, ObservedControlRefusal } from './observedControlService.js';
 import { createObservedControlDrivers } from './observedControlDrivers.js';
+import { ObservedClaudeTeamQueue } from './observedClaudeTeamQueue.js';
 import { ObservedCliResumeService } from './observedCliResumeService.js';
 import { ObservedHermesService } from './observedHermesService.js';
 import type { HermesObservedRpcFactory } from './hermesObservedControl.js';
@@ -736,7 +737,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   const observeTeams = new ObserveTeams(layout.state, id => {
     const workspace = config.workspaces.find(item => item.id === id && item.profileId === config.profile.id);
     return workspace && JSON.stringify([config.profile.id, workspaceSessionBoundaryKey(id, config.workspaces)]);
-  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource);
+  }, observeTeamAdapters({ env, homeDirectory }), () => ({ workspaces: config.workspaces, dataRoot: layout.root }), notifyIdleListeners, teamSourceCurrent, editTeamCodexSource, readTeamSource, controlTeamCodexGoal, withdrawTeamSource, syncTeamCodexOrder, handoffTeamSource, completedClaudeMove);
   const idleListeners = new Set<() => void>();
   const runs = new Map<string, Run>();
   let continuityWork = 0;
@@ -1305,7 +1306,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       boundary: continuityDigest([target.fingerprint, target.revision, privacyRevision, workspace]),
       fetchFn: (options.fetch as typeof fetch | undefined) ?? fetch };
   };
-  function teamSourceScope(workspaceId: string, link: TeamSourceLink): string | undefined {
+  function teamSourceScope(workspaceId: string, link: Pick<TeamSourceLink, 'sourceId' | 'sessionId' | 'threadId'>): string | undefined {
     if (closing || observedPrivacyChanges || observations.labelsOnly() || observedWorkspaceChange || workspaceBoundaryMutations) return;
     const id = link.sessionId;
     const source = observedControlTarget(id);
@@ -1319,6 +1320,21 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     return continuityDigest([source, observed.observation.workspaceLink, observedPrivacyRevision, workspaceChangeRevision,
       config.profile.id, workspace.permissions, workspaceSessionBoundaryKey(workspaceId, config.workspaces)]);
   }
+  function withTeamProgress(id: string, sourceId: TeamSourceLink['sourceId'], native: ObservedCodexNativeQueueStatus) {
+    const { teamProgress: _ignored, ...status } = native;
+    if (status.state !== 'ready' || status.sessionId !== id || !status.threadId) return status;
+    const observed = observations.summaries().find(item => item.id === id);
+    const workspaceId = observed && observedWorkspaceResolution(observed, config.workspaces).workspaceId;
+    if (!workspaceId || !teamSourceScope(workspaceId, { sourceId, sessionId: id, threadId: status.threadId })) return status;
+    try { return observeTeams.sourceProgress(workspaceId, sourceId, status); }
+    catch { return status; } // A Team read failure must not hide native work.
+  }
+  const claudeTeamQueue = new ObservedClaudeTeamQueue(observations, observedCliResume, observedControls, (id, threadId) => {
+    if (!promptQueues || promptQueues.hasUnfinished(id) || observedReplies.status(id).state === 'waitingForReply') return;
+    const session = observations.summaries().find(row => row.id === id);
+    const workspaceId = session && observedWorkspaceResolution(session, config.workspaces).workspaceId;
+    if (workspaceId) return teamSourceScope(workspaceId, { sourceId: 'claude-code', sessionId: id, threadId });
+  });
   async function editTeamCodexSource(workspaceId: string, source: TeamSourceLink, original: string, goal: string,
     revision: string, queueCurrent: () => boolean) {
     if (!validTeamSourceLink(source) || source.sourceId !== 'codex') return 'changed' as const;
@@ -1326,6 +1342,77 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     if (!scope) return 'changed' as const;
     const current = () => queueCurrent() && teamSourceScope(workspaceId, source) === scope;
     return observedCodexNativeQueue.editLinked(source, original, goal, revision, current);
+  }
+  async function completedClaudeMove(workspaceId: string, target: TeamHandoffTarget, goal: string, operationId: string) {
+    const scope = teamSourceScope(workspaceId, target);
+    return !!scope && target.sourceId === 'claude-code'
+      && await observedCliResume.claudeTeamCompleted(target.sessionId, target.threadId, operationId, goal)
+      && claudeTeamQueue.canSettle(target.sessionId, target.threadId, goal)
+      && teamSourceScope(workspaceId, target) === scope;
+  }
+  async function handoffTeamSource(workspaceId: string, target: TeamHandoffTarget, goal: string, revision: string,
+    queueCurrent: () => boolean, operationId?: string) {
+    if (!validTeamHandoffTarget(target)) return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, target);
+    if (!scope) return 'changed' as const;
+    const id = target.sessionId;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, target) !== scope || !promptQueues
+        || promptQueues.hasUnfinished(id) || observedReplies.status(id).state === 'waitingForReply';
+      return !revoked;
+    };
+    if (!current()) return 'changed' as const;
+    const native = target.sourceId === 'antigravity' && await antigravityQueueScope(id);
+    let nativeItemId: string | undefined;
+    const pending = (itemId: string) => { nativeItemId = itemId; };
+    const outcome = target.sourceId === 'codex' ? await observedCodexNativeQueue.handoff(target, goal, revision, current, pending)
+      : target.sourceId === 'claude-code' && operationId ? await claudeTeamQueue.handoff(target, goal, revision, current, operationId)
+      : native && current() ? await nativeAntigravity.handoff(native, target, goal, revision, current, pending) : 'changed' as const;
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(id);
+    return outcome === 'confirmed' && nativeItemId ? { outcome, nativeItemId } as const : outcome;
+  }
+  async function syncTeamCodexOrder(workspaceId: string, source: TeamSourceLink, itemIds: string[], revision: string,
+    queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex' || !source.itemId) return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, source) !== scope;
+      return !revoked;
+    };
+    const outcome = await observedCodexNativeQueue.reorderLinked(source, itemIds, revision, current);
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(source.sessionId);
+    return outcome;
+  }
+  async function withdrawTeamSource(workspaceId: string, source: TeamSourceLink, original: string, revision: string,
+    queueCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || !source.itemId || source.sourceId === 'claude-code') return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    let revoked = false;
+    const current = () => {
+      revoked ||= !queueCurrent() || teamSourceScope(workspaceId, source) !== scope;
+      return !revoked;
+    };
+    const withdraw = async () => {
+      if (source.sourceId === 'codex') return observedCodexNativeQueue.withdrawLinked(source, original, revision, current);
+      const native = await antigravityQueueScope(source.sessionId);
+      if (!native || !current()) return 'changed' as const;
+      return nativeAntigravity.withdrawLinked(native, source, original, revision, current);
+    };
+    const outcome = await withdraw();
+    if (outcome !== 'changed' && !closing) followupSuggestions.invalidate(source.sessionId);
+    return outcome;
+  }
+  async function controlTeamCodexGoal(workspaceId: string, source: TeamSourceLink, goal: string, intent: 'pause' | 'resume',
+    revision: string, createdAt: number, runCurrent: () => boolean) {
+    if (!validTeamSourceLink(source) || source.sourceId !== 'codex') return 'changed' as const;
+    const scope = teamSourceScope(workspaceId, source);
+    if (!scope) return 'changed' as const;
+    const current = () => runCurrent() && teamSourceScope(workspaceId, source) === scope;
+    return observedCodexNativeQueue.controlLinkedGoal(source, goal, intent, revision, createdAt, current);
   }
   async function teamSourceCurrent(workspaceId: string, link: TeamSourceLink, goal: string): Promise<boolean> {
     return teamSourceText(link, await readTeamSource(workspaceId, link)) === goal;
@@ -5005,10 +5092,10 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       return [...manualInboxIds].map(([id, label]) => ({ ...observedInboxes.status(id), label }));
     },
     async observedCodexQueueStatus(id) { assertHostOpen(); return observedCodexQueue.status(id); },
-    async observedCodexNativeQueueStatus(id) { assertHostOpen(); return observedCodexNativeQueue.status(id); },
+    async observedCodexNativeQueueStatus(id) { assertHostOpen(); return withTeamProgress(id, 'codex', await observedCodexNativeQueue.status(id)); },
     async mutateObservedCodexNativeQueue(id, input) {
       assertHostOpen();
-      return observedCodexNativeQueue.mutate(id, input);
+      return withTeamProgress(id, 'codex', await observedCodexNativeQueue.mutate(id, input));
     },
     async enqueueObservedAntigravity(id, input) {
       assertHostOpen();
@@ -5038,18 +5125,22 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       assertHostOpen();
       const target = observations.controlTarget(id);
       if (!target) return { sessionId: id, state: 'unavailable', items: [] };
-      if (target.sourceId === 'codex') return observedCodexNativeQueue.status(id);
+      if (target.sourceId === 'codex') return withTeamProgress(id, 'codex', await observedCodexNativeQueue.status(id));
       if (target.sourceId === 'claude-code') {
         if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
-        const snapshot = observations.claudeQueueSnapshot(id);
-        return snapshot ? { sessionId: id, threadId: target.nativeSessionId, state: 'ready', ...snapshot }
-          : { sessionId: id, state: 'unavailable', items: [] };
+        const privacy = observedPrivacyRevision;
+        const snapshot = await claudeTeamQueue.status(id, target.nativeSessionId);
+        if (observations.labelsOnly() || privacy !== observedPrivacyRevision) return { sessionId: id, state: 'private', items: [] };
+        const latest = observations.controlTarget(id);
+        if (closing || !latest?.watching || latest.fingerprint !== target.fingerprint || latest.revision !== target.revision)
+          return { sessionId: id, state: 'unavailable', items: [] };
+        return withTeamProgress(id, 'claude-code', snapshot);
       }
       if (target.sourceId === 'antigravity') {
         const scope = await antigravityQueueScope(id);
         const snapshot = scope && await nativeAntigravity.status(scope);
         if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
-        return scope?.canRead() && snapshot ? snapshot : { sessionId: id, state: 'unavailable', items: [] };
+        return scope?.canRead() && snapshot ? withTeamProgress(id, 'antigravity', snapshot) : { sessionId: id, state: 'unavailable', items: [] };
       }
       return { sessionId: id, state: 'unsupported', items: [] };
     },
@@ -8812,6 +8903,19 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       void whatsapp.start();
     } catch { console.warn('WhatsApp monitoring storage unavailable.'); }
   }
+
+  // Saved links belong to the host even when no renderer has the Team panel open.
+  // readTeamSource also rechecks the precise session, permissions and workspace around each read.
+  let teamScope: { workspaces: typeof config.workspaces; profile: string; revision: number; ids: string[] } | undefined;
+  observeTeams.startSourceWatch(() => {
+    if (closing || observedPrivacyChanges || observations.labelsOnly() || observedWorkspaceChange || workspaceBoundaryMutations) return [];
+    const { workspaces, profile: { id: profile } } = config;
+    if (!teamScope || teamScope.workspaces !== workspaces || teamScope.profile !== profile || teamScope.revision !== workspaceChangeRevision) {
+      teamScope = { workspaces, profile, revision: workspaceChangeRevision,
+        ids: workspaces.filter(workspace => workspace.profileId === profile).map(workspace => workspace.id) };
+    }
+    return teamScope.ids;
+  });
 
   let closePromise: Promise<void> | undefined;
   return {

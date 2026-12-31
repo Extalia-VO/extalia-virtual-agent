@@ -15,6 +15,7 @@ import type { NativeImportService, NativeObservationRef, ObservedRead } from './
 import { sessionContext } from './sessionContext.js';
 import { checkSessionId, newSessionId } from './sessions.js';
 import { describeToolCall, latestTurn, toolStateBody, transcriptEvents } from './transcriptEvents.js';
+import { readClaudeTeamEvidence } from './claudeTeamEvidence.js';
 import { ObservedImageStore } from './observedToolImages.js';
 
 /** Sessions the user picked by hand. */
@@ -700,6 +701,21 @@ export class Observations {
     return { items: structuredClone(claudeQueue ?? []), ...(!claudeQueue ? { queueUnavailable: true } : {}), observedAt,
       ...(claudeGoal !== undefined ? { goal: structuredClone(claudeGoal) } : {}) };
   }
+  /** Host-only evidence for a freshly dispatched prompt on the exact watched Claude session. */
+  claudeTeamEvidence(id: string, threadId: string, messageId: string, text: string): boolean {
+    const record = this.records.find(item => item.id === id), live = this.live.get(id);
+    if (this.closed || this.labelsOnly() || record?.reference.sourceId !== CLAUDE_SOURCE || !record.watching
+      || live?.status !== 'watching' || record.reference.nativeSessionId !== threadId || !record.projectPath
+      || live.snapshot?.workspace?.projectLocation !== record.projectPath
+      || this.resolveWatchedSessionId(CLAUDE_SOURCE, threadId) !== id) return false;
+    const projectPath = record.projectPath;
+    return readClaudeTeamEvidence(record.reference.path, threadId, messageId, text, () => {
+      const source = this.source.cliResumeSource(record.reference);
+      if (source?.family !== 'claude' || source.nativeSessionId !== threadId || source.cwd !== realpathSync(projectPath)) return;
+      return projectPath;
+    });
+  }
+
   codexQueueTarget(id: string) {
     const record = this.records.find(item => item.id === id);
     if (!record || record.reference.sourceId !== 'codex') return undefined;

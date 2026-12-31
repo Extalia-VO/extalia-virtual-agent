@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -111,6 +111,138 @@ describe('opt-in Claude queue', () => {
     const journal = JSON.parse(await readFile(f.options.file, 'utf8')).bindings[0].journals;
     expect(journal.map((row: { state: string }) => row.state)).toEqual(['completed', 'completed', 'completed']);
     expect(JSON.stringify(journal)).not.toContain('Prompt for');
+    await f.service.close();
+  });
+
+  it('requires a saved Claude result for the same prompt, operation, session and authority', async () => {
+    const f = await streamFixture();
+    expect(f.service.hasClaudeQueuePairing(id)).toBe(false);
+    await f.pair(true);
+    expect(f.service.hasClaudeQueuePairing(id)).toBe(true);
+    const request = prompt('team-move');
+    const receipt = await f.service.dispatch(id, request, (await f.service.driverStatus(id))!);
+    const messageId = receipt.messageId!;
+    const threadId = f.target().nativeSessionId;
+    const verify = (service = f.service) => service.claudeTeamReceipt(id, threadId, request.operationId, messageId, request.text);
+    expect(receipt.state).toBe('queued');
+    expect(await verify()).toBe('pending');
+    expect(await f.service.claudeTeamCompleted(id, threadId, request.operationId, request.text)).toBe(false);
+    expect(await f.service.claudeTeamReceipt(id, threadId, 'other-operation', messageId, request.text)).toBe('unknown');
+    expect(await f.service.claudeTeamReceipt(id, threadId, request.operationId, 'bad-id', request.text)).toBe('unknown');
+    expect(await f.service.claudeTeamReceipt(id, threadId, request.operationId, '12345678-0000-0000-0000-000000000000', request.text)).toBe('unknown');
+    expect(await f.service.claudeTeamReceipt(id, threadId, request.operationId, messageId, 'Other text')).toBe('unknown');
+    expect(await f.service.claudeTeamReceipt(id, 'other-thread', request.operationId, messageId, request.text)).toBe('unknown');
+
+    const child = f.children[0]!;
+    initialize(child);
+    complete(child, [messageId]);
+    // A receipt read races the journal write and must join that lane before it can succeed.
+    expect(await verify()).toBe('confirmed');
+    const journal = JSON.parse(await readFile(f.options.file, 'utf8')).bindings[0].journals[0];
+    expect(journal).toMatchObject({ state: 'completed', messageId });
+    expect(JSON.stringify(journal)).not.toContain(request.text);
+    child.close(); await settled(f.service);
+    await f.service.close();
+
+    const restarted = await ObservedCliResumeService.create(f.options);
+    expect(await verify(restarted)).toBe('confirmed');
+    expect(await restarted.claudeTeamCompleted(id, threadId, request.operationId, request.text)).toBe(true);
+    expect(await restarted.claudeTeamCompleted(id, threadId, request.operationId, 'Other text')).toBe(false);
+    const original = f.target();
+    f.setTarget({ ...original, revision: 'transcript-progress', model: 'reported-model' });
+    expect(await verify(restarted)).toBe('confirmed');
+    f.setTarget({ ...original, watching: false });
+    expect(await verify(restarted)).toBe('unknown');
+    f.setTarget({ ...original, claudeQueueBlocked: true });
+    expect(await verify(restarted)).toBe('unknown');
+
+    f.setTarget({ ...original, authorityRevision: 'different-authority' });
+    expect(await verify(restarted)).toBe('unknown');
+    expect(await restarted.claudeTeamCompleted(id, threadId, request.operationId, request.text)).toBe(false);
+    const renewed = await restarted.preview(id);
+    await restarted.pair(id, { reviewId: renewed.reviewId, exclusiveOwnerConfirmed: true, enableClaudeQueue: true });
+    expect(await verify(restarted)).toBe('unknown');
+    f.setTarget(original);
+    const reviewed = await restarted.preview(id);
+    await restarted.pair(id, { reviewId: reviewed.reviewId, exclusiveOwnerConfirmed: true, enableClaudeQueue: true });
+    expect(await verify(restarted)).toBe('confirmed');
+    await writeFile(f.executable, '#!/bin/sh\nexit 1\n');
+    const newExecutable = await restarted.preview(id);
+    await restarted.pair(id, { reviewId: newExecutable.reviewId, exclusiveOwnerConfirmed: true, enableClaudeQueue: true });
+    expect(await verify(restarted)).toBe('unknown');
+    await restarted.disconnect(id);
+    expect(restarted.hasClaudeQueuePairing(id)).toBe(false);
+    expect(await verify(restarted)).toBe('unknown');
+    await restarted.close();
+  });
+
+  it('reports an unreadable receipt journal as uncertain', async () => {
+    const f = await streamFixture(); await f.pair(true);
+    await f.service.close();
+    await writeFile(f.options.file, 'invalid JSON');
+    const restarted = new ObservedCliResumeService(f.options);
+    expect(await restarted.claudeTeamReceipt(id, f.target().nativeSessionId, 'team-move',
+      '12345678-0000-0000-0000-000000000000', 'Review the prompt.')).toBe('unknown');
+    expect(restarted.hasClaudeQueuePairing(id)).toBe(false);
+    await restarted.close();
+  });
+
+  it.each(['failed result', 'missing result', 'failed save'])('retains uncertainty after %s', async failure => {
+    const f = await streamFixture(); await f.pair(true);
+    const request = prompt('team-move');
+    const { messageId } = await f.service.dispatch(id, request, (await f.service.driverStatus(id))!);
+    const child = f.children[0]!;
+    initialize(child);
+    if (failure === 'failed save') {
+      await rm(f.options.file);
+      await mkdir(f.options.file);
+      complete(child, [messageId!]);
+    } else if (failure === 'failed result') {
+      child.send({ type: 'result', subtype: 'error_during_execution', is_error: true,
+        session_id: f.target().nativeSessionId, user_message_uuids: [messageId] });
+    }
+    child.close(); await settled(f.service);
+    expect(await f.service.claudeTeamReceipt(id, f.target().nativeSessionId, request.operationId, messageId!, request.text)).toBe('unknown');
+    await f.service.close();
+  });
+
+  it.each(['throws', 'before spawn', 'before initial stdin'])('refuses a revoked Team handoff guard (%s)', async phase => {
+    const f = await streamFixture(); await f.pair(true);
+    const beforeWrite = vi.fn(() => true);
+    if (phase === 'throws') beforeWrite.mockImplementation(() => { throw new Error('Changed'); });
+    if (phase === 'before spawn') beforeWrite.mockReturnValueOnce(true).mockReturnValue(false);
+    if (phase === 'before initial stdin') beforeWrite.mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);
+    const snapshot = { ...(await f.service.driverStatus(id))!, beforeWrite };
+    const request = prompt('team-move');
+    await expect(f.service.dispatch(id, request, snapshot)).rejects.toThrow('reviewed Claude queue');
+    expect(f.children).toHaveLength(phase === 'before initial stdin' ? 1 : 0);
+    if (f.children[0]) {
+      expect(f.children[0].input).toBe('');
+      f.children[0].close();
+      await settled(f.service);
+    }
+    const journal = JSON.parse(await readFile(f.options.file, 'utf8')).bindings[0].journals;
+    if (phase === 'throws') expect(journal).toEqual([]);
+    else {
+      expect(journal).toMatchObject([{ state: 'failed' }]);
+      expect(await f.service.claudeTeamReceipt(id, f.target().nativeSessionId, request.operationId, journal[0].messageId, request.text)).toBe('unknown');
+    }
+    await f.service.close();
+  });
+
+  it('checks a revoked Team handoff guard before enqueueing to an active Claude stream', async () => {
+    const f = await streamFixture(); await f.pair(true);
+    const first = await f.service.dispatch(id, prompt('first'), (await f.service.driverStatus(id))!);
+    const child = f.children[0]!;
+    initialize(child);
+    f.setTarget({ ...f.target(), idle: false, revision: 'transcript-progress' });
+    const snapshot = { ...(await f.service.driverStatus(id))!, beforeWrite: vi.fn().mockReturnValueOnce(true).mockReturnValue(false) };
+    await expect(f.service.dispatch(id, prompt('team-move'), snapshot)).rejects.toThrow('changed before submission');
+    expect(child.input.trim().split('\n').map(line => JSON.parse(line).uuid)).toEqual([first.messageId]);
+    complete(child, [first.messageId!]);
+    child.close(); await settled(f.service);
+    const journal = JSON.parse(await readFile(f.options.file, 'utf8')).bindings[0].journals;
+    expect(journal).toMatchObject([{ state: 'completed' }, { state: 'failed' }]);
     await f.service.close();
   });
 

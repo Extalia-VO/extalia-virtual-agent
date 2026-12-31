@@ -1,0 +1,32 @@
+.team-source-inbox-heading {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.team-source-inbox-heading .observe-team-pill { margin-inline-start: 6px; }
+
+.team-source-inbox-body {
+  display: grid;
+  gap: 6px;
+  margin-block-start: 6px;
+}
+
+.team-source-inbox-list > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+
+.team-source-inbox-list > li[data-selected] { border-color: var(--accent); }
+.team-source-inbox-list input { margin: 2px 0 0; accent-color: var(--accent); }
+.team-source-inbox-selection { justify-content: space-between; }
+.team-source-inbox-selection .observe-team-btn { flex: 0 1 auto; }
+.team-source-inbox-text { min-width: 0; }
+
+.team-source-inbox-order {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
