@@ -36,8 +36,8 @@ import {
   normalizeScheduleReviewDecision, normalizeScheduleRunFilter, normalizeWaiverId,
   normalizeWorkerLeaseId, normalizeWorkerLeaseReconcileAction, previewScheduleNextRuns as computeSchedulePreview,
   PROJECT_SCAFFOLD_TEMPLATES, sanitizeGatewayText, validateProjectFolderName,
-  attachmentLimit, classifyAttachment, normalizeAgentTeam, normalizeIntegrationGate, normalizePromptLearnSkill,
-  normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type PromptAttachment,
+  attachmentLimit, classifyAttachment, decodeAttachmentData, detectImageMimeType, normalizeAgentTeam, normalizeIntegrationGate, normalizePromptLearnSkill,
+  normalizeSessionOptions, normalizeTeamPlanRequest, sanitizeAttachmentName, type AttachmentPreview, type PromptAttachment,
 } from '@extalia/platform';
 import { createEvent, type EventBody, type ExtaliaEvent, type RiskLevel, type Usage } from '@extalia/protocol';
 import { createMockTelegram } from './mockTelegram';
@@ -1066,7 +1066,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     profiles: mockVaultProfiles, latency, busy: () => runs.size > 0 }) : undefined;
   /** v0.0.49 mock: uploaded attachments by id until a prompt takes them. */
   let selectionGuide: ModelSelectionGuide | null = null;
-  const mockAttachments = new Map<string, { sessionId: string; info: PromptAttachment }>();
+  const mockAttachments = new Map<string, { sessionId: string; info: PromptAttachment; preview?: AttachmentPreview }>();
   let hookPort = 4317;
   let hookLabelsOnly = false;
   let hermesDashboardUrl: string | undefined;
@@ -1163,8 +1163,11 @@ function createMockAgents(options: MockOptions): AgentHostApi {
   };
 
   const operatingProfiles = createMockOperatingProfiles({ state, snapshot, latency });
-  const mockQueues = createMockPromptQueues(session, (id, text) => { startTurn(session(id), text); },
-    (id, text) => { emit(id, { type: 'user.intervention', action: 'steer', text }); });
+  const mockQueues = createMockPromptQueues(session, (id, text, attachments) => { startTurn(session(id), text, undefined, attachments?.map(({ name, kind, size }) => ({ name, kind, size }))); },
+    (id, text) => { emit(id, { type: 'user.intervention', action: 'steer', text }); }, (sessionId, id) => {
+      const attachment = mockAttachments.get(id);
+      return attachment?.sessionId === sessionId ? attachment.info : undefined;
+    });
 
   const scheduleTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   let scheduleCatalogSeq = 1;
@@ -1786,7 +1789,8 @@ function createMockAgents(options: MockOptions): AgentHostApi {
     ...createMockTelegram(state, listMockOperatingProfiles, options.seed === 'ready'),
     ...createMockDiscord(state, listMockOperatingProfiles, options.seed === 'ready'),
     ...operatingProfiles.api,
-    ...mockQueues,
+    promptQueueStatus: mockQueues.promptQueueStatus,
+    changePromptQueue: mockQueues.changePromptQueue,
     async listOperatingProfiles() {
       return listMockOperatingProfiles();
     },
@@ -2890,19 +2894,24 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       await latency();
       session(sessionId);
       const { kind, mimeType } = classifyAttachment(file.name, file.mimeType);
-      const size = Math.floor(file.data.length * 3 / 4);
       const name = sanitizeAttachmentName(file.name);
-      if (size > attachmentLimit(kind)) throw new Error(`${name} is larger than ${Math.round(attachmentLimit(kind) / (1024 * 1024))} MB.`);
-      const info: PromptAttachment = { id: nextId('attachment'), name, mimeType, size, kind };
-      mockAttachments.set(info.id, { sessionId, info });
+      const bytes = decodeAttachmentData(file.data, attachmentLimit(kind));
+      const imageType = kind === 'image' ? detectImageMimeType(bytes) : undefined;
+      if (kind === 'image' && imageType !== mimeType) throw new Error('Invalid image.');
+      const info: PromptAttachment = { id: `att_${crypto.randomUUID().replaceAll('-', '').slice(0, 24)}`, name, mimeType, size: bytes.length, kind };
+      mockAttachments.set(info.id, { sessionId, info, preview: imageType ? { mimeType: imageType, data: file.data } : undefined });
       return structuredClone(info);
     },
     async removeAttachment(sessionId, attachmentId) {
       await latency();
-      if (mockAttachments.get(attachmentId)?.sessionId === sessionId) mockAttachments.delete(attachmentId);
+      if (!mockQueues.hasAttachment(sessionId, attachmentId) && mockAttachments.get(attachmentId)?.sessionId === sessionId) mockAttachments.delete(attachmentId);
     },
-    async attachmentPreview(_sessionId, ref) {
+    async attachmentPreview(sessionId, ref) {
       await latency();
+      if (ref.startsWith('queue:')) {
+        const id = ref.slice('queue:'.length);
+        return mockQueues.hasAttachment(sessionId, id) ? structuredClone(mockAttachments.get(id)?.preview) : undefined;
+      }
       const index = MOCK_IMAGE_REFS.indexOf(ref);
       return index < 0 ? undefined : mockScreenshot(index);
     },
@@ -2915,7 +2924,7 @@ function createMockAgents(options: MockOptions): AgentHostApi {
       if (ids.length > 10) throw new Error('Up to 10 files per message.');
       const attached = ids.map(id => {
         const entry = mockAttachments.get(id);
-        if (!entry || entry.sessionId !== sessionId) throw new Error('This attachment is no longer available. Attach the file again.');
+        if (!entry || entry.sessionId !== sessionId || mockQueues.hasAttachment(sessionId, id)) throw new Error('This attachment is no longer available. Attach the file again.');
         return entry.info;
       });
       for (const id of ids) mockAttachments.delete(id);

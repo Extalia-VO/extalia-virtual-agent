@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { type Effort } from '@extalia/core';
-import { sanitizeAttachmentName, type AgentHostApi, type SessionSummary } from '@extalia/platform';
+import { isCredentialFileName, sanitizeAttachmentName, type AgentHostApi, type SessionSummary } from '@extalia/platform';
 import { errorMessage } from '../host/remote';
 import type { Messages } from '../i18n';
 import { useUnsavedDraft } from '../restart/unsavedDrafts';
@@ -9,7 +9,7 @@ import { Select } from '../ui/Select';
 import { formatBytes, uploadAttachments, type AttachmentHostApi } from '../chat/attachments';
 import { choiceFromValue, choiceValue, effortSelectOptions, modelSelectOptions } from '../chat/composerOptions';
 import { PromptQueueContent } from '../chat/PromptQueueControls';
-import type { PromptQueueView } from '../chat/promptQueueModel';
+import { hasQueuedFileTag, type PromptQueueView } from '../chat/promptQueueModel';
 import { usePromptQueue } from '../chat/usePromptQueue';
 import { useComposerDraft } from '../chat/useComposerDraft';
 import { PromptDeliveryStatus } from '../chat/PromptDeliveryStatus';
@@ -35,6 +35,34 @@ export function ObservedCodexPromptComposer(props: ObservedCodexPromptComposerPr
       ? <QueuedPromptSession key={key} {...props} /> : <PromptSession key={key} {...props} />}
     <PromptSuggestions t={props.t} agents={props.agents} session={props.session} disabled={props.disabled} />
   </>;
+}
+
+export async function buildObservedQueueSubmission(host: AttachmentHostApi, sessionId: string, text: string,
+  lease: ObservedAttachmentSendLease, { supportsAttachments, maxTextLength, tooLong, uploadFailed, fileTag }: {
+    supportsAttachments: boolean; maxTextLength: number; tooLong: string; uploadFailed: string; fileTag: string;
+  }): Promise<{ text: string; attachmentIds?: string[] }> {
+  if (text.length > maxTextLength) throw new Error(tooLong);
+  if (supportsAttachments) {
+    if (hasQueuedFileTag(text)) throw new Error(fileTag);
+    const attachmentIds = await uploadAttachments(host, sessionId, lease.chips, lease.patch);
+    return { text, attachmentIds };
+  }
+  // Older queue hosts only accept text. Never stage uploads they cannot bind.
+  const parts: string[] = [];
+  for (const chip of lease.chips) {
+    const name = sanitizeAttachmentName(chip.name);
+    if (isCredentialFileName(chip.name) || isCredentialFileName(name)) throw new Error(uploadFailed);
+    const filePath = (chip.file as File & { path?: string }).path;
+    if (filePath) parts.push(`[Attached file: ${name} (${filePath})]`);
+    else {
+      const content = chip.kind === 'text' ? await chip.file.text() : '';
+      parts.push(content ? `[Attached file: ${name}]\n${content}` : `[Attached file: ${name}]`);
+    }
+  }
+  if (text.trim()) parts.push(text);
+  const composed = parts.join('\n\n');
+  if (composed.length > maxTextLength) throw new Error(tooLong);
+  return { text: composed };
 }
 
 /** One host-owned input keeps waiting prompts editable until their actual handoff. */
@@ -170,33 +198,6 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
     }
   }
 
-  async function buildSubmissionText(targetSessionId: string, rawText: string, attachmentLease: ObservedAttachmentSendLease): Promise<string> {
-    const attached = attachmentLease.chips;
-    const parts: string[] = [];
-    if (attached.length > 0) {
-      const host = agents as AttachmentHostApi;
-      let uploadedIds: string[] = [];
-      if (typeof host.uploadAttachment === 'function') {
-        uploadedIds = await uploadAttachments(host, targetSessionId, attached, attachmentLease.patch);
-      }
-      for (const [index, chip] of attached.entries()) {
-        const safeName = sanitizeAttachmentName(chip.name);
-        const filePath = (chip.file as File & { path?: string }).path;
-        const hasUploaded = Boolean(chip.attachmentId ?? uploadedIds[index]);
-        if (filePath) {
-          parts.push(`[Attached file: ${safeName} (${filePath})]`);
-        } else if (chip.kind === 'text' && !hasUploaded) {
-          const textContent = await chip.file.text().catch(() => '');
-          parts.push(textContent ? `[Attached file: ${safeName}]\n${textContent.slice(0, 4000)}` : `[Attached file: ${safeName}]`);
-        } else {
-          parts.push(`[Attached file: ${safeName}]`);
-        }
-      }
-    }
-    if (rawText.trim()) parts.push(rawText.trim());
-    return parts.join('\n\n').slice(0, maxTextLength);
-  }
-
   async function send() {
     if (!canSend) return;
     const targetSessionId = session.id;
@@ -206,8 +207,10 @@ function QueuedPromptSession({ t, agents, session, profileId, disabled, onPin }:
     const attachmentLease = attachments.beginSend();
     setNotice(null);
     try {
-      const composed = await buildSubmissionText(targetSessionId, text, attachmentLease);
-      const accepted = await queue.control.submit(composed, { preservePause: true });
+      const composed = await buildObservedQueueSubmission(agents, targetSessionId, text, attachmentLease,
+        { supportsAttachments: queue.view.status?.supportsAttachments === true, maxTextLength,
+          tooLong: t.promptQueue.tooLong, uploadFailed: t.composer.uploadFailed, fileTag: t.promptQueue.fileTag });
+      const accepted = await queue.control.submit(composed.text, { preservePause: true, attachmentIds: composed.attachmentIds });
       const outcome = accepted ? 'accepted' : queue.control.getSnapshot().delivery === 'unknown' ? 'unknown' : 'failed';
       lease.finish(outcome);
       attachmentLease.finish(outcome);

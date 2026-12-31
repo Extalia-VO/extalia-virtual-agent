@@ -442,6 +442,118 @@
   margin: 0;
 }
 
+.observe-team-composer {
+  gap: 9px;
+  padding: 10px;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.observe-team-recipient {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.observe-team-recipient > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.observe-team-recipient span,
+.observe-team-saved-workers {
+  color: var(--muted);
+  font-size: .67rem;
+}
+
+.observe-team-saved-workers ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.observe-team-saved-workers li {
+  max-width: 100%;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+
+.observe-team-import {
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.observe-team-import p,
+.observe-team-queued-goal p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.observe-team-queue h4 { margin-inline-end: auto; }
+.observe-team-queue-control { flex: none; }
+
+.observe-team-queue-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.observe-team-queue-list > li {
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-solid);
+}
+
+.observe-team-queue-list > li[data-team-drop] { border-color: var(--accent); }
+
+.observe-team-queue-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: start;
+  gap: 4px;
+}
+
+.observe-team-queue-grip:not(:disabled) { cursor: grab; touch-action: none; }
+.observe-team-queue-grip:not(:disabled):active { cursor: grabbing; }
+.observe-team-queued-goal { min-width: 0; }
+.observe-team-queued-goal summary {
+  min-height: 26px;
+  padding: 4px 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.observe-team-queued-goal small {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.observe-team-queue-remove { margin-top: 5px; }
+.observe-team-queue-remove > span { flex-basis: 100%; }
+
 .observe-team-run {
   display: flex;
   flex-direction: column;

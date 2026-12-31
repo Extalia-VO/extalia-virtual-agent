@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentHostApi, ObservedCodexQueueStatus, SessionSummary } from '@extalia/platform';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MESSAGES } from '../src/i18n';
-import { codexPromptEnterSends, ObservedCodexPromptComposer, ObservedCodexPromptContent, ObservedQueuedPromptFeedback } from '../src/observe/ObservedCodexPromptComposer';
+import { buildObservedQueueSubmission, codexPromptEnterSends, ObservedCodexPromptComposer, ObservedCodexPromptContent, ObservedQueuedPromptFeedback } from '../src/observe/ObservedCodexPromptComposer';
+import { ObservedAttachmentDraftEntry } from '../src/observe/observedAttachmentDrafts';
 import { CODEX_PROMPT_LIMIT, createObservedCodexPromptControl } from '../src/observe/observedCodexPromptModel';
 
 const id = 'observed', threadId = '11111111-1111-4111-8111-111111111111';
@@ -22,6 +23,37 @@ function setup(initial = status()) {
   stops.push(model.start()); return { api, model };
 }
 afterEach(() => { stops.splice(0).forEach(stop => stop()); vi.useRealTimers(); });
+
+it('builds a bound observed queue submission with unchanged text and the staged image ID', async () => {
+  const attachments = new ObservedAttachmentDraftEntry();
+  const image = new File(['image bytes'], 'same-name.png', { type: 'image/png' });
+  Object.defineProperty(image, 'path', { value: '/example/same-name.png' });
+  attachments.addFiles([image]);
+  const uploadId = `att_${'a'.repeat(24)}`;
+  const host = { sendPrompt: vi.fn(), uploadAttachment: vi.fn(async () => ({ id: uploadId, name: image.name, kind: 'image' as const, mimeType: image.type, size: image.size })) };
+  const options = { supportsAttachments: true, maxTextLength: 100, tooLong: 'Prompt too long', uploadFailed: 'Attach failed', fileTag: 'Attach files directly' };
+
+  await expect(buildObservedQueueSubmission(host, id, '  Compare these images\n', attachments.beginSend(), options))
+    .resolves.toEqual({ text: '  Compare these images\n', attachmentIds: [uploadId] });
+  await expect(buildObservedQueueSubmission(host, id, '', attachments.beginSend(), options))
+    .resolves.toEqual({ text: '', attachmentIds: [uploadId] });
+  await expect(buildObservedQueueSubmission(host, id, '[Attached file: same-name.png]', attachments.beginSend(), options))
+    .rejects.toThrow(options.fileTag);
+  expect(host.uploadAttachment).toHaveBeenCalledExactlyOnceWith(id, { name: image.name, mimeType: image.type, data: btoa('image bytes') });
+});
+
+it('uses the old text envelope when bindings are unavailable and rejects overflow without truncation', async () => {
+  const attachments = new ObservedAttachmentDraftEntry();
+  attachments.addFiles([new File(['full text'], 'notes.txt', { type: 'text/plain' })]);
+  const host = { sendPrompt: vi.fn(), uploadAttachment: vi.fn() };
+  const options = { supportsAttachments: false, maxTextLength: 100, tooLong: 'Prompt too long', uploadFailed: 'Attach failed', fileTag: 'Attach files directly' };
+
+  await expect(buildObservedQueueSubmission(host, id, 'Read this', attachments.beginSend(), options))
+    .resolves.toEqual({ text: '[Attached file: notes.txt]\nfull text\n\nRead this' });
+  await expect(buildObservedQueueSubmission(host, id, 'Read this', attachments.beginSend(), { ...options, maxTextLength: 40 }))
+    .rejects.toThrow(options.tooLong);
+  expect(host.uploadAttachment).not.toHaveBeenCalled();
+});
 
 it.each(['en', 'id'] as const)('renders one observed input through the host outbox without creating a session (%s)', language => {
   const api = { promptQueueStatus: vi.fn(), changePromptQueue: vi.fn(), createSession: vi.fn(), queueObservedCodexMessage: vi.fn() };

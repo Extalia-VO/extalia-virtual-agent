@@ -52,6 +52,31 @@ async function paths(host: AgentHostApi, workspaceId: string): Promise<string[]>
 
 // The current Rust learning/artifact path is Unix-only. These tests never touch an actual user profile.
 describe.skipIf(!HAS_DAEMON || process.platform === 'win32')('workspace-scoped Knowledge through the actual host and Rust index', () => {
+  it('returns distinct Obsidian matches and opens the chosen current note within its workspace', async () => {
+    const f = await fixture(), main = await f.add('Main'), other = await f.add('Other');
+    const mainVault = path.join(f.root, 'main-vault'), otherVault = path.join(f.root, 'other-vault');
+    for (const [root, folder, text] of [[mainVault, 'Decisions', '# Current decision'], [mainVault, 'Archive', '# Earlier decision'], [otherVault, 'Decisions', '# Private decision']]) {
+      await mkdir(path.join(root!, folder!), { recursive: true });
+      await writeFile(path.join(root!, folder!, 'Launch.md'), text!);
+    }
+    await scoped(f.host, main.id, 'setKnowledgeVaultRoot', [mainVault]);
+    await scoped(f.host, other.id, 'setKnowledgeVaultRoot', [otherVault]);
+    for (const id of [main.id, other.id]) await scoped(f.host, id, 'syncKnowledge', ['incremental']);
+    const search = (id: string, query: string) => scoped<KnowledgeSearchResult>(f.host, id, 'searchKnowledge', [query]);
+    const matches = await search(main.id, '[[Launch#Overview|Decision]]');
+    expect(matches.hits).toMatchObject([{ path: 'Archive/Launch.md', title: 'Earlier decision' }, { path: 'Decisions/Launch.md', title: 'Current decision' }]);
+    const chosen = (await search(main.id, 'Decisions/Launch.md')).hits;
+    expect(chosen).toEqual([matches.hits[1]]);
+    expect(await scoped(f.host, main.id, 'knowledgeNode', [{ nodeId: chosen[0]!.nodeId }])).toMatchObject({ body: '# Current decision', bodyStatus: 'current' });
+    expect((await search(other.id, '[[Launch]]')).hits).toMatchObject([{ path: 'Decisions/Launch.md', title: 'Private decision' }]);
+    expect((await search(main.id, '[[../Decisions/Launch]]')).hits).toEqual([]);
+    await writeFile(path.join(mainVault, 'Decisions', 'Launch.md'), '# Unsynced decision');
+    expect((await search(main.id, 'Decisions/Launch.md')).hits).toEqual([]);
+    await scoped(f.host, main.id, 'syncKnowledge', ['incremental']);
+    expect((await search(main.id, 'Decisions/Launch.md')).hits).toMatchObject([{ title: 'Unsynced decision' }]);
+    expect(f.requests).toEqual([]);
+  });
+
   it('creates dedicated isolated profiles and indexes user CAS writes only in their own profile', async () => {
     const f = await fixture(), first = await f.add('Alpha'), second = await f.add('Beta');
     expect(first.profileId).toMatch(/^vp-[a-f0-9-]{36}$/);

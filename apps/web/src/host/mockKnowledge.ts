@@ -324,14 +324,31 @@ export function createMockKnowledge(mode: MockKnowledgeMode, latency: () => Prom
     async searchKnowledge(query) {
       const text = normalizeKnowledgeQuery(query);
       await latency();
-      const terms = text.toLowerCase().split(/\s+/).slice(0, 16);
+      const parts = text.toLowerCase().split(/\s+/);
+      const terms = parts.filter(term => !/^(?:#(?=.*\p{L})|tag:|kind:|path:|is:(?:recent|unresolved|orphan|conflict)$)/u.test(term)).slice(0, 16);
+      const tags = parts.filter(word => /^(?:#(?=.*\p{L})|tag:)/u.test(word)).map(word => word.replace(/^(?:tag:)?#?/u, ''));
+      const kinds = parts.filter(word => word.startsWith('kind:')).map(word => word.slice(5));
+      const folders = parts.filter(word => word.startsWith('path:')).map(word => word.slice(5).replace(/\/$/u, ''));
+      const orphan = parts.includes('is:orphan'), conflict = parts.includes('is:conflict'), unresolved = parts.includes('is:unresolved');
+      const linked = new Set<string>(), broken = new Set<string>(), disputed = new Set<string>();
+      if (orphan || conflict || unresolved) for (const edge of allLinks()) {
+        if (edge.edgeType === 'contradicts') disputed.add(edge.sourceNodeId);
+        if (edge.status !== 'resolved' || !edge.targetNodeId) broken.add(edge.sourceNodeId);
+        else if (edge.targetNodeId !== edge.sourceNodeId) { linked.add(edge.sourceNodeId); linked.add(edge.targetNodeId); }
+      }
       const matches = notes.filter(item => {
-        const haystack = [item.node.title, ...item.node.aliases, item.body].join('\n').toLowerCase();
+        const { node } = item;
+        if (kinds.length > 1 || folders.length > 1 || (kinds.length && kinds[0] !== node.kind.toLowerCase())
+          || (folders.length && !item.key.startsWith(`${folders[0]}/`))
+          || (orphan && linked.has(node.nodeId)) || (unresolved && !broken.has(node.nodeId)) || (conflict && !disputed.has(node.nodeId))) return false;
+        if (!tags.every(tag => node.tags.some(value => value.toLowerCase() === tag || value.toLowerCase().startsWith(`${tag}/`)))) return false;
+        const haystack = [node.title, ...node.aliases, item.body].join('\n').toLowerCase();
         return terms.every(term => haystack.includes(term));
       });
-      // Like FTS rank, roughly: title and alias matches first, then by path.
       const named = (item: Indexed) => [item.node.title, ...item.node.aliases].join('\n').toLowerCase();
-      matches.sort((a, b) => Number(!terms.every(term => named(a).includes(term))) - Number(!terms.every(term => named(b).includes(term))) || a.node.path.localeCompare(b.node.path));
+      const recent = parts.includes('is:recent') || terms.length === 0;
+      matches.sort((a, b) => (recent ? b.node.sourceModifiedAt.localeCompare(a.node.sourceModifiedAt) : 0)
+        || Number(!terms.every(term => named(a).includes(term))) - Number(!terms.every(term => named(b).includes(term))) || a.node.path.localeCompare(b.node.path));
       const hits = matches.slice(0, KNOWLEDGE_UI_LIMITS.searchResults).map(item => {
         const text = snippet(item.body, terms);
         return { ...ref(item.node), ...(text ? { snippet: text } : {}) };

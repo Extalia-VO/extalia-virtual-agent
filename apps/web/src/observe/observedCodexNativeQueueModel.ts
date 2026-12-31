@@ -1,4 +1,4 @@
-import type { AgentHostApi, ObservedCodexNativeQueueStatus } from '@extalia/platform';
+import type { AgentHostApi, ObservedCodexNativeQueueMutation, ObservedCodexNativeQueueStatus } from '@extalia/platform';
 import { safeQueueThumbnail } from '@extalia/core';
 
 export const CODEX_NATIVE_QUEUE_POLL_MS = 5000;
@@ -7,6 +7,8 @@ export interface CodexNativeQueueView {
   phase: 'loading' | 'ready' | 'unavailable' | 'unsupported' | 'private' | 'paused';
   status?: ObservedCodexNativeQueueStatus;
   refreshing: boolean;
+  writing?: boolean;
+  notice?: 'changed' | 'uncertain' | 'saved';
 }
 
 /** Treat host responses as untrusted display data, including older or mismatched hosts. */
@@ -18,6 +20,12 @@ export function validateCodexNativeQueue(value: ObservedCodexNativeQueueStatus, 
   if (value.state !== 'ready') return { sessionId, state: value.state, items: [] };
   if (!Array.isArray(value.items) || value.observedAt !== undefined && (typeof value.observedAt !== 'string'
     || value.observedAt.length > 64 || !Number.isFinite(Date.parse(value.observedAt)))) throw new Error('Invalid source queue');
+  const goal = value.goal;
+  if (goal != null && (typeof goal.objective !== 'string' || !goal.objective.trim() || goal.objective.length > 16000
+    || !['active', 'paused', 'complete', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status)
+    || goal.truncated !== undefined && typeof goal.truncated !== 'boolean')) throw new Error('Invalid source goal');
+  const revision = value.threadId === nativeSessionId && value.writeEnabled === true && typeof value.revision === 'string'
+    && /^[a-zA-Z0-9:_-]{1,256}$/.test(value.revision) ? value.revision : undefined;
   const encoder = new TextEncoder(), ids = new Set<string>();
   // Match the host budget: raw UTF-8 prompt text, before JSON escaping.
   const size = (text: string) => encoder.encode(text).byteLength;
@@ -61,19 +69,27 @@ export function validateCodexNativeQueue(value: ObservedCodexNativeQueueStatus, 
         return { kind: file.kind, ...(file.name ? { name: file.name } : {}), ...(thumbnail ? { thumbnail } : {}) };
       });
     }
-    items.push({ id: item.id, text, nonTextItems: item.nonTextItems, ...(attachments?.length ? { attachments } : {}), ...(itemTruncated ? { truncated: true } : {}) });
+    items.push({ id: item.id, text, nonTextItems: item.nonTextItems,
+      ...(revision && item.editable === true && !itemTruncated && !item.nonTextItems ? { editable: true } : {}), ...(attachments?.length ? { attachments } : {}), ...(itemTruncated ? { truncated: true } : {}) });
     if (remaining <= 0) { truncated ||= items.length < value.items.length; break; }
   }
   truncated ||= value.items.length > items.length;
-  return { ...header, items, ...(truncated ? { truncated: true } : {}) };
+  return { ...header, items, ...(truncated ? { truncated: true } : {}),
+    ...(goal === null ? { goal: null } : goal ? { goal: { objective: goal.objective, status: goal.status, ...(goal.truncated ? { truncated: true } : {}) } } : {}),
+    ...(revision ? { revision, writeEnabled: true, ...(value.addEnabled === true ? { addEnabled: true } : {}), ...(!truncated && value.reorderEnabled === true && items.every(item => item.editable)
+      ? { reorderEnabled: true } : {}) } : {}) };
 }
 
-/** Read-only, source-bound snapshot owner. It never calls an outbox or a send API. */
+// Polling has no write side effects. Edits carry the revision visible when the editor opened.
+
 export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: string, nativeSessionId: string, sourceId?: string) {
-  const resolveReader = () => sourceId === 'antigravity'
+  const resolveReader = () => sourceId === 'antigravity' || sourceId === 'claude-code'
     ? api.observedNativeQueueStatus
     : (api.observedCodexNativeQueueStatus ?? api.observedNativeQueueStatus);
   const read = resolveReader();
+  const write = sourceId === 'codex' ? api.mutateObservedCodexNativeQueue : undefined;
+  let writing = false;
+  let notice: CodexNativeQueueView['notice'];
   let view: CodexNativeQueueView = { phase: read ? 'loading' : 'unsupported', refreshing: false };
   let active = false, disabled = false, visible = true, epoch = 0, reading = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -86,7 +102,7 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
     if (active && !disabled && visible && read && view.phase !== 'unsupported') timer = setInterval(() => { void refresh(); }, CODEX_NATIVE_QUEUE_POLL_MS);
   }
   async function refresh() {
-    if (!active || disabled || !visible || !read || reading) return;
+    if (!active || disabled || !visible || !read || reading || writing) return;
     if (resolveReader() !== read) {
       invalidate(); update({ phase: 'unavailable', refreshing: false }); return;
     }
@@ -99,7 +115,7 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
         invalidate(); update({ phase: 'unavailable', refreshing: false }); return;
       }
       const safe = validateCodexNativeQueue(status, sessionId, nativeSessionId);
-      update({ phase: safe.state, status: safe, refreshing: false });
+      update({ phase: safe.state, status: safe, refreshing: false, ...(notice ? { notice } : {}) });
       schedule();
     } catch {
       if (active && epoch === generation) update({ phase: 'unavailable', refreshing: false });
@@ -107,6 +123,40 @@ export function createCodexNativeQueueControl(api: AgentHostApi, sessionId: stri
   }
   return {
     hasCapability: !!read,
+    canMutate: !!write,
+    async mutate(input: ObservedCodexNativeQueueMutation): Promise<boolean> {
+      if (!active || disabled || !visible || writing || !write || api.mutateObservedCodexNativeQueue !== write
+        || resolveReader() !== read || !view.status?.writeEnabled || view.phase !== 'ready') return false;
+      if (view.status.revision !== input.revision || (input.action === 'add' && !view.status.addEnabled)) {
+        notice = 'changed'; update({ ...view, notice }); return false;
+      }
+      invalidate();
+      const ticket = epoch;
+      writing = true;
+      notice = undefined;
+      update({ ...view, notice, writing: true, refreshing: false });
+      try {
+        const result = await write.call(api, sessionId, input);
+        if (!active || disabled || !visible || ticket !== epoch || api.mutateObservedCodexNativeQueue !== write) return false;
+        const safe = validateCodexNativeQueue(result, sessionId, nativeSessionId);
+        if (safe.state !== 'ready') throw new Error('No verified result');
+        notice = 'saved';
+        update({ phase: safe.state, status: safe, refreshing: false, notice });
+        return true;
+      } catch {
+        if (active && ticket === epoch) {
+          notice = 'uncertain';
+          update({ ...view, writing: false, notice });
+        }
+        return false;
+      } finally {
+        writing = false;
+        if (active && visible && !disabled) {
+          schedule();
+          if (ticket !== epoch || notice === 'uncertain') void refresh();
+        }
+      }
+    },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => view,
     start() {

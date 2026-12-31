@@ -91,6 +91,16 @@ function harness(initial = options(), viewport = { width: 100, height: 100, labe
   return { canvas, documentTarget, scene, camera, orbit, renderer, worker, drawFrame, initial, labelRoot, viewport, invalidate };
 }
 
+function signalMaterials(scene: Scene) {
+  const core = scene.children.find(child => 'isInstancedMesh' in child) as InstancedMesh;
+  const lines = scene.children.find(child => 'isLineSegments2' in child) as LineSegments2;
+  const progress = () => [
+    (core.material as ShaderMaterial).uniforms.uSignal!.value as number,
+    lines.material.uniforms.uSignal!.value as number,
+  ] as const;
+  return { core, lines, progress };
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe('vault graph renderer integration', () => {
@@ -275,22 +285,107 @@ describe('vault graph renderer integration', () => {
     } finally { h.renderer.dispose(); now.mockRestore(); vi.useRealTimers(); }
   });
 
+  it('sends one pulse along visible incident edges, restarts it on click, and stops requesting frames when it expires', () => {
+    const g = prepareVaultGraph({
+      generation: 1, totalNodes: 5, totalEdges: 4, truncated: false,
+      nodes: ['a', 'b', 'c', 'd', 'e'].map(id => node(id)),
+      edges: [
+        { source: 'a', target: 'b', type: 'links_to' },
+        { source: 'c', target: 'a', type: 'links_to' },
+        { source: 'a', target: 'd', type: 'links_to' },
+        { source: 'b', target: 'e', type: 'links_to' },
+      ],
+    });
+    const h = harness(options(g, { mask: Uint8Array.of(1, 1, 1, 0, 1) }));
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      h.renderer.setControls(null);
+      h.drawFrame([0, 0, 0, -3, 0, 0, 3, 0, 0, 0, 3, 0, 0, -3, 0]);
+      const { core, lines, progress } = signalMaterials(h.scene);
+      expect(progress()).toEqual([-1, -1]);
+
+      h.canvas.dispatchEvent(pointer('pointermove', { buttons: 0 }));
+      h.invalidate.mockClear();
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()).toEqual([0, 0]);
+      expect(h.invalidate).toHaveBeenCalled();
+      expect(Array.from(core.geometry.attributes.aSignalRole!.array)).toEqual([1, 2, 2, 0, 0]);
+      expect(Array.from(lines.geometry.attributes.aSignalDirection!.array)).toEqual([1, -1, 0, 0]);
+      expect(h.scene.children).toHaveLength(3);
+
+      now.mockReturnValue(1300);
+      h.canvas.dispatchEvent(pointer('pointermove', { buttons: 0 }));
+      h.renderer.frame(h.viewport, 0, 0);
+      const [active, lineProgress] = progress();
+      expect(active).toBeGreaterThan(0);
+      expect(active).toBeLessThan(1);
+      expect(lineProgress).toBe(active);
+
+      h.canvas.dispatchEvent(pointer('pointerdown'));
+      h.canvas.dispatchEvent(pointer('pointerup'));
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(h.initial.onSelect).toHaveBeenCalledWith(0);
+      expect(progress()).toEqual([0, 0]);
+
+      now.mockReturnValue(2600);
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()).toEqual([-1, -1]);
+      h.invalidate.mockClear();
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(h.invalidate).not.toHaveBeenCalled();
+    } finally {
+      h.renderer.dispose();
+      now.mockRestore();
+    }
+  });
+
+  it.each(['reduced motion', 'document hidden'] as const)('cancels an active pulse and suppresses further pulses with %s', condition => {
+    const h = harness();
+    try {
+      h.drawFrame();
+      const { progress } = signalMaterials(h.scene);
+      h.canvas.dispatchEvent(pointer('pointermove', { buttons: 0 }));
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()[0]).toBeGreaterThanOrEqual(0);
+
+      if (condition === 'reduced motion') h.renderer.update({ ...h.initial, reducedMotion: true });
+      else {
+        h.documentTarget.hidden = true;
+        h.documentTarget.dispatchEvent(new Event('visibilitychange'));
+      }
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()).toEqual([-1, -1]);
+
+      h.canvas.dispatchEvent(new Event('pointerleave'));
+      h.canvas.dispatchEvent(pointer('pointermove', { buttons: 0 }));
+      h.canvas.dispatchEvent(pointer('pointerdown'));
+      h.canvas.dispatchEvent(pointer('pointerup'));
+      h.renderer.frame(h.viewport, 0, 0);
+      expect(progress()).toEqual([-1, -1]);
+    } finally {
+      h.renderer.dispose();
+    }
+  });
+
   it('selects a click but treats pointer movement as a drag', () => {
     const select = vi.fn();
     const h = harness(options(graph(), { onSelect: select }));
     h.drawFrame();
 
-    h.canvas.dispatchEvent(pointer('pointerdown'));
-    h.canvas.dispatchEvent(pointer('pointerup'));
-    expect(select).toHaveBeenCalledWith(0);
-    expect(h.orbit.enabled).toBe(true);
-
+    const { progress } = signalMaterials(h.scene);
     h.canvas.dispatchEvent(pointer('pointerdown', { id: 2 }));
     h.canvas.dispatchEvent(pointer('pointermove', { id: 2, x: 65, buttons: 1 }));
     h.canvas.dispatchEvent(pointer('pointerup', { id: 2, x: 65 }));
-    expect(select).toHaveBeenCalledTimes(1);
+    h.renderer.frame(h.viewport, 0, 0);
+    expect(select).not.toHaveBeenCalled();
+    expect(progress()).toEqual([-1, -1]);
     expect(h.worker.commands.some(command => command.type === 'drag')).toBe(true);
     expect(h.worker.commands.some(command => command.type === 'release')).toBe(true);
+    expect(h.orbit.enabled).toBe(true);
+
+    h.canvas.dispatchEvent(pointer('pointerdown', { x: 65 }));
+    h.canvas.dispatchEvent(pointer('pointerup', { x: 65 }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(0);
     expect(h.orbit.enabled).toBe(true);
     h.renderer.dispose();
   });

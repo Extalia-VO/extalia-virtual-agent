@@ -307,3 +307,30 @@ describe('wikilink parsing', () => {
     expect(table!.type === 'table' && table!.rows[0]![0]).toEqual([{ type: 'wikilink', target: 'T', display: 'disp', embed: false }]);
   });
 });
+
+describe('Obsidian discovery in the active Knowledge profile', () => {
+  it('intersects note properties, words and real links', async () => {
+    const host = api(knowledgeHost());
+    const find = async (query: string) => (await host.searchKnowledge(query)).hits.map(hit => hit.path);
+    expect(await find('#performance path:Knowledge kind:knowledge eager')).toEqual(['Knowledge/N+1 Query Optimization.md']);
+    expect(await find('tag:laravel #performance')).toEqual(['Knowledge/N+1 Query Optimization.md']);
+    expect(await find('tag:laravel #absent')).toEqual([]);
+    expect(await find('is:unresolved')).toContain('Knowledge/N+1 Query Optimization.md');
+    expect(await find('kind:decision')).toContain('Decisions/ADR Use Redis.md');
+    expect(await find('is:orphan')).not.toContain('Knowledge/Laravel Eloquent.md');
+    expect((await find('is:recent'))[0]).toBe('Knowledge/N+1 Query Optimization.md');
+  });
+
+  it('allows tag discovery and a second click clears a quick filter', async () => {
+    const host = api(knowledgeHost()), onQuery = vi.fn();
+    const props = viewProps(await host.knowledgeStatus(), { query: 'is:unresolved', onQuery });
+    const active = elements(KnowledgeView(props)).find(item => item.props['aria-pressed'] === true && text(item) === t.knowledge.unresolvedNotes);
+    (active!.props.onClick as () => void)();
+    expect(onQuery).toHaveBeenCalledWith('');
+    const node = (await host.knowledgeNode({ nodeId: 'know.laravel.n-plus-one' }))!.node;
+    const onTag = vi.fn();
+    const tag = elements(NoteMeta({ t, node, onTag, language: 'en' })).find(item => item.props['aria-label'] === t.knowledge.tagSearch('laravel'));
+    (tag!.props.onClick as () => void)();
+    expect(onTag).toHaveBeenCalledWith('laravel');
+  });
+});

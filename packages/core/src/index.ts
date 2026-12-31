@@ -6,6 +6,7 @@ export * from './controlIdentity.js';
 export * from './controlTask.js';
 export * from './contextWindow.js';
 export * from './library.js';
+export * from './localSkillPatterns.js';
 export * from './models.js';
 export * from './names.js';
 export * from './portable.js';

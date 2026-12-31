@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { teamConsultationTurns, teamTargetPaused } from '@extalia/platform';
+import { MAX_TEAM_QUEUED_GOALS, teamConsultationTurns, teamTargetPaused } from '@extalia/platform';
 import { OBSERVE_ORCHESTRATION } from './builtinSkills.js';
-import type { ObserveTeamRequest, ObserveTeamSnapshot, TeamPolicy, TeamRun, TeamRuntime, TeamStep, TeamTarget } from '@extalia/platform';
+import type { ObserveTeamRequest, ObserveTeamSnapshot, TeamPolicy, TeamQueuedGoal, TeamRun, TeamRuntime, TeamStep, TeamTarget } from '@extalia/platform';
 import { applyTeamFiles, readTeamFiles, undoTeamFiles, type EditContext } from './observeEdits.js';
 import { PRIVATE_FILE_MODE } from './paths.js';
 
@@ -11,14 +11,15 @@ interface Consultation {
   discover(): Promise<{ runtimes: TeamRuntime[]; partial?: boolean }>;
   ask(target: TeamTarget, prompt: string, signal: AbortSignal): Promise<string>;
 }
-type RecordState = Omit<ObserveTeamSnapshot, 'runtimes' | 'discoveryPartial'>;
+type RecordState = Omit<ObserveTeamSnapshot, 'workspaceId' | 'runtimes' | 'discoveryPartial'>;
 type CachedInventory = Awaited<ReturnType<Consultation['discover']>> & { expiresAt: number };
 interface RunControl {
   policy: TeamPolicy;
+  queuedGoal?: TeamQueuedGoal;
   goalVersion: number;
   pause?: { promise: Promise<void>; release: () => void };
 }
-interface ActiveOperation { controller: AbortController; run?: RunControl }
+interface ActiveOperation { controller: AbortController; run?: RunControl; resumeQueued?: boolean }
 class RevisedGoal extends Error {}
 
 function freezeClock(run: TeamRun, now = Date.now()) {
@@ -32,6 +33,32 @@ function checkedGoal(goal: string) {
   return goal.trim();
 }
 const same = (a: TeamTarget | null, b: TeamTarget | null) => a?.id === b?.id && a?.model === b?.model;
+const copyTarget = ({ id, model }: TeamTarget): TeamTarget => ({ id, model });
+const retainsTargets = (policy: TeamPolicy, goal: TeamQueuedGoal) => same(policy.supervisor, goal.supervisor)
+  && goal.workers.every(target => policy.workers.some(worker => same(worker, target)));
+
+const QUEUED_GOAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function validTarget(value: unknown): value is TeamTarget {
+  if (!value || typeof value !== 'object' || Object.keys(value).sort().join(',') !== 'id,model') return false;
+  const { id, model } = value as TeamTarget;
+  return [id, model].every(part => typeof part === 'string' && part.length > 0 && part.length <= 256 && !part.includes('\0'));
+}
+function checkStoredQueue(state: RecordState) {
+  if (state.queuePaused !== undefined && typeof state.queuePaused !== 'boolean') throw new Error('Saved team queue is invalid');
+  if (state.queue === undefined) return;
+  if (!Array.isArray(state.queue) || state.queue.length > MAX_TEAM_QUEUED_GOALS) throw new Error('Saved team queue is invalid');
+  const ids = new Set(state.runs.map(run => run.id));
+  for (const item of state.queue) {
+    if (!item || typeof item !== 'object' || Object.keys(item).sort().join(',') !== 'goal,id,supervisor,workers'
+      || typeof item.id !== 'string' || !QUEUED_GOAL_ID.test(item.id) || ids.has(item.id) || checkedGoal(item.goal) !== item.goal
+      || !validTarget(item.supervisor) || !Array.isArray(item.workers) || item.workers.length > 64
+      || item.workers.some((target, index) => !validTarget(target) || item.workers.findIndex(worker => same(worker, target)) !== index)) {
+      throw new Error('Saved team queue is invalid');
+    }
+    ids.add(item.id);
+  }
+}
+
 function allowed(runtimes: TeamRuntime[], target: TeamTarget) {
   return runtimes.find(item => !item.issue && item.id === target?.id && item.models.includes(target.model));
 }
@@ -42,8 +69,7 @@ function checkPolicy(policy: TeamPolicy, inventory: TeamRuntime[], saved?: TeamP
     || workers.some((w, i) => !w || workers.findIndex(v => same(v, w)) !== i
       || (!allowed(inventory, w) && !(teamTargetPaused(inventory, w) && saved?.workers.some(v => same(v, w))))))
     throw new Error('Invalid team selection');
-  const copy = ({ id, model }: TeamTarget) => ({ id, model });
-  return { supervisor: supervisor && copy(supervisor), workers: workers.map(copy) };
+  return { supervisor: supervisor && copyTarget(supervisor), workers: workers.map(copyTarget) };
 }
 
 export class ConsultationError extends Error {
@@ -72,6 +98,9 @@ function eligible(runtimes: TeamRuntime[], target: TeamTarget) {
   if (!runtime || teamTargetPaused(runtimes, target)) return undefined;
   const remaining = quotaRemaining(runtime, target);
   return remaining !== undefined && remaining <= 0 ? undefined : runtime;
+}
+function canDispatchQueued(runtimes: TeamRuntime[], policy: TeamPolicy, goal: TeamQueuedGoal) {
+  return retainsTargets(policy, goal) && eligible(runtimes, goal.supervisor) && goal.workers.every(worker => eligible(runtimes, worker));
 }
 function decision(raw: string) {
   try {
@@ -133,12 +162,19 @@ export class ObserveTeams {
     if (cached) return cached;
     if (!existsSync(file)) return { revision: 0, supervisor: null, workers: [], runs: [] };
     const state: RecordState = JSON.parse(readFileSync(file, 'utf8'));
+    checkStoredQueue(state);
+    let interrupted = false;
     for (const run of state.runs) if (run.status === 'running' || run.status === 'paused') {
       // The last durable update bounds elapsed time when a process died mid-run.
       freezeClock(run, Math.min(Date.now(), statSync(file).mtimeMs));
       delete run.applying;
       run.status = 'interrupted';
+      interrupted = true;
       for (const step of run.steps) if (step.status === 'running') step.status = 'stopped';
+    }
+    if (state.queue?.length && (!state.queuePaused || interrupted)) {
+      state.queuePaused = true;
+      state.revision++;
     }
     this.records.set(file, state);
     return state;
@@ -156,9 +192,12 @@ export class ObserveTeams {
     }).finally(() => { this.discovery = undefined; });
   }
 
-  private snapshot(state: RecordState): ObserveTeamSnapshot {
+  private snapshot(workspaceId: string, state: RecordState): ObserveTeamSnapshot {
     return structuredClone({
       ...state,
+      workspaceId,
+      queue: state.queue ?? [],
+      queuePaused: state.queuePaused ?? false,
       runtimes: this.inventory?.runtimes ?? [],
       ...(!this.inventory || this.inventory.partial ? { discoveryPartial: true } : {}),
     });
@@ -166,10 +205,19 @@ export class ObserveTeams {
 
   async request(input: ObserveTeamRequest): Promise<ObserveTeamSnapshot> {
     const file = this.file(input.workspaceId);
+    if (input.action === 'policy') {
+      const { supervisor, workers, revision } = this.load(file);
+      return structuredClone({ workspaceId: input.workspaceId, supervisor, workers, revision, runtimes: [], runs: [] });
+    }
     if (input.action === 'read' || input.action === 'refresh' || input.action === 'save'
       || input.action === 'start' || input.action === 'resume') {
       if (input.action !== 'read' || !this.inventory || Date.now() >= this.inventory.expiresAt) this.refreshInventory();
       while (this.discovery) await this.discovery;
+    }
+    if ((input.action === 'enqueue' || input.action === 'resumeQueue') && !this.active.has(file)) {
+      const state = this.load(file);
+      const willTry = input.action === 'enqueue' ? !state.queuePaused : Boolean(state.queue?.length);
+      if (willTry && input.revision === state.revision && state.supervisor) await this.probeNextGoal();
     }
     const runtimes = this.inventory?.runtimes ?? [];
     if (file !== this.file(input.workspaceId)) throw new Error('Workspace changed');
@@ -187,6 +235,7 @@ export class ObserveTeams {
         freezeClock(current);
         current.status = 'stopped';
         for (const step of current.steps) if (step.status === 'running') step.status = 'stopped';
+        this.pausePendingQueue(state);
         this.persist(file, state);
         break;
       case 'pause':
@@ -207,12 +256,16 @@ export class ObserveTeams {
           current.goal = goal;
           control.goalVersion++;
         } else {
-          checkPolicy(state, runtimes, state);
-          const liveWorker = (worker: TeamTarget) => state.workers.some(target => same(target, worker));
-          if (!state.supervisor || !same(state.supervisor, control.policy.supervisor) || !eligible(runtimes, state.supervisor)
-            || (current.editPaths && (!control.policy.workers.every(liveWorker)
-              || !control.policy.workers.some(worker => eligible(runtimes, worker)))))
-            throw new Error('Team is unavailable');
+          if (control.queuedGoal) {
+            if (!canDispatchQueued(runtimes, state, control.queuedGoal)) throw new Error('Team is unavailable');
+          } else {
+            checkPolicy(state, runtimes, state);
+            const liveWorker = (worker: TeamTarget) => state.workers.some(target => same(target, worker));
+            if (!state.supervisor || !same(state.supervisor, control.policy.supervisor) || !eligible(runtimes, state.supervisor)
+              || (current.editPaths && (!control.policy.workers.every(liveWorker)
+                || !control.policy.workers.some(worker => eligible(runtimes, worker)))))
+              throw new Error('Team is unavailable');
+          }
           current.status = 'running';
           current.activeSince = Date.now();
           control.pause?.release();
@@ -228,12 +281,59 @@ export class ObserveTeams {
         const policy = checkPolicy(input.policy, runtimes, state);
         if (current?.status === 'running' && !same(policy.supervisor, state.supervisor)) throw new Error('Supervisor busy');
         const next = { ...state, ...policy, revision: state.revision + 1 };
+        if (next.queue?.[0] && !retainsTargets(next, next.queue[0])) next.queuePaused = true;
         this.persist(file, next);
-        return this.snapshot(next);
+        return this.snapshot(input.workspaceId, next);
+      }
+      case 'enqueue': {
+        if (input.revision !== state.revision) throw new Error('Team changed');
+        if (active && !active.run) throw new Error('Wait for the current team operation to finish');
+        if (Object.keys(input).some(key => !['workspaceId', 'action', 'revision', 'goal'].includes(key))) throw new Error('Queued team goals are text only');
+        if (!validTarget(state.supervisor) || !state.workers.every(validTarget)) throw new Error('Save a team with valid targets before queuing a goal');
+        const queue = state.queue ?? [];
+        if (queue.length >= MAX_TEAM_QUEUED_GOALS) throw new Error('Team goal queue is full');
+        const item: TeamQueuedGoal = {
+          id: randomUUID(), goal: checkedGoal(input.goal), supervisor: copyTarget(state.supervisor), workers: state.workers.map(copyTarget),
+        };
+        const next = { ...state, queue: [...queue, item], revision: state.revision + 1,
+          ...(active?.controller.signal.aborted && !active.resumeQueued ? { queuePaused: true } : {}) };
+        return this.snapshot(input.workspaceId, this.admitQueuedGoal(file, input.workspaceId, next));
+      }
+      case 'editQueued':
+      case 'removeQueued':
+      case 'reorderQueued':
+      case 'pauseQueue':
+      case 'resumeQueue': {
+        if (input.revision !== state.revision) throw new Error('Team changed');
+        if (active && !active.run) throw new Error('Wait for the current team operation to finish');
+        const queue = state.queue ?? [];
+        const next = { ...state, queue, revision: state.revision + 1 };
+        if (input.action === 'editQueued' || input.action === 'removeQueued') {
+          const index = queue.findIndex(item => item.id === input.itemId);
+          if (index < 0) throw new Error('Queued team goal unavailable');
+          if (input.action === 'editQueued') next.queue = queue.map((item, position) => position === index ? { ...item, goal: checkedGoal(input.goal) } : item);
+          else next.queue = queue.filter((_, position) => position !== index);
+        } else if (input.action === 'reorderQueued') {
+          const items = new Map(queue.map(item => [item.id, item]));
+          if (!Array.isArray(input.itemIds) || input.itemIds.length !== queue.length || new Set(input.itemIds).size !== queue.length
+            || input.itemIds.some(id => !items.has(id))) throw new Error('Reorder every queued team goal exactly once');
+          next.queue = input.itemIds.map(id => items.get(id)!);
+        } else {
+          next.queuePaused = input.action === 'pauseQueue';
+        }
+        if (input.action === 'resumeQueue') {
+          const resumed = this.admitQueuedGoal(file, input.workspaceId, next);
+          // A terminal run can still own an unsettled adapter call. Honor an explicit
+          // resume only after that operation releases the workspace.
+          if (active && (current?.status === 'stopped' || current?.status === 'failed')) active.resumeQueued = true;
+          return this.snapshot(input.workspaceId, resumed);
+        }
+        this.persist(file, next);
+        return this.snapshot(input.workspaceId, next);
       }
       case 'undo': {
         const run = state.runs.find(item => item.id === input.runId);
-        if (input.revision !== state.revision || active || run?.status !== 'completed'
+        if (input.revision !== state.revision || active || state.queue?.length && !state.queuePaused || run?.status !== 'completed'
           || !run.changes?.length || run.undone) throw new Error('Cannot undo this run');
         const controller = new AbortController();
         this.active.set(file, { controller });
@@ -250,8 +350,8 @@ export class ObserveTeams {
         break;
       }
       case 'start': {
-        if (input.revision !== state.revision || active || !state.supervisor) throw new Error('Cannot start consultation');
-        const authorized = state.workers.map(({ id, model }) => ({ id, model }));
+        if (input.revision !== state.revision || active || state.queue?.length || !state.supervisor) throw new Error('Cannot start consultation');
+        const authorized = state.workers.map(copyTarget);
         const policy = checkPolicy({ ...state, workers: state.workers.filter(w => !teamTargetPaused(runtimes, w)) }, runtimes);
         const run: TeamRun = {
           id: randomUUID(), goal: checkedGoal(input.goal), status: 'running', steps: [], elapsedMs: 0, activeSince: Date.now(),
@@ -264,22 +364,85 @@ export class ObserveTeams {
           run.editPaths = [...paths];
         }
         const next = { ...state, revision: state.revision + 1, runs: [run, ...state.runs.slice(0, 4)] };
-        this.persist(file, next);
-        const controller = new AbortController();
-        const control: RunControl = { policy, goalVersion: 0 };
-        this.active.set(file, { controller, run: control });
-        void this.coordinate(file, input.workspaceId, control, authorized, run, controller.signal)
-          .finally(() => this.active.delete(file)).catch(() => {
-            if (controller.signal.aborted) return;
-            freezeClock(run);
-            run.status = 'failed';
-            run.error = 'runtime';
-          });
-        return this.snapshot(next);
+        this.launch(file, input.workspaceId, next, { policy, goalVersion: 0 }, authorized, run);
+        return this.snapshot(input.workspaceId, next);
       }
       default: throw new Error('Unknown team action');
     }
-    return this.snapshot(state);
+    return this.snapshot(input.workspaceId, state);
+  }
+
+  private pausePendingQueue(state: RecordState) {
+    if (state.queue?.length && !state.queuePaused) {
+      state.queuePaused = true;
+      state.revision++;
+    }
+  }
+
+  private async probeNextGoal() {
+    this.refreshInventory();
+    while (this.discovery) await this.discovery.catch(() => undefined);
+  }
+
+  private admitQueuedGoal(file: string, workspaceId: string, next: RecordState): RecordState {
+    const head = next.queue?.[0];
+    if (!head || next.queuePaused || this.active.has(file)) {
+      this.persist(file, next);
+      return next;
+    }
+    const runtimes = this.inventory?.runtimes ?? [];
+    if (!canDispatchQueued(runtimes, next, head)) {
+      next.queuePaused = true;
+      this.persist(file, next);
+      return next;
+    }
+    const run: TeamRun = { id: head.id, goal: head.goal, status: 'running', steps: [], elapsedMs: 0, activeSince: Date.now() };
+    next.queue = next.queue!.slice(1);
+    next.runs = [run, ...next.runs.slice(0, 4)];
+    const policy = { supervisor: copyTarget(head.supervisor), workers: head.workers.map(copyTarget) };
+    this.launch(file, workspaceId, next, { policy, queuedGoal: head, goalVersion: 0 }, head.workers, run);
+    return next;
+  }
+
+  private launch(file: string, workspaceId: string, state: RecordState, control: RunControl, authorized: TeamTarget[], run: TeamRun) {
+    // The pending goal's removal and running receipt share one durable write before any model call.
+    this.persist(file, state);
+    const controller = new AbortController();
+    const operation: ActiveOperation = { controller, run: control };
+    this.active.set(file, operation);
+    void this.coordinate(file, workspaceId, control, authorized, run, controller.signal)
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        freezeClock(run);
+        run.status = 'failed';
+        run.error = 'runtime';
+      }).finally(() => {
+        if (this.active.get(file) === operation) this.active.delete(file);
+      }).then(async () => {
+        if (this.closed || controller.signal.aborted && !operation.resumeQueued) return;
+        if (run.status !== 'completed' && !operation.resumeQueued) {
+          const live = this.load(file);
+          if (live.runs[0] === run && live.queue?.length && !live.queuePaused) {
+            this.pausePendingQueue(live);
+            this.persist(file, live);
+          }
+          return;
+        }
+        const before = this.load(file);
+        if (!before.queue?.length || before.queuePaused) return;
+        await this.probeNextGoal();
+        if (this.closed || this.active.has(file)) return;
+        const live = this.load(file);
+        if (live.runs[0] !== run || !live.queue?.length || live.queuePaused) return;
+        if (this.scope(workspaceId) && this.file(workspaceId) === file) {
+          try {
+            this.admitQueuedGoal(file, workspaceId, { ...live, revision: live.revision + 1 });
+            return;
+          } catch { /* The old queue stays pending if admission cannot be persisted. */ }
+        }
+        this.pausePendingQueue(live);
+        this.persist(file, live);
+      }).catch(() => undefined);
   }
 
   private async coordinate(
@@ -294,6 +457,7 @@ export class ObserveTeams {
       if (signal.aborted || this.file(workspace) !== file || live.runs[0] !== run
         || (run.status !== 'running' && run.status !== 'paused')
         || !same(live.supervisor, policy.supervisor)
+        || (control.queuedGoal && !retainsTargets(live, control.queuedGoal))
         || (run.editPaths && !policy.workers.every(w => live.workers.some(v => same(v, w)))))
         throw new ConsultationError('permission');
     };
@@ -528,6 +692,7 @@ export class ObserveTeams {
       if (!signal.aborted) {
         freezeClock(run);
         delete run.applying;
+        if (run.status === 'failed') this.pausePendingQueue(this.load(file));
         save();
       }
     }

@@ -15,12 +15,16 @@ export function createGraphNodeMaterial() {
     uniforms: {
       ...UniformsUtils.clone(UniformsLib.fog),
       uLight: { value: 0 },
+      uSignal: { value: -1 },
       uViewportHeight: { value: 1 },
     },
     vertexShader: /* glsl */ `
       #include <fog_pars_vertex>
       uniform float uViewportHeight;
       attribute float aMinRadius;
+      attribute float aSignalRole;
+      uniform float uSignal;
+      varying float vActivation;
       varying vec3 vGraphColour;
       varying vec2 vGraphUv;
       void main() {
@@ -32,7 +36,11 @@ export function createGraphNodeMaterial() {
         float radius = worldRadius > 0.0
           ? clamp(worldRadius * pixelsPerWorldUnit, aMinRadius, max(12.0, aMinRadius * 1.8)) / pixelsPerWorldUnit
           : 0.0;
-        mvPosition.xy += position.xy * radius;
+        // The source fires first. Direct neighbours react as the moving crest arrives.
+        float peak = aSignalRole == 1.0 ? 0.12 : 0.80;
+        float rise = smoothstep(peak - 0.12, peak, uSignal);
+        vActivation = aSignalRole > 0.0 ? rise * (1.0 - smoothstep(peak, peak + 0.20, uSignal)) : 0.0;
+        mvPosition.xy += position.xy * radius * (1.0 + 0.32 * vActivation);
         vGraphColour = instanceColor;
         vGraphUv = uv;
         gl_Position = projectionMatrix * mvPosition;
@@ -42,6 +50,7 @@ export function createGraphNodeMaterial() {
     fragmentShader: /* glsl */ `
       #include <fog_pars_fragment>
       uniform float uLight;
+      varying float vActivation;
       varying vec3 vGraphColour;
       varying vec2 vGraphUv;
       void main() {
@@ -58,7 +67,8 @@ export function createGraphNodeMaterial() {
         // Light-theme ink and background dimming are already composed once on the CPU.
         vec3 ink = vGraphColour;
         vec3 colour = mix(emissive, ink, uLight);
-        gl_FragColor = vec4(colour, alpha);
+        vec3 flash = mix(vec3(0.82, 1.0, 1.0), vec3(0.015, 0.12, 0.30), uLight);
+        gl_FragColor = vec4(mix(colour, flash, 0.80 * vActivation), alpha);
         // Retain the reference's far-node visibility floor instead of allowing
         // Three's fog to erase drawn notes. Zero-scale instances stay hidden.
         #ifdef USE_FOG

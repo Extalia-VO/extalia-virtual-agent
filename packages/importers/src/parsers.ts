@@ -34,6 +34,8 @@ export interface ParseContext {
 }
 
 export interface NativeParseResult {
+  /** Journal evidence only. Never import queued work into a conversation or replay it. */
+  claudeQueue?: { id: string; text: string; nonTextItems: number; truncated?: boolean }[];
   userInput?: CodexUserInputEvidence;
   session?: PortableSession;
   /** The lead agent's context in use and compactions, when the transcript reports usage (v0.0.48). */
@@ -417,6 +419,38 @@ export function claudeAnchor(text: string): string | undefined {
   return undefined;
 }
 
+/** Replay only a complete, session-bound Claude queue journal. A missing payload stays opaque. */
+function claudeQueue(rows: RecordValue[], nativeId: string): NativeParseResult['claudeQueue'] {
+  const pending: { id: string; content?: string }[] = [];
+  let seen = false;
+  for (const [index, row] of rows.entries()) {
+    if (row.type !== 'queue-operation' || row.sessionId !== nativeId || row.isSidechain === true || row.agentId) continue;
+    seen = true;
+    const content = typeof row.content === 'string' ? row.content : undefined;
+    switch (row.operation) {
+      case 'enqueue':
+        if (pending.length >= 50) return;
+        pending.push({ id: `event-${index}`, content });
+        break;
+      case 'dequeue': case 'remove': {
+        // Ambiguous removals cannot be assigned to an arbitrary waiting prompt.
+        if (row.operation === 'remove' && content === undefined && pending.length > 1) return;
+        const position = content === undefined ? 0 : pending.findIndex(item => item.content === content);
+        if (position < 0 || !pending.length) return;
+        pending.splice(position, 1);
+        break;
+      }
+      case 'clear': case 'popAll': pending.length = 0; break;
+      default: return;
+    }
+  }
+  if (!seen) return;
+  return pending.map(({ id, content }) => {
+    const text = safeText(content, 4000);
+    return { id, text, nonTextItems: 0, ...(text !== content && content !== undefined ? { truncated: true } : {}) };
+  });
+}
+
 /** Claude Code project transcript JSONL; resumed files with branches import the latest branch. */
 export function parseClaude(text: string, context: ParseContext): NativeParseResult {
   const diagnostics: string[] = [], rows = records(text, diagnostics);
@@ -506,7 +540,10 @@ export function parseClaude(text: string, context: ParseContext): NativeParseRes
     }
   }
   const contextUsage = usedTokens !== undefined ? { usedTokens, compactions } : undefined;
-  return finish(context, nativeId, drafts, diagnostics, { path: selected[0]?.cwd, start: selected[0]?.timestamp, customTitle, parser: 'claude-jsonl', ...(leadModel ? { model: leadModel } : {}), ...(contextUsage ? { context: contextUsage } : {}) }, steps);
+  const result = finish(context, nativeId, drafts, diagnostics, { path: selected[0]?.cwd, start: selected[0]?.timestamp, customTitle, parser: 'claude-jsonl', ...(leadModel ? { model: leadModel } : {}), ...(contextUsage ? { context: contextUsage } : {}) }, steps);
+  const pending = result.session && !diagnostics.some(line => /invalid|malformed|skipped/i.test(line)) ? claudeQueue(rows, nativeId) : undefined;
+  if (pending) result.claudeQueue = pending;
+  return result;
 }
 
 /** Gemini CLI recordings: legacy ConversationRecord JSON and the JSONL format with patches and rewinds. */

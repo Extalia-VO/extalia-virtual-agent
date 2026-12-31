@@ -16,6 +16,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.410] - 2026-12-30
+
+- Knowledge opens the whole vault in 3D. Hovering or selecting a note sends one pulse along visible links to its direct neighbours. Manual 2D and list views remain available, and reduced motion disables the effect.
+
+## [0.4.409] - 2026-12-30
+
+- Skills can compare completed work in up to three selected Native sessions, highlight recurring procedures and tool errors, and prepare an editable draft without copying raw event details.
+- Native `/learn` prioritizes distinct work patterns. A copied `/learn --draft-only` request skips that extra history summary. Automatic learning preserves key edits and surrounding command receipts within its existing evidence limits.
+
+## [0.4.408] - 2026-12-30
+
+- Knowledge samples passages across long Markdown sources and prioritizes decisions, corrections, constraints and verification in English and Indonesian. Topic citations point to source pages and line ranges. Navigation-only builds can skip model extraction.
+- Obsidian indexing understands local Markdown note links, embeds and comments. Project maps resolve aliases and relative paths from each original file and report ambiguous targets separately.
+- Search Knowledge by tag, folder, note kind and link status. Open a tag to find related notes or review recent edits, unconnected notes and explicit contradictions.
+
+## [0.4.407] - 2026-12-30
+
+- Open a schedule draft from a saved Native Chat. Choose several weekdays, a monthly date, an interval or a quick one-off time and check the next runs before saving.
+- Schedules groups upcoming work by local date and links failures and pending retries to run history. Duplicates start paused, deletion requires confirmation and late responses cannot replace a newly selected run.
+
+## [0.4.406] - 2026-12-30
+
+- Skills shows recent candidate saves for a workspace and its learning profile. Prepare a local /learn draft from steps, pitfalls and verification, then review it before sending it in Native Chat.
+- Native skill creation uses recent tool outcomes in the same conversation. The automatic curator distinguishes reported corrections from recorded checks and asks for a reviewed refinement when a scoped listing already includes the proposed skill.
+
+## [0.4.405] - 2026-12-30
+
+- Observe shows Codex goals and supported source queues. With a verified owning Codex server and permission, review edits to pending text, reorder messages and manage paused goals. Claude Code queue journals and Antigravity snapshots stay read-only.
+- Open the saved supervisor from Observe. Review a source prompt as a draft or queue consultations while a run is active. Waiting goals keep their approved team and pause after a failed or interrupted run.
+- Schedules shows upcoming runs in local time, name and status filters, and editable presets with previews.
+- Knowledge avoids sending identical material repeatedly for extraction, resolves Obsidian links and paths, and excludes outdated search results.
+
+## [0.4.404] - 2026-12-30
+
+- Observe keeps images with their queued prompts when edited, reordered or restored. Open a thumbnail to view the original or edit the pending prompt to add and remove files. A missing file pauses delivery.
+- Codex goal events now show the objective and localized status in a compact transcript row. Expand it for the complete objective and original event.
+
 ## [0.4.403] - 2026-12-30
 
 - Observe queue previews now end in an ellipsis when text exceeds the available width. Expand a row to read the full available prompt. Drag the six-dot handle to reorder waiting messages, or focus it and use the arrow keys, Home or End. Source queues remain read-only.

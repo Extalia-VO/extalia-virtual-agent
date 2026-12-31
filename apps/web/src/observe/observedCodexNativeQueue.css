@@ -22,3 +22,18 @@
 .observed-queue-item > summary { display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; }
 .observed-queue-item > summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .observed-queue-item[open] .queued-prompt-preview { margin-top: 6px; }
+
+.native-sync-actions, .native-goal-state { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.native-goal-state { flex: none; color: var(--accent); }
+.native-sync-panel, .native-sync-editor, .native-goal { display: grid; gap: 6px; min-width: 0; }
+.native-sync-editor textarea { min-width: 0; width: 100%; max-height: 10em; resize: vertical; font: inherit; }
+.native-sync-editor button[type=submit] { color: var(--accent); }
+.native-goal p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.native-sync-actions.native-item-actions { float: right; margin-inline-start: 6px; gap: 2px; }
+.native-item-actions .icon { width: 14px; height: 14px; }
+.native-item-actions button { padding: 4px; display: grid; place-items: center; }
+.native-item-actions .native-grip { cursor: grab; }
+.native-item-actions .native-grip .icon { stroke-width: 3.5; }
+.observed-codex-native-queue summary .native-goal-state .icon { transform: none; }
+.observed-codex-native-queue-body > ol > li:has(.native-item-actions) { display: flow-root; }
+.observed-codex-native-queue-body .native-item-actions + .observed-queue-item summary { min-height: 24px; }

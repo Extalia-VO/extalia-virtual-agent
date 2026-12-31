@@ -330,3 +330,32 @@ describe('user message presentation', () => {
     ]) unchanged(literal);
   });
 });
+
+describe('Codex goal events', () => {
+  const wrap = (content: string) => `<codex_internal_context source="user_goal">\n${content}\n</codex_internal_context>`;
+  it('retains a multiline goal verbatim, with a clean preview and a separate status', () => {
+    const summary = 'Check "open" first.\nThen test the <button> & keyboard.';
+    const raw = wrap(`User set the goal: "${summary}"\nUser set goal status: "active".`);
+    expect(presentUserMessage(raw).notice).toEqual({ kind: 'goal', raw, summary, goalStatus: 'active' });
+    expect(promptPreview(raw)).toEqual({ text: summary, notice: true });
+    expect(presentUserMessage(wrap('User set goal status: "paused".')).notice?.goalStatus).toBe('paused');
+    expect(presentUserMessage(wrap('User set the goal: "Test".')).notice?.summary).toBe('Test');
+  });
+
+  it('leaves quoted, malformed and mixed user turns intact', () => {
+    const raw = wrap('User set goal status: "active".');
+    for (const input of [`> ${raw}`, `${raw}\nplease explain`, raw.slice(0, -1), raw.replace('user_goal', 'other'), wrap('User set goal status: "unknown".'), wrap('Keep this message')]) unchanged(input);
+  });
+});
+
+it('decodes a JSON-quoted Codex goal with paragraphs and keeps the original event', () => {
+  const summary = 'First line\n\nNext "step"';
+  const raw = `<codex_internal_context source="user_goal">\nUser set the goal: ${JSON.stringify(summary)}\nUser set goal status: "active".\n</codex_internal_context>`;
+  expect(presentUserMessage(raw).notice).toMatchObject({ summary, goalStatus: 'active', raw });
+});
+
+it('presents a complete Codex goal edit as inert text and retains malformed edits verbatim', () => {
+  const raw = '<codex_internal_context source="goal">\nThe active thread goal objective was edited by the user.\n<untrusted_objective>\nReview\n<example>\n</untrusted_objective>\nBudget:\nUnlimited\n</codex_internal_context>';
+  expect(presentUserMessage(raw).notice).toMatchObject({ kind: 'goal', summary: 'Review\n<example>', goalStatus: 'active', raw });
+  for (const input of [raw.replace('</untrusted_objective>', ''), raw.replace('edited', 'removed'), raw + ' next', raw.replace('Review', '<untrusted_objective>')]) unchanged(input);
+});

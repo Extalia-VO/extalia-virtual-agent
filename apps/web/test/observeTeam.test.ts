@@ -6,9 +6,11 @@ import { MESSAGES } from '../src/i18n';
 import {
   applySupervisorChange,
   buildStartRequest,
+  buildTeamGoalRequest,
   buildUndoRequest,
   canSaveTeamPolicy,
   canStartTeamRun,
+  canSubmitTeamGoal,
   canUndoTeamRun,
   goalDuration,
   groupStepsChronologically,
@@ -27,6 +29,7 @@ import {
   swapTeamRoles,
   toggleWorkerModel,
 } from '../src/observe/ObserveTeam';
+import { emptyTeamGoalDraft, importTeamGoal, moveQueuedGoal, resolveImportedGoal } from '../src/observe/observeTeamGoals';
 
 const t = MESSAGES.en;
 
@@ -533,9 +536,74 @@ describe('Observe Team delegation direction', () => {
 
 it('shows the expanded text budget only for four active worker selections', () => {
   const workers = RUNTIMES.slice(0, 2).flatMap(r => r.models.map(model => ({ id: r.id, model })));
-  const draft = { supervisor: BASE_SNAPSHOT.supervisor, workers };
-  expect(renderView({ draft })).toContain(t.observeTeam.noticeNoTools(9));
-  expect(renderView({ draft: { ...draft, workers: workers.slice(0, 3) } })).toContain(t.observeTeam.noticeNoTools(7));
+  const snapshot = { ...BASE_SNAPSHOT, workers };
+  expect(renderView({ snapshot, draft: snapshot })).toContain(t.observeTeam.noticeNoTools(9));
+  expect(renderView({ snapshot: { ...snapshot, workers: workers.slice(0, 3) }, draft: snapshot })).toContain(t.observeTeam.noticeNoTools(7));
+});
+
+describe('saved supervisor goal queue', () => {
+  const waiting = { id: 'waiting', goal: 'Waiting report', supervisor: BASE_SNAPSHOT.supervisor!, workers: BASE_SNAPSHOT.workers };
+  const running = { ...BASE_SNAPSHOT.runs[0]!, goal: 'Current analysis', status: 'running' as const };
+  const snapshot = { ...BASE_SNAPSHOT, runs: [running], queue: [waiting], queuePaused: true };
+  const options = { snapshot, draft: snapshot, goal: 'One more goal', running: true, busy: false };
+
+  it('permits text goals during a run with a saved queue and retains the exact saved supervisor until policy is saved', () => {
+    expect(canSubmitTeamGoal(options)).toBe(true);
+    expect(canSubmitTeamGoal({ ...options, snapshot: BASE_SNAPSHOT })).toBe(false);
+    expect(canSubmitTeamGoal({ ...options, draft: { ...snapshot, supervisor: { id: 'rt-alpha', model: 'alpha-2' } } })).toBe(false);
+    expect(canSubmitTeamGoal({ ...options, goal: 'x'.repeat(8001) })).toBe(false);
+    expect(canSubmitTeamGoal({ ...options, snapshot: { ...snapshot, queue: Array.from({ length: 20 }, (_, index) => ({ ...waiting, id: `queue-${index}` })) } })).toBe(false);
+  });
+
+  it('routes text to enqueue, falls back on older hosts and never queues approved file edits', () => {
+    const input = { workspaceId: 'w1', revision: 8, goal: 'Review', editPaths: ['src/main.ts'], editMode: false, queueAvailable: true };
+    expect(buildTeamGoalRequest(input)).toEqual({ action: 'enqueue', workspaceId: 'w1', revision: 8, goal: 'Review' });
+    expect(buildTeamGoalRequest({ ...input, queueAvailable: false })).toEqual({ action: 'start', workspaceId: 'w1', revision: 8, goal: 'Review' });
+    expect(buildTeamGoalRequest({ ...input, editMode: true })).toEqual({ action: 'start', workspaceId: 'w1', revision: 8, goal: 'Review', editPaths: ['src/main.ts'] });
+    expect(canSubmitTeamGoal({ ...options, running: false, editMode: true, editPaths: input.editPaths })).toBe(false);
+  });
+
+  it('keeps a running goal and queue publicly distinct and shows both handoff buttons only when authorized', () => {
+    const second = { ...waiting, id: 'second', goal: 'Next review' };
+    const overrides = { snapshot: { ...snapshot, queue: [waiting, second] }, draft: snapshot, goal: options.goal, onQueueChange: vi.fn() };
+    expect(renderView(overrides)).not.toContain(t.observeTeam.reviewInSource);
+    for (const copy of [MESSAGES.en, MESSAGES.id]) {
+      const html = renderView({ ...overrides, t: copy, onSendGoalToSource: vi.fn() });
+      expect(html).toContain(copy.observeTeam.queueGoal);
+      expect(html).toContain(copy.observeTeam.resumeQueue);
+      expect(html).toContain(copy.observeTeam.queueReorder);
+      expect(html).toContain('Current analysis');
+      expect(html).toContain('Waiting report');
+      expect(html).toContain('Alpha · alpha-1');
+      expect(html).toContain('Beta · beta-1');
+      expect(html.split(copy.observeTeam.reviewInSource)).toHaveLength(3);
+      expect(html.indexOf(copy.observeTeam.supervisorGoal)).toBeLessThan(html.indexOf(copy.observeTeam.savePolicy));
+    }
+  });
+
+  it('reorders by stable IDs and ignores absent or unchanged positions', () => {
+    const ids = ['first', 'second', 'third'];
+    expect(moveQueuedGoal(ids, 'first', 'third')).toEqual(['second', 'third', 'first']);
+    expect(moveQueuedGoal(ids, 'third', 'first')).toEqual(['third', 'first', 'second']);
+    expect(moveQueuedGoal(ids, 'missing', 'first')).toBeUndefined();
+    expect(moveQueuedGoal(ids, 'first', 'first')).toBeUndefined();
+    expect(ids).toEqual(['first', 'second', 'third']);
+  });
+
+  it('loads a forwarded goal once and preserves an existing draft until a separate explicit decision', () => {
+    const first = { key: 'one', text: 'Original Codex goal' };
+    const second = { key: 'two', text: 'Next Codex goal' };
+    const blank = emptyTeamGoalDraft();
+    const filled = importTeamGoal(blank, first, true);
+    expect(filled.text).toBe(first.text);
+    expect(importTeamGoal(filled, first, true)).toBe(filled);
+    const pending = importTeamGoal(filled, second, true);
+    expect(pending.text).toBe(first.text);
+    expect(pending.incoming).toEqual([second]);
+    expect(resolveImportedGoal(pending, second.key, true).text).toBe(`${first.text}\n\n${second.text}`);
+    expect(resolveImportedGoal(pending, second.key, false).text).toBe(first.text);
+    expect(importTeamGoal(blank, first, false)).toMatchObject({ text: '', incoming: [first] });
+  });
 });
 
 describe('project goal controls', () => {

@@ -35,6 +35,15 @@ function Disclosure({ className, summary, children }: { className?: string; summ
 function SourceNotice({ t, notice, language }: { t: Messages; notice: PresentedNotice; language?: string | undefined }) {
   const raw = <details className="source-raw"><summary>{t.chat.sourceDetails}</summary><pre>{notice.raw}</pre></details>;
   switch (notice.kind) {
+    case 'goal':
+      return <Disclosure className="goal-notice" summary={<>
+        <Icon name="crosshair" /><strong>{t.chat.goalUpdate}</strong>
+        <span className="source-notice-title">{notice.summary}</span>
+        {notice.goalStatus && <span className="badge" data-goal={notice.goalStatus}>{t.chat.goalStates[notice.goalStatus]}</span>}
+      </>}>
+        {notice.summary && <div className="goal-objective">{notice.summary}</div>}
+        {raw}
+      </Disclosure>;
     case 'command':
       return <li className="msg user"><div className="bubble command-bubble"><code>{notice.summary}</code></div></li>;
     case 'shell':

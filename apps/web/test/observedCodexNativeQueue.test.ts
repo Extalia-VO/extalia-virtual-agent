@@ -225,3 +225,50 @@ it('uses Antigravity wording for unavailable states and never previews hidden te
   }));
   expect(hidden).not.toContain('Original prompt');
 });
+
+it('binds every change to the displayed revision and prevents duplicate writes or replay after a hidden response', async () => {
+  const writable = status({ writeEnabled: true, addEnabled: true, revision: 'r1', goal: null });
+  const result = deferred<ObservedCodexNativeQueueStatus>();
+  const write = vi.fn(() => result.promise);
+  const api = { observedCodexNativeQueueStatus: async () => writable, mutateObservedCodexNativeQueue: write };
+  const control = createCodexNativeQueueControl(api as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  const input = { action: 'add', text: 'New task', revision: 'r1' } as const;
+  expect(await control.mutate({ ...input, revision: 'stale' })).toBe(false);
+  expect(control.getSnapshot().notice).toBe('changed');
+  expect(write).not.toHaveBeenCalled();
+  const pending = control.mutate(input);
+  expect(await control.mutate(input)).toBe(false);
+  control.setVisible(false);
+  result.resolve(status({ items: [], revision: 'r2' }));
+  expect(await pending).toBe(false);
+  expect(control.getSnapshot().status).toBeUndefined();
+  expect(await control.mutate(input)).toBe(false);
+  expect(write).toHaveBeenCalledExactlyOnceWith(id, input);
+});
+
+it('refreshes after an uncertain change without repeating it and keeps an empty queue with a goal visible', async () => {
+  const snapshot = status({ items: [], writeEnabled: true, revision: 'r1', goal: { objective: 'Verify changes', status: 'paused' } });
+  const read = vi.fn(async () => snapshot), write = vi.fn(async () => { throw new Error('Connection closed'); });
+  const control = createCodexNativeQueueControl({ observedCodexNativeQueueStatus: read, mutateObservedCodexNativeQueue: write } as unknown as AgentHostApi, id, threadId, 'codex');
+  stops.push(control.start()); await settle();
+  expect(await control.mutate({ action: 'resumeGoal', revision: 'r1' })).toBe(false);
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(control.getSnapshot().notice).toBe('uncertain');
+  const html = renderToStaticMarkup(createElement(ObservedCodexNativeQueueContent, { t: MESSAGES.id, control, view: control.getSnapshot() }));
+  expect(html).toContain('Verify changes');
+  expect(html).toContain(MESSAGES.id.observedCodexNativeQueue.statesGoal.paused);
+  expect(validateCodexNativeQueue({ ...snapshot, state: 'unavailable' }, id, threadId).goal).toBeUndefined();
+});
+
+it.each(['claude-code', 'antigravity'])('does not expose Codex writes on %s', async source => {
+  const write = vi.fn();
+  const api = { observedNativeQueueStatus: async () => status({ writeEnabled: true, revision: 'r1' }), mutateObservedCodexNativeQueue: write };
+  const control = createCodexNativeQueueControl(api as unknown as AgentHostApi, id, threadId, source);
+  stops.push(control.start()); await settle();
+  expect(control.canMutate).toBe(false);
+  expect(await control.mutate({ action: 'pauseGoal', revision: 'r1' })).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});

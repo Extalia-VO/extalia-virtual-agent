@@ -107,7 +107,11 @@ the page says so, and Sync now shows the current version and its links.
 
 ## Links
 
-Links use Obsidian-style wikilinks.
+The graph and backlinks recognize Obsidian wikilinks and inline Markdown
+links to local notes. For example, `[Plan](../Plans/Build%20plan.md#Checks)`
+resolves from the source folder. An embedded Markdown note also counts. The
+index does not follow URLs, fetch attachments or change Obsidian settings.
+The first sync after this parser update rechecks existing notes once.
 
 | Written as | Meaning |
 | --- | --- |
@@ -120,7 +124,8 @@ Links use Obsidian-style wikilinks.
 | `[[/folder/Note]]` | Path from the vault root (path only) |
 | `![[Note]]` | Embedded note |
 
-Links inside fenced code blocks and inline code are not links. Neither are
+Links in fenced code, same-line code spans, HTML comments and Obsidian
+`%% comments %%` are ignored. The same applies to
 `\[[` or an empty target such as `[[#Heading]]`.
 
 A line labelled `Related:`, `Learned from:`, `Depends on:`, `Supersedes:` or
@@ -151,6 +156,40 @@ link to the open note, or say that no other note links here.
 Search finds notes by title, alias and text. The query can be up to 200
 characters, and up to 50 results are shown. Select a result to read it here. If
 a result is no longer in the index, sync the vault and search again.
+
+Open **Knowledge → Local** to search. Select a tag on a note to see other
+notes with the same front matter tag. Select a quick filter again to clear it.
+Use a vault-relative file path or a single `[[wikilink]]` for direct lookup.
+Text matches give titles and aliases more weight than body mentions.
+
+| Query | Notes returned |
+| --- | --- |
+| `#ops release` | Notes tagged `ops` or a subtag such as `ops/deploy`, matching release |
+| `tag:ops kind:decision path:Projects` | Decisions in the Projects folder with that tag |
+| `is:recent build` | Most recently edited matching notes first |
+| `is:unresolved` | Notes with a missing or ambiguous link |
+| `is:orphan` | Notes with no resolved incoming or outgoing links to other notes |
+| `is:conflict` | Notes that explicitly use a Contradicts link |
+
+Use single-word folder paths in filters. Terms and filters must all match.
+These filters describe the current index. A contradiction is a claim written
+in a note. Read both sources before deciding which guidance applies.
+
+## How project evidence is selected
+
+**Update knowledge** reads authorized project Markdown and checks the
+credential-masked source again before publishing. For long documents, the
+preview samples passages across the file within 8,000 characters. Selection
+favors decisions, corrections, constraints and verification results in English
+and Indonesian. The ranking is heuristic and can miss other passages.
+Repeated excerpts do not receive extra weight. Navigation-only notes can add
+graph links without requiring a model call of their own.
+
+Open a topic citation to find its source snapshot and original line range.
+Identical copies share a snapshot. Links in each copy still resolve from its
+own folder. Coverage records missing and ambiguous references separately.
+The next explicit build after this upgrade refreshes older receipts. Later
+unchanged builds can reuse the new receipt.
 
 ## Local graph
 

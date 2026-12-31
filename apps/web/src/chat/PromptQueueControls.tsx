@@ -1,13 +1,23 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { AgentHostApi, PromptQueueItem, SessionSummary } from '@extalia/platform';
 import type { Messages } from '../i18n';
 import { useUnsavedDraft } from '../restart/unsavedDrafts';
 import { supportsObservedPromptQueue } from '../observe/observedCodexPromptModel';
 import { Icon } from '../ui/Icon';
-import type { PromptQueueControl, PromptQueueDrag, PromptQueueView } from './promptQueueModel';
+import { hasQueuedFileTag, type PromptQueueControl, type PromptQueueDrag, type PromptQueueView } from './promptQueueModel';
 import { usePromptQueue } from './usePromptQueue';
 import { QueuedPromptPreview, previewLine } from './QueuedPromptPreview';
+import { queuePreviewLoader } from './attachments';
+import { QueueAttachments, QueueEditFiles } from './QueueAttachments';
 import './promptQueue.css';
+
+function sameFiles(left: PromptQueueItem['attachments'], right: PromptQueueItem['attachments']) {
+  return (left?.length ?? 0) === (right?.length ?? 0) && !left?.some((file, i) => file.id !== right?.[i]?.id);
+}
+
+function itemLabel(item: PromptQueueItem) {
+  return previewLine(item.text) || item.attachments?.map(file => file.name).join(', ') || item.text;
+}
 
 export interface PromptQueueControlsProps { t: Messages; agents: AgentHostApi; session: SessionSummary; disabled?: boolean }
 export function PromptQueueControls(props: PromptQueueControlsProps) {
@@ -23,6 +33,7 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
   t: Messages; control: PromptQueueControl; view: PromptQueueView; disabled?: boolean; compact?: boolean;
 }) {
   const c = t.promptQueue, id = useId(), status = view.status;
+  const load = useMemo(() => queuePreviewLoader(id => control.previewAttachment(id)), [control]);
   const drag = useRef<PromptQueueDrag | undefined>(undefined);
   const [dropTarget, setDropTarget] = useState<string>();
   const localLocked = disabled || view.disabled || view.busy || view.phase !== 'ready' || !status?.revision;
@@ -34,7 +45,7 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
   const blocked = status?.items.some(item => item.state === 'unknown' || item.state === 'sending');
   const uncertain = status?.items.some(item => item.state === 'unknown');
   const staleEdit = !!view.edit && !status?.items.some(item => item.id === view.edit!.original.id && item.state === 'pending'
-    && item.text === view.edit!.original.text && item.createdAt === view.edit!.original.createdAt);
+    && item.text === view.edit!.original.text && sameFiles(item.attachments, view.edit!.original.attachments) && item.createdAt === view.edit!.original.createdAt);
   const canReorder = !locked && !view.edit && pending.length > 1;
   const stopDrag = () => { drag.current = undefined; setDropTarget(undefined); };
   const dropOn = (target?: PromptQueueItem) => {
@@ -65,12 +76,14 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
       });
     });
   };
-  useUnsavedDraft(id, !!view.edit && view.edit.text !== view.edit.original.text);
+  useUnsavedDraft(id, !!view.edit && (view.edit.text !== view.edit.original.text || !!view.edit.uploading
+    || !sameFiles(view.edit.attachments, view.edit.original.attachments)));
   const [manualOpen, setManualOpen] = useState<boolean>();
   const activeCount = visibleItems.filter(item => item.state !== 'sent').length;
   const [remove, setRemove] = useState<PromptQueueItem>();
   const [expanded, setExpanded] = useState<string>();
-  const open = compact ? !!view.edit || (manualOpen ?? !!uncertain) : manualOpen ?? (pending.length > 0 || uncertain || view.phase === 'error');
+  const missing = status?.missingAttachmentItemId;
+  const open = compact ? !!view.edit || (manualOpen ?? !!(uncertain || missing)) : manualOpen ?? (pending.length > 0 || uncertain || view.phase === 'error');
   const pauseDisabled = locked || !!status?.paused && (!!blocked || !pending.length);
   const pauseLabel = status?.paused ? c.start : c.pause;
   const togglePause = () => { void control.setPaused(!status?.paused); };
@@ -87,12 +100,18 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
       {view.phase !== 'unsupported' && (!compact || open) && <>
         {view.edit && <form className="prompt-queue-item" onSubmit={event => { event.preventDefault(); if (!locked) void control.save(); }}>
           <label htmlFor={`${id}-edit`}>{c.edit}</label>
-          <textarea id={`${id}-edit`} rows={compact ? 2 : 3} autoFocus={compact}
+          {compact && <QueueEditFiles t={t} edit={view.edit} control={control} load={load} disabled={locked || staleEdit} />}
+          <textarea onPaste={event => {
+            if (!view.edit?.attachments || view.edit.uploading || !event.clipboardData.files.length) return;
+            event.preventDefault();
+            void control.addEditFiles(Array.from(event.clipboardData.files));
+          }} id={`${id}-edit`} rows={compact ? 2 : 3} autoFocus={compact}
             onKeyDown={e => {
               if (!compact || e.nativeEvent.isComposing || view.busy) return;
               if (e.key === 'Escape') { e.preventDefault(); control.cancelEdit(); }
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !locked && control.canSave()) { e.preventDefault(); void control.save(); }
             }} value={view.edit.text} onChange={event => control.setEditDraft(event.target.value)} disabled={disabled || view.disabled || view.busy || staleEdit} />
+          {view.edit.attachments && hasQueuedFileTag(view.edit.text) && <p role="alert">{c.fileTag}</p>}
           {(staleEdit || view.notice === 'stale') && <p role="status">{c.stale}</p>}
           {status && view.edit.text.length > status.maxTextLength && <p role="status">{c.tooLong}</p>}
           <div className="prompt-queue-actions"><button type="submit" disabled={locked || !control.canSave()}>{c.save}</button>
@@ -151,11 +170,15 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
               }} onDragEnd={stopDrag}><Icon name={compact ? 'grip' : 'menu'} /></button>}
             <p className={`prompt-queue-hint${item.state === 'pending' ? ' visually-hidden' : ''}`}>{c.states[item.state]}</p>
           </div>
-          {compact ? <button type="button" className="queue-prompt-line"
-            aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? undefined : item.id)}>
-            <span>{previewLine(item.text)}</span><Icon name="chevron" />
-          </button> : <QueuedPromptPreview t={t} text={item.text} />}
-          {compact && item.state === 'pending' && remove?.id === item.id && remove.text === item.text && remove.createdAt === item.createdAt
+          {compact ? <div className="queue-prompt-summary">
+            {item.state === 'pending' && !!item.attachments?.length && expanded !== item.id &&
+              <QueueAttachments t={t} load={load} files={item.attachments} limit={3} onExpand={() => setExpanded(item.id)} />}
+            <button type="button" className="queue-prompt-line"
+              aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? undefined : item.id)}>
+              <span>{itemLabel(item)}</span><Icon name="chevron" />
+            </button>
+          </div> : <QueuedPromptPreview t={t} text={item.text} />}
+          {compact && item.state === 'pending' && remove?.id === item.id && remove.text === item.text && sameFiles(remove.attachments, item.attachments) && remove.createdAt === item.createdAt
             ? <div className="prompt-queue-actions queue-remove">
               <span>{c.confirmRemove}</span>
               <button type="button" disabled={localLocked} onClick={() => { setRemove(undefined); void control.delete(item); }}>{c.remove}</button>
@@ -175,7 +198,11 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
             {(item.state === 'unknown' || item.state === 'sent') && <><p className="prompt-queue-hint">{c.acknowledgeHint}</p>
               <button type="button" disabled={localLocked} onClick={() => { void control.acknowledge(item); }}>{c.acknowledge}</button></>}
           </>}
-          {compact && item.state === 'pending' && expanded === item.id && <QueuedPromptPreview t={t} text={item.text} />}
+          {compact && item.id === missing && <div className="queue-missing" role="alert">{c.repairFile}</div>}
+          {compact && item.state === 'pending' && expanded === item.id && <div className="queue-expanded">
+            {!!item.attachments?.length && <QueueAttachments t={t} load={load} files={item.attachments} />}
+            {!!item.text && <QueuedPromptPreview t={t} text={item.text} />}
+          </div>}
         </li>)}</ol>}
         {view.busy && <p className="prompt-queue-hint" role="status">{c.busy}</p>}
       </>}
@@ -186,7 +213,7 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
   </details>;
 
   const lead = visibleItems[0];
-  const state = view.phase === 'error' ? c.failed : view.notice === 'stale' ? c.stale : uncertain ? c.states.unknown
+  const state = view.phase === 'error' ? c.failed : view.notice === 'stale' ? c.stale : missing ? c.missingFile : uncertain ? c.states.unknown
     : view.edit ? c.editing : lead?.state === 'sending' ? c.states.sending : !activeCount ? c.receipts
       : status?.paused ? c.paused : open ? c.pendingLabel : c.next;
   return <section className="prompt-queue prompt-queue-list observe-queue" aria-label={c.title}>
@@ -195,9 +222,11 @@ export function PromptQueueContent({ t, control, view, disabled = false, compact
         aria-controls={`${id}-list`} disabled={!!view.edit} onClick={() => { setManualOpen(!open); setRemove(undefined); }}>
         <Icon name="chevron" />
         <strong>{c.shortTitle}</strong><span className="queue-count">{activeCount || visibleItems.length}</span>
-        <span className="queue-state" role="status" data-next={state === c.next || undefined} data-attention={!!uncertain || view.phase === 'error' || undefined}>{state}</span>
-        {lead && !open && !!activeCount && !blocked && <span className="queue-next">{previewLine(lead.text)}</span>}
+        <span className="queue-state" role="status" data-next={state === c.next || undefined} data-attention={!!missing || !!uncertain || view.phase === 'error' || undefined}>{state}</span>
+        {lead && !open && !!activeCount && !blocked && <span className="queue-next">{itemLabel(lead)}</span>}
       </button>
+      {!open && !blocked && lead?.state === 'pending' && !!lead.attachments?.length &&
+        <QueueAttachments t={t} load={load} files={lead.attachments} limit={1} onExpand={() => { setManualOpen(true); setExpanded(lead.id); }} />}
       {!!pending.length && <button type="button" aria-label={pauseLabel} title={pauseLabel} disabled={pauseDisabled} onClick={togglePause}>
         <Icon name={status?.paused ? 'play' : 'pause'} />
       </button>}

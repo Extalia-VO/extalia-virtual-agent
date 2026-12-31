@@ -130,6 +130,7 @@ interface Live {
   internalSuggestion?: boolean;
   /** Ephemeral only: populated from new accepted reports, never restored from saved history. */
   activity?: Map<string, LiveActorActivity>;
+  claudeQueue?: ObservedRead['claudeQueue'];
   userInput?: { fingerprint: string; evidence: CodexUserInputEvidence };
   snapshot?: PortableSession; steps?: TranscriptStep[]; eventIds?: Set<string>; lastEventAt?: string; taskHeartbeatAt?: string;
   revision: string; eventRevision?: string; sourceRevision?: string; status: 'watching' | 'paused' | 'unavailable'; lastCheckedAt?: string; error?: string;
@@ -669,6 +670,11 @@ export class Observations {
     if (!record || record.reference.sourceId !== 'codex') return undefined;
     return { threadId: record.reference.nativeSessionId, watching: record.watching, ...(record.projectPath ? { cwd: record.projectPath } : {}) };
   }
+  claudeQueueSnapshot(id: string) {
+    const source = this.controlTarget(id), live = this.live.get(id);
+    if (this.labelsOnly() || source?.sourceId !== CLAUDE_SOURCE || !source.watching || live?.status !== 'watching' || !live.claudeQueue) return;
+    return { items: structuredClone(live.claudeQueue), observedAt: live.lastCheckedAt };
+  }
   codexQueueTarget(id: string) {
     const record = this.records.find(item => item.id === id);
     if (!record || record.reference.sourceId !== 'codex') return undefined;
@@ -754,7 +760,7 @@ export class Observations {
         if (options.labelsOnly) {
           this.settings.labelsOnly = true;
           this.imageStores.clear();
-          for (const live of this.live.values()) delete live.userInput;
+          for (const live of this.live.values()) { delete live.userInput; delete live.claudeQueue; }
           for (const live of this.live.values()) if (live.hook) {
             live.hook.events = live.hook.events.flatMap(event => {
               const body = privateMeeting(event.body);
@@ -764,8 +770,8 @@ export class Observations {
         }
         else {
           delete this.settings.labelsOnly;
-          // Restore discarded question metadata through the next ordinary read, even if the rollout stayed idle.
-          if (wasPrivate) for (const record of this.records) if (record.reference.sourceId === 'codex') {
+          // Restore discarded questions and queue metadata on the next read, even for idle transcripts.
+          if (wasPrivate) for (const record of this.records) if (record.reference.sourceId === 'codex' || record.reference.sourceId === CLAUDE_SOURCE) {
             const live = this.live.get(record.id);
             if (live) delete live.sourceRevision;
           }
@@ -1161,7 +1167,8 @@ export class Observations {
     const outputChanged = this.transcriptOutput(record, current.snapshot, snapshot);
     const changed = classificationChanged || read.internalSuggestion !== current.internalSuggestion || outputChanged || identityChanged || reconciledHook || syntheticEmitted || revision !== current.revision || eventRevision !== current.eventRevision || current.status !== 'watching' || fresh.length > 0 || lastEventAt !== current.lastEventAt || digest(userInput ?? null) !== digest(current.userInput ?? null);
     const activity = current.activity;
-    this.live.set(record.id, { ...(read.internalSuggestion === undefined ? {} : { internalSuggestion: read.internalSuggestion }), ...(activity ? { activity } : {}), ...(userInput ? { userInput } : {}), snapshot, steps, eventRevision, eventIds: new Set(events.map(event => event.id)), ...(lastEventAt ? { lastEventAt } : {}), ...(taskHeartbeatAt ? { taskHeartbeatAt } : {}),
+    const claudeQueue = !this.labelsOnly() && record.reference.sourceId === CLAUDE_SOURCE ? read.claudeQueue : undefined;
+    this.live.set(record.id, { ...(claudeQueue ? { claudeQueue } : {}), ...(read.internalSuggestion === undefined ? {} : { internalSuggestion: read.internalSuggestion }), ...(activity ? { activity } : {}), ...(userInput ? { userInput } : {}), snapshot, steps, eventRevision, eventIds: new Set(events.map(event => event.id)), ...(lastEventAt ? { lastEventAt } : {}), ...(taskHeartbeatAt ? { taskHeartbeatAt } : {}),
       revision, ...(sourceRevision ? { sourceRevision } : {}), status: 'watching', lastCheckedAt, ...(latest ? { hook: latest } : {}) });
     if (record.watching && current.eventIds) advanceLiveActivity(this.live.get(record.id)!, publishable, Date.now());
     const identities = latest ? this.identities(record, latest, events) : [];
@@ -1266,7 +1273,7 @@ export class Observations {
       for (const item of selected) {
         if (item.session.messages.length > 5000 || Buffer.byteLength(JSON.stringify(item.session)) > MAX_SNAPSHOT_BYTES) throw new Error('This history is too large for live observation. Import it instead.');
       }
-      for (const { reference, session, steps, model, context, activeTaskAt, activeTaskCallIds } of selected) {
+      for (const { reference, session, steps, model, context, activeTaskAt, activeTaskCallIds, claudeQueue } of selected) {
         let record = this.records.find(item => sameSession(item.reference, reference));
         const created = !record;
         if (!record) {
@@ -1279,7 +1286,7 @@ export class Observations {
         record.reference = reference;
         // Picking a session by hand keeps it out of the automatic LRU.
         record.watching = true; delete record.auto;
-        await this.update(record, { session, steps, ...(model ? { model } : {}), ...(context ? { context } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) }, undefined, created);
+        await this.update(record, { session, steps, ...(claudeQueue ? { claudeQueue } : {}), ...(model ? { model } : {}), ...(context ? { context } : {}), ...(activeTaskAt ? { activeTaskAt } : {}), ...(activeTaskCallIds ? { activeTaskCallIds } : {}) }, undefined, created);
       }
       await this.save();
     });

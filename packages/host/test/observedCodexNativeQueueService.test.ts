@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexNativeQueueError, type CodexNativeQueueOptions, type CodexNativeQueueResult } from '../src/codexNativeQueue.js';
+import { CodexNativeMutationError, type mutateCodexNativeQueue } from '../src/codexNativeQueueOwner.js';
 import { ObservedCodexNativeQueueService } from '../src/observedCodexNativeQueueService.js';
 import type { ObservedCodexQueueTarget } from '../src/observedCodexQueueService.js';
 
@@ -17,6 +18,82 @@ function deferred<T>() {
 afterEach(async () => {
   await Promise.allSettled(services.splice(0).map(service => service.close()));
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+async function writableFixture() {
+  const f = await fixture();
+  const owner = { ...result(), ownerRevision: 'native-source-revision', goal: null };
+  owner.items[0]!.editable = true;
+  const readOwner = vi.fn(async () => owner);
+  let authorized = true;
+  const mutate = vi.fn<typeof mutateCodexNativeQueue>(async (_options, _input, _revision, authorize) => {
+    if (!await authorize()) throw new CodexNativeMutationError('unavailable');
+    return { ...owner, items: Array.from(owner.items) };
+  });
+  const service = new ObservedCodexNativeQueueService({ ...f.options, target: id => {
+    const target = f.options.target(id);
+    return target && { ...target, transcriptPath: path.join(f.root, 'rollout.jsonl') };
+  }, canWrite: () => authorized, readOwner, mutate });
+  services.push(service);
+  return { ...f, service, readOwner, mutate, allow: (next: boolean) => { authorized = next; } };
+}
+
+describe('explicit native Codex mutations', () => {
+  it('requires an owner snapshot and independently checks opt-in before a mutation', async () => {
+    const f = await writableFixture();
+    f.allow(false);
+    expect(await f.service.status(ID)).not.toHaveProperty('writeEnabled');
+    expect(f.readOwner).not.toHaveBeenCalled();
+    f.allow(true);
+    const first = await f.service.status(ID);
+    expect(first).toMatchObject({ writeEnabled: true, goal: null, revision: expect.any(String), reorderEnabled: true });
+    f.allow(false);
+    await expect(f.service.mutate(ID, { revision: first.revision!, action: 'saveGoal', objective: 'Review' })).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(f.mutate).not.toHaveBeenCalled();
+  });
+
+  it('retains queues and goals as read-only when the owner is unavailable', async () => {
+    const f = await writableFixture();
+    f.readOwner.mockRejectedValueOnce(new CodexNativeQueueError());
+    f.read.mockResolvedValueOnce({ ...result(), goal: { objective: 'Saved goal', status: 'paused' } });
+    const status = await f.service.status(ID);
+    expect(status).toMatchObject({ state: 'ready', goal: { objective: 'Saved goal', status: 'paused' }, items: result().items });
+    expect(status).not.toHaveProperty('revision');
+  });
+
+  it('consumes a revision on mutation, rejects duplicate retries and scopes edits to the observed binding', async () => {
+    const f = await writableFixture(), status = await f.service.status(ID);
+    const input = { action: 'add' as const, text: 'Draft', revision: status.revision! };
+    const updated = await f.service.mutate(ID, input);
+    expect(updated.revision).not.toBe(status.revision);
+    expect(f.mutate).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, codexHome: f.root }), input, 'native-source-revision', expect.any(Function));
+    await expect(f.service.mutate(ID, input)).rejects.toMatchObject({ reason: 'stale' });
+    f.change({ ...f.source(), sourceFingerprint: 'different-file' });
+    await expect(f.service.mutate(ID, { ...input, revision: updated.revision! })).rejects.toMatchObject({ reason: 'stale' });
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('withholds another write after a lost acknowledgement until explicit grant invalidation', async () => {
+    const f = await writableFixture(), status = await f.service.status(ID);
+    f.mutate.mockRejectedValueOnce(new CodexNativeMutationError('unknown'));
+    await expect(f.service.mutate(ID, { revision: status.revision!, action: 'add', text: 'Only once' })).rejects.toMatchObject({ reason: 'unknown' });
+    expect(await f.service.status(ID)).not.toHaveProperty('writeEnabled');
+    f.service.invalidateWrites(ID);
+    expect(await f.service.status(ID)).toMatchObject({ writeEnabled: true });
+    expect(f.mutate).toHaveBeenCalledOnce();
+  });
+
+  it('revokes the write guard on privacy change and discards late replies', async () => {
+    const f = await writableFixture(), status = await f.service.status(ID), write = deferred<CodexNativeQueueResult>();
+    f.mutate.mockReturnValueOnce(write.promise);
+    const pending = f.service.mutate(ID, { revision: status.revision!, action: 'add', text: 'Pending' });
+    await vi.waitFor(() => expect(f.mutate).toHaveBeenCalledOnce());
+    f.privacy(true); f.service.invalidatePrivacy();
+    expect(await f.mutate.mock.calls[0]![3]()).toBe(false);
+    expect(f.mutate.mock.calls[0]![0].signal?.aborted).toBe(true);
+    write.resolve(result());
+    expect(await pending).toEqual({ sessionId: ID, state: 'private', items: [] });
+  });
 });
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), 'extalia-native-queue-service-')); roots.push(root);

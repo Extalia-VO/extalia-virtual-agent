@@ -43,3 +43,31 @@ it('exposes a source-bound read-only snapshot through the actual host without en
     expect(read).toHaveBeenCalledTimes(2); expect(fetch).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
 });
+
+it('shows a Claude Code journal only while watching and never imports its pending items as messages', async () => {
+  const root = await realpath(await temporary()), home = path.join(root, 'home'), project = path.join(root, 'project');
+  const sessions = path.join(home, '.claude', 'projects', 'project');
+  const sessionId = '22222222-2222-4222-8222-222222222222', timestamp = '2026-11-08T00:00:00.000Z';
+  await mkdir(sessions, { recursive: true }); await mkdir(project);
+  await writeFile(path.join(sessions, sessionId + '.jsonl'), [
+    { type: 'user', sessionId, cwd: project, timestamp, message: { role: 'user', content: 'Existing conversation' } },
+    { type: 'queue-operation', operation: 'enqueue', sessionId, timestamp, content: 'Pending journal entry' },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const fetch = vi.fn(async () => { throw new Error('No provider request belongs to journal inspection.'); });
+  const runtime = await createAgentHost({ kind: 'bridge', version: 'test', dataDirectory: path.join(root, 'data'), homeDirectory: home, importHome: home,
+    env: { EXTALIA_SECRET_STORE: 'memory', PATH: '' }, fetch, observationIntervalMs: 60_000 });
+  try {
+    const scan = await runtime.host.scanImports(['claude-code']);
+    const state = await runtime.host.observeImports(scan.scanId, [scan.sessions[0]!.id]);
+    const id = state.sessions[0]!.id;
+    const status = await runtime.host.observedNativeQueueStatus!(id);
+    expect(status).toMatchObject({ sessionId: id, threadId: sessionId, state: 'ready', items: [{ text: 'Pending journal entry' }] });
+    expect(status.writeEnabled).toBeFalsy();
+    expect(JSON.stringify(await runtime.host.observationSession(id))).not.toContain('Pending journal entry');
+    await runtime.host.setHookPrivacy({ labelsOnly: true });
+    expect(await runtime.host.observedNativeQueueStatus!(id)).toMatchObject({ state: 'private', items: [] });
+    await runtime.host.setObservation(id, false);
+    expect((await runtime.host.observedNativeQueueStatus!(id)).items).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
+});

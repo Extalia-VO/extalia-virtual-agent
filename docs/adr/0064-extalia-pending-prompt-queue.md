@@ -121,10 +121,29 @@ Desktop client's complete local UI state or delivery authority. Prompts retained
 only by that UI are not observable here; an empty persisted snapshot does not
 prove the Desktop UI has no pending prompts. Consumed entries may disappear
 between polls. Experimental methods absent in an installed version report
-unsupported instead of fabricating an empty queue. Source edit/delete/reorder
-remains unavailable; the independent-process mutation race described above still
-applies. Schema and synthetic process/host/UI checks do not certify a live Desktop
+unsupported instead of fabricating an empty queue. The independent reader cannot edit, delete or reorder source items.
+See the owner transport below for the separate write path. Schema and synthetic process/host/UI checks do not certify a live Desktop
 connection or the visibility of Desktop-local prompts.
+
+## Owner transport and source boundaries (0.4.405)
+
+An independent Codex reader can query the goal alongside the persisted queue.
+Native changes require the existing conversation grant, a watched, readable
+source, a verified server on the local profile's Unix socket and an exact match
+with the loaded rollout. Only that server can receive a mutation. Add requires
+an active turn because Codex may immediately consume input when idle. Rich or
+partial items stay read-only. Reordering requires the complete eligible list.
+Goal creation or editing saves a paused objective. Resuming requires a separate
+action that can start work. Extalia checks the observed revision again before
+writing. Codex lacks an atomic revision precondition, so changes by another
+client can still race with the final call. Never replay an ambiguous write.
+
+Claude Code snapshots use available queue-operation records from a complete
+watched transcript. Ambiguous histories and gaps suppress the snapshot.
+Antigravity uses its existing trajectory reader. Both remain read-only. A
+review action copies eligible text into a supervisor draft within the same
+workspace. The source item stays queued. The user must explicitly submit the
+draft. Clipboard export of a goal does not invoke the source app.
 
 ## Verification
 

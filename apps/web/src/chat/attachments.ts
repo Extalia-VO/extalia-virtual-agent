@@ -1,5 +1,5 @@
 import {
-  ATTACHMENT_LIMITS as HOST_LIMITS, MAX_PROMPT_ATTACHMENTS, attachmentLimit, classifyAttachment, decodeAttachmentData, detectImageMimeType,
+  ATTACHMENT_LIMITS as HOST_LIMITS, ATTACHMENT_ID_PATTERN, MAX_PROMPT_ATTACHMENTS, attachmentLimit, classifyAttachment, decodeAttachmentData, detectImageMimeType,
   type AgentHostApi, type AttachmentKind, type PromptAttachment, type PromptAttachmentInput,
 } from '@extalia/platform';
 import { errorMessage } from '../host/remote';
@@ -202,7 +202,16 @@ async function imageThumbnail(original: Blob): Promise<Thumbnail> {
  */
 export function attachmentPreviewLoader(host: Partial<Pick<AgentHostApi, 'attachmentPreview'>>, sessionId: string): AttachmentPreviewLoader | undefined {
   if (!host.attachmentPreview) return undefined;
-  const load = host.attachmentPreview.bind(host);
+  const read = host.attachmentPreview.bind(host);
+  return previewCache(ref => read(sessionId, ref), /^[0-9a-f]{64}$/);
+}
+
+/** Separate from transcript hashes. A queue thumbnail may only request an opaque attachment ID. */
+export function queuePreviewLoader(read: (id: string) => ReturnType<AgentHostApi['attachmentPreview']>): AttachmentPreviewLoader {
+  return previewCache(read, ATTACHMENT_ID_PATTERN);
+}
+
+function previewCache(load: (ref: string) => ReturnType<AgentHostApi['attachmentPreview']>, valid: RegExp): AttachmentPreviewLoader {
   interface Entry {
     ref: string; users: number; originalUsers: number; retired: boolean; fallback: boolean;
     value: Promise<string | undefined>; url?: string; originalUrl?: string; directUrl?: string; original?: Blob; bytes: number;
@@ -232,7 +241,7 @@ export function attachmentPreviewLoader(host: Partial<Pick<AgentHostApi, 'attach
     } catch { return undefined; }
   };
   const ensure = (ref: string): Entry | undefined => {
-    if (disposed || typeof ref !== 'string' || ref.length !== 64 || !/^[0-9a-f]{64}$/.test(ref)) return undefined;
+    if (disposed || typeof ref !== 'string' || !valid.test(ref)) return undefined;
     const cached = entries.get(ref);
     if (cached) { entries.delete(ref); entries.set(ref, cached); return cached; }
     while (entries.size >= ATTACHMENT_PREVIEW_CACHE_LIMITS.entries && evict()) { /* Idle URLs only. */ }
@@ -242,7 +251,7 @@ export function attachmentPreviewLoader(host: Partial<Pick<AgentHostApi, 'attach
     const work = lane.then(async () => {
       if (entry.retired || disposed) return undefined;
       try {
-        const found = await load(sessionId, ref);
+        const found = await load(ref);
         if (!found || entry.retired || disposed) return undefined;
         const data = decodeAttachmentData(found.data, HOST_LIMITS.imageBytes);
         if (detectImageMimeType(data) !== found.mimeType) return undefined;

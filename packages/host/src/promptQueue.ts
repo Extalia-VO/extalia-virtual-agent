@@ -2,20 +2,31 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
-import type { PromptQueueChange, PromptQueueItem, PromptQueueStatus } from '@extalia/platform';
+import {
+  ATTACHMENT_ID_PATTERN, IMAGE_MIME_TYPES, MAX_PROMPT_ATTACHMENTS, attachmentLimit, isCredentialFileName,
+  normalizeMimeType, normalizePromptAttachmentIds, sanitizeAttachmentName,
+  type ImageMimeType, type PromptAttachment, type PromptQueueChange, type PromptQueueItem, type PromptQueueStatus,
+} from '@extalia/platform';
 import { isNotFound, writeJsonAtomic } from './jsonStore.js';
+
+type HandoffOutcome = 'sent' | 'unknown' | 'unavailable';
+type QueuedFiles = readonly PromptAttachment[] | undefined;
 
 export interface PromptQueueTarget {
   identity: string; available: boolean; ready: boolean; maxTextLength: number; persist: boolean;
+  supportsAttachments?: boolean;
   /** Exact prior identities verified by the host as the same source and grants. At most four. */
   compatibleIdentities?: readonly string[];
   /** Captured from an actual live invocation, never a lookup of a later run at send time. */
-  steering?: { identity: string; send(text: string): Promise<'sent' | 'unknown'> };
+  steering?: { identity: string; send(text: string, attachments?: QueuedFiles): Promise<HandoffOutcome> };
 }
 interface Options {
   dataDirectory: string;
   target(id: string): Promise<PromptQueueTarget | undefined>;
-  dispatch(id: string, text: string): Promise<'sent' | 'unknown'>;
+  dispatch(id: string, text: string, attachments?: QueuedFiles): Promise<HandoffOutcome>;
+  resolveAttachments?(id: string, ids: readonly string[], text: string): Promise<PromptAttachment[]>;
+  restoreAttachments?(id: string, attachments: readonly PromptAttachment[]): void;
+  discardAttachments?(id: string, ids: readonly string[], keepStaged: boolean): Promise<void>;
   /** A reserved dispatch settled; the caller can recheck its other host lifetimes. */
   onIdle?(): void;
   persist?<T>(write: () => Promise<T>): Promise<T>;
@@ -23,12 +34,14 @@ interface Options {
   /** Zero disables periodic readiness checks, useful when the caller supplies every wake. */
   pollIntervalMs?: number;
 }
-interface Queue { sessionId: string; identity: string; revision: string; paused: boolean; persist: boolean; items: PromptQueueItem[] }
+interface Queue { sessionId: string; identity: string; revision: string; paused: boolean; persist: boolean; items: PromptQueueItem[]; missingAttachmentItemId?: string }
+interface SelectedPrompt { text: string; identity: string; attachments?: QueuedFiles; steering?: NonNullable<PromptQueueTarget['steering']> }
 interface Operation { done: Promise<void>; generation: number; retired: boolean; handed: boolean; itemId?: string }
 const MAX_QUEUES = 128, MAX_PENDING = 50, MAX_RECEIPTS = 20, MAX_TEXT = 100_000, MAX_COMPATIBLE_IDENTITIES = 4;
 // JSON escaping can require six bytes for one text code unit.
 const MAX_CHARACTERS = 8_000_000, MAX_FILE_BYTES = 64 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ATTACHMENT_TAG = /\[\s*attached\s+file\s*:/iu;
 const string = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0');
 const receipt = (item: PromptQueueItem) => item.state === 'sent' || item.state === 'unknown';
 const emptyRevision = (id: string, identity: string) => createHash('sha256').update(JSON.stringify([id, identity])).digest('hex');
@@ -38,6 +51,19 @@ function trimReceipts(queue: Queue) {
     if (index < 0) break;
     queue.items.splice(index, 1);
   }
+}
+
+function storedAttachment(value: unknown): value is PromptAttachment {
+  if (!value || typeof value !== 'object' || Object.keys(value).sort().join(',') !== 'id,kind,mimeType,name,size') return false;
+  const { id, kind, mimeType, name, size } = value as PromptAttachment;
+  return typeof id === 'string' && ATTACHMENT_ID_PATTERN.test(id) && typeof name === 'string' && name === sanitizeAttachmentName(name)
+    && !isCredentialFileName(name) && (kind === 'image' || kind === 'text' || kind === 'file')
+    && typeof mimeType === 'string' && Boolean(mimeType) && mimeType === normalizeMimeType(mimeType)
+    && (kind !== 'image' || IMAGE_MIME_TYPES.includes(mimeType as ImageMimeType)) && Number.isSafeInteger(size) && size >= 0 && size <= attachmentLimit(kind);
+}
+
+function validText(value: unknown, max: number, attachmentCount = 0): value is string {
+  return typeof value === 'string' && value.length <= max && !value.includes('\0') && (Boolean(value.trim()) || attachmentCount > 0);
 }
 
 /** Pending prompts stay host-owned. A handoff receipt never cancels or edits a source turn. */
@@ -89,11 +115,19 @@ export class PromptQueues {
         const queue = rawQueue as Queue;
         if (Object.keys(queue).sort().join(',') !== 'identity,items,paused,revision,sessionId' || !string(queue.sessionId, 200) || !string(queue.identity, 4096)
           || !UUID.test(queue.revision) || typeof queue.paused !== 'boolean' || !Array.isArray(queue.items) || queue.items.length > MAX_PENDING + MAX_RECEIPTS + 1 || queues.queues.has(queue.sessionId)) throw new Error();
-        const ids = new Set<string>();
+        const ids = new Set<string>(), attachmentIds = new Set<string>();
         for (const item of queue.items) {
-          if (!item || typeof item !== 'object' || Object.keys(item).sort().join(',') !== 'createdAt,id,state,text' || !UUID.test(item.id) || ids.has(item.id)
-            || !string(item.text, MAX_TEXT) || !item.text.trim() || !['pending', 'sending', 'sent', 'unknown'].includes(item.state)
+          if (!item || typeof item !== 'object' || Object.keys(item).sort().join(',') !== (item.attachments === undefined ? 'createdAt,id,state,text' : 'attachments,createdAt,id,state,text')
+            || !UUID.test(item.id) || ids.has(item.id) || !['pending', 'sending', 'sent', 'unknown'].includes(item.state)
             || !string(item.createdAt, 40) || !Number.isFinite(Date.parse(item.createdAt))) throw new Error();
+          if (item.attachments !== undefined) {
+            if (!Array.isArray(item.attachments) || item.attachments.length > MAX_PROMPT_ATTACHMENTS) throw new Error();
+            for (const attachment of item.attachments) {
+              if (!storedAttachment(attachment) || attachmentIds.has(attachment.id)) throw new Error();
+              attachmentIds.add(attachment.id);
+            }
+          }
+          if (!validText(item.text, MAX_TEXT, item.attachments?.length) || item.attachments !== undefined && ATTACHMENT_TAG.test(item.text)) throw new Error();
           ids.add(item.id); characters += item.text.length;
         }
         if (queue.items.filter(item => item.state === 'pending').length > MAX_PENDING || queue.items.filter(item => item.state === 'sending').length > 1
@@ -104,6 +138,10 @@ export class PromptQueues {
         queues.queues.set(queue.sessionId, queue);
       }
       await queues.save();
+      for (const [id, queue] of queues.queues) {
+        const pendingFiles = queue.items.flatMap(item => item.state !== 'sent' ? item.attachments ?? [] : []);
+        if (pendingFiles.length) options.restoreAttachments?.(id, pendingFiles);
+      }
     } catch (error) { if (!isNotFound(error)) { queues.failed = true; queues.queues.clear(); } }
     const interval = options.pollIntervalMs ?? 500;
     if (interval > 0) { queues.poll = setInterval(() => queues.wake(), Math.max(10, interval)); queues.poll.unref(); }
@@ -133,7 +171,8 @@ export class PromptQueues {
   }
   private async save() {
     if (this.failed || this.sealed) throw new Error('Prompt queue persistence is unavailable.');
-    const value = { version: 1, queues: [...this.queues.values()].filter(queue => queue.persist && queue.items.length).map(({ persist: _persist, ...queue }) => structuredClone(queue)) };
+    const value = { version: 1, queues: [...this.queues.values()].filter(queue => queue.persist && queue.items.length)
+      .map(({ persist: _persist, missingAttachmentItemId: _missing, ...queue }) => structuredClone(queue)) };
     try { await (this.options.persist ? this.options.persist(() => writeJsonAtomic(this.file, value, { mode: 0o600 })) : writeJsonAtomic(this.file, value, { mode: 0o600 })); }
     catch { this.failed = true; for (const queue of this.queues.values()) queue.paused = true; throw new Error('Could not save the prompt queue. Automatic dispatch is disabled.'); }
   }
@@ -159,6 +198,8 @@ export class PromptQueues {
     const supported = !this.closing && !this.failed && !!target?.available && matched;
     return { sessionId: id, revision: queue?.revision ?? '', supported, paused: queue?.paused ?? true,
       canSteer: supported && !!target?.steering && !queue?.items.some(item => item.state === 'sending' || item.state === 'unknown'),
+      ...(target?.supportsAttachments ? { supportsAttachments: supported } : {}),
+      ...(queue?.missingAttachmentItemId ? { missingAttachmentItemId: queue.missingAttachmentItemId } : {}),
       maxTextLength: target?.maxTextLength ?? MAX_TEXT, items: queue ? structuredClone(queue.items) : [],
       ...(!supported ? { problem: this.failed ? 'Saved prompt queue is unavailable. Inspect its metadata before continuing.' : 'The original session or source is unavailable. Pending prompts have not been retargeted.' } : {}) };
   }
@@ -175,25 +216,57 @@ export class PromptQueues {
       if (!queue || !localRemoval && (!target?.available || !matched)) throw new Error('The original queue source is unavailable.');
       if (!input || input.revision !== queue.revision) throw new Error('The prompt queue changed. Refresh before editing it.');
       const pending = queue.items.filter(item => item.state === 'pending');
+      let discardedIds: string[] | undefined;
+      let keepStaged = false;
       if (input.action === 'add' || input.action === 'edit') {
         if (input.action === 'add' && input.start !== undefined && typeof input.start !== 'boolean') throw new Error('Choose whether to start the queue.');
         if (input.action === 'add' && input.start) {
           if (generation !== this.generation(id)) throw new Error('The queue was suspended. Refresh before starting it.');
           if (queue.items.some(item => item.state === 'unknown' || item.state === 'sending')) throw new Error('Inspect and acknowledge the unknown receipt, or wait for sending, before starting.');
         }
-        if (!string(input.text, target!.maxTextLength) || !input.text.trim()) throw new Error(`Write 1–${target!.maxTextLength} characters without null bytes.`);
         const item = input.action === 'edit' ? queue.items.find(item => item.id === input.itemId && item.state === 'pending') : undefined;
         if (input.action === 'edit' && !item) throw new Error('Only pending prompts can be edited.');
         if (input.action === 'add' && pending.length >= MAX_PENDING) throw new Error('This queue already has 50 pending prompts.');
         if (input.action === 'add' && !queue.items.length && [...this.queues.values()].filter(queue => queue.items.length).length >= MAX_QUEUES) throw new Error('The prompt queue limit has been reached.');
+        const { text } = input;
+        let ids: string[] | undefined;
+        if (input.attachmentIds !== undefined) {
+          if (!target!.supportsAttachments || !this.options.resolveAttachments) throw new Error('This source cannot queue file attachments.');
+          if (!Array.isArray(input.attachmentIds)) throw new Error('The attachments must be a list.');
+          ids = normalizePromptAttachmentIds(input);
+          if (ids.some(attachmentId => this.ownsAttachment(id, attachmentId, item?.id))) throw new Error('An attached file already belongs to another queued prompt.');
+          if (ids.length && queue.items.some(queued => queued.state === 'sending' && queued.attachments === undefined && ATTACHMENT_TAG.test(queued.text))) {
+            throw new Error('Wait for the current attachment dispatch to finish before queuing files.');
+          }
+        }
+        if (!validText(text, target!.maxTextLength, ids?.length ?? item?.attachments?.length)) throw new Error(`Write 1–${target!.maxTextLength} characters without null bytes, or attach a file.`);
+        if ((ids !== undefined || item?.attachments !== undefined) && ATTACHMENT_TAG.test(text)) {
+          throw new Error('Remove attachment tags from the prompt text and attach the files directly.');
+        }
         const characters = [...this.queues.values()].reduce((total, queue) => total + queue.items.reduce((total, item) => total + item.text.length, 0), 0);
-        if (characters - (item?.text.length ?? 0) + input.text.length > MAX_CHARACTERS) throw new Error('The total pending prompt storage limit has been reached.');
-        if (item) item.text = input.text;
-        else queue.items.push({ id: randomUUID(), text: input.text, state: 'pending', createdAt: new Date().toISOString() });
+        if (characters - (item?.text.length ?? 0) + text.length > MAX_CHARACTERS) throw new Error('The total pending prompt storage limit has been reached.');
+        let attachments = item?.attachments;
+        if (ids !== undefined) {
+          attachments = await this.options.resolveAttachments!(id, ids, text);
+          const retainedIds = new Set(ids);
+          discardedIds = item?.attachments?.filter(file => !retainedIds.has(file.id)).map(file => file.id);
+          if (this.closing || this.blocked.has(id) || input.revision !== queue.revision || input.action === 'add' && input.start && generation !== this.generation(id)) {
+            throw new Error('The prompt queue changed. Refresh before editing it.');
+          }
+        }
+        if (item) {
+          item.text = text;
+          if (attachments !== undefined) item.attachments = attachments;
+          if (input.attachmentIds !== undefined && queue.missingAttachmentItemId === item.id) delete queue.missingAttachmentItemId;
+        } else queue.items.push({ id: randomUUID(), text, state: 'pending', createdAt: new Date().toISOString(), ...(attachments !== undefined ? { attachments } : {}) });
         if (input.action === 'add' && input.start) { queue.paused = false; this.revoke(id); }
       } else if (input.action === 'delete' || input.action === 'acknowledge') {
         const index = queue.items.findIndex(item => item.id === input.itemId && (input.action === 'delete' ? item.state === 'pending' : receipt(item)));
         if (index < 0) throw new Error(input.action === 'delete' ? 'Only pending prompts can be deleted.' : 'Only sent or unknown local receipts can be acknowledged.');
+        const item = queue.items[index]!;
+        if (item.state !== 'sent') discardedIds = item.attachments?.map(file => file.id);
+        keepStaged = item.state === 'unknown'; // The source may already have received these paths.
+        if (queue.missingAttachmentItemId === item.id) delete queue.missingAttachmentItemId;
         queue.items.splice(index, 1);
       } else if (input.action === 'reorder') {
         if (!Array.isArray(input.itemIds) || input.itemIds.length !== pending.length || new Set(input.itemIds).size !== pending.length || input.itemIds.some(itemId => !pending.some(item => item.id === itemId))) throw new Error('Reordering requires every current pending prompt exactly once.');
@@ -208,10 +281,22 @@ export class PromptQueues {
       this.touch(queue);
       if (queue.items.length || !queue.paused) this.queues.set(id, queue); else this.queues.delete(id);
       await this.save();
+      if (discardedIds?.length) await this.options.discardAttachments?.(id, discardedIds, keepStaged);
       const current = this.queues.get(id);
       const empty = !current && target ? { ...queue, identity: target.identity, paused: true, revision: emptyRevision(id, target.identity), persist: target.persist } : undefined;
       return this.view(id, current ?? empty, target, !!target && (!current || current.identity === target.identity));
     }).then(status => { this.wake(id); return status; });
+  }
+
+  ownsAttachment(id: string, attachmentId: string, exceptItemId?: string): boolean {
+    return this.queues.get(id)?.items.some(item => item.id !== exceptItemId && item.attachments?.some(file => file.id === attachmentId)) ?? false;
+  }
+  hasPendingImage(id: string, attachmentId: string): boolean {
+    return !this.closing && !this.failed && !this.blocked.has(id) && (this.queues.get(id)?.items.some(item =>
+      item.state === 'pending' && item.attachments?.some(file => file.id === attachmentId && file.kind === 'image')) ?? false);
+  }
+  withUnboundAttachment(id: string, attachmentId: string, remove: () => Promise<void>): Promise<void> {
+    return this.serial(async () => this.ownsAttachment(id, attachmentId) ? undefined : remove());
   }
 
   wake(id?: string): void {
@@ -267,7 +352,7 @@ export class PromptQueues {
         if (queue.items.some(item => item.state === 'sending' || item.state === 'unknown')) throw new Error('Inspect and acknowledge the unknown receipt, or wait for sending, before steering.');
         const item = queue.items.find(item => item.id === input.itemId && item.state === 'pending');
         if (!item || item.text.length > target.maxTextLength) throw new Error('Only a bounded pending prompt can steer a turn.');
-        const selected = { text: item.text, identity: queue.identity, steering: { ...target.steering } };
+        const selected = { text: item.text, identity: queue.identity, attachments: item.attachments, steering: { ...target.steering } };
         item.state = 'sending'; operation.itemId = item.id; this.work.set(id, operation);
         this.touch(queue); await this.save();
         return selected;
@@ -291,12 +376,12 @@ export class PromptQueues {
       const item = queue.items.find(item => item.state === 'pending');
       if (!item || item.text.length > target.maxTextLength) return undefined;
       item.state = 'sending'; operation.itemId = item.id; this.touch(queue); await this.save();
-      return { text: item.text, identity: queue.identity };
+      return { text: item.text, identity: queue.identity, attachments: item.attachments };
     });
     if (!selected) return;
     await this.handoff(id, operation, selected);
   }
-  private async handoff(id: string, operation: Operation, selected: { text: string; identity: string; steering?: NonNullable<PromptQueueTarget['steering']> }) {
+  private async handoff(id: string, operation: Operation, selected: SelectedPrompt) {
     const ready = (target?: PromptQueueTarget) => selected.steering ? !!target?.steering && target.steering.identity === selected.steering.identity : !!target?.ready;
     const handed = await this.serial(async () => {
       const { queue, target, matched } = await this.inspect(id);
@@ -319,15 +404,17 @@ export class PromptQueues {
       }, true);
       return;
     }
-    let outcome: 'sent' | 'unknown';
-    try { outcome = await (selected.steering ? selected.steering.send(selected.text) : this.options.dispatch(id, selected.text)); } catch { outcome = 'unknown'; }
+    let outcome: HandoffOutcome;
+    try { outcome = await (selected.steering ? selected.steering.send(selected.text, selected.attachments) : this.options.dispatch(id, selected.text, selected.attachments)); } catch { outcome = 'unknown'; }
     if (operation.retired || this.sealed) return;
     await this.serial(async () => {
       if (operation.retired || this.sealed) return;
       const queue = this.queues.get(id), item = queue?.items.find(item => item.id === operation.itemId && item.state === 'sending');
       if (!queue || !item) return;
-      item.state = outcome === 'sent' ? 'sent' : 'unknown';
-      if (item.state === 'unknown') { queue.paused = true; this.revoke(id); }
+      item.state = outcome === 'unavailable' ? 'pending' : outcome;
+      if (outcome === 'unavailable') queue.missingAttachmentItemId = item.id;
+      else if (queue.missingAttachmentItemId === item.id) delete queue.missingAttachmentItemId;
+      if (outcome !== 'sent') { queue.paused = true; this.revoke(id); }
       trimReceipts(queue); this.touch(queue); await this.save();
     }, true);
   }

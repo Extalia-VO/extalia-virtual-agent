@@ -1,0 +1,61 @@
+.schedule-overview {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+.schedule-overview-card { min-width: 0; padding: 13px; }
+.schedule-overview-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+.schedule-overview-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 1rem;
+}
+.schedule-overview-header .icon { flex: none; width: 16px; height: 16px; color: var(--accent); }
+.schedule-overview-attention .schedule-overview-header .icon { color: var(--warn); }
+.schedule-overview-day + .schedule-overview-day { margin-top: 8px; }
+.schedule-overview-day h3 { margin: 0; padding: 4px 5px; font-size: .75rem; color: var(--muted); }
+.schedule-overview-list { list-style: none; padding: 0; margin: 0; }
+.schedule-overview-list > li + li { border-top: 1px solid var(--line); }
+.schedule-overview-focus, .schedule-overview-issue-link {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.schedule-overview-focus:hover, .schedule-overview-issue-link:hover { background: var(--accent-soft); }
+.schedule-overview-focus {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px;
+  gap: 2px 7px;
+}
+.schedule-overview-focus time { grid-column: 1; color: var(--muted); font-size: .75rem; }
+.schedule-overview-focus .icon { grid-column: 2; grid-row: 1 / span 2; width: 14px; height: 14px; color: var(--muted); }
+.schedule-overview-attention li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0; }
+.schedule-overview-issue { flex: 1 0 min(10rem, 100%); min-width: 0; }
+.schedule-overview-issue-link { padding: 3px; font-weight: 600; max-width: 100%; }
+.schedule-overview-issue p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.schedule-overview-more { margin-top: 8px; }
+@media (min-width: 480px) {
+  .schedule-overview-focus { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .schedule-overview-focus time, .schedule-overview-focus .icon { grid-column: auto; grid-row: auto; }
+}
+@media (min-width: 880px) {
+  .schedule-overview.has-attention { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; }
+}

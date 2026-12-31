@@ -371,3 +371,30 @@ it('does not show a reorder grip for only one waiting prompt in Observe', async 
   expect(html).not.toContain('prompt-queue-drag');
   expect(html).toContain('queue-prompt-line');
 });
+
+it('summarizes an image-only prompt, reveals all files for editing and never uses a filename as a URL', async () => {
+  const files = Array.from({ length: 5 }, (_, index) => ({
+    id: 'att_' + String(index).padStart(24, '0'), name: 'shot.png', kind: 'image' as const, size: 120, mimeType: 'image/png',
+  }));
+  const first = { ...item('a'), text: '', attachments: files };
+  const { model } = setup(status([first], { supportsAttachments: true }));
+  await settle();
+  const render = () => renderToStaticMarkup(createElement(PromptQueueContent, { t: MESSAGES.id, control: model, view: model.getSnapshot(), compact: true }));
+  const folded = render();
+  expect(folded).toContain('shot.png');
+  expect(folded).toContain('+4');
+  expect(folded).not.toContain('src="shot.png"');
+  model.beginEdit(first);
+  const editor = render();
+  expect(editor.match(/aria-label="Hapus shot.png"/g)).toHaveLength(5);
+  expect(editor).toContain('Lampirkan berkas');
+  expect(editor).not.toContain('[Attached file:');
+});
+
+it('identifies a missing attachment on the affected queue entry', async () => {
+  const { model } = setup(status([item('a'), item('b')], { supportsAttachments: true, missingAttachmentItemId: 'b' }));
+  await settle();
+  const html = renderToStaticMarkup(createElement(PromptQueueContent, { t: MESSAGES.id, control: model, view: model.getSnapshot(), compact: true }));
+  expect(html).toContain(MESSAGES.id.promptQueue.repairFile);
+  expect(html.indexOf(MESSAGES.id.promptQueue.repairFile)).toBeGreaterThan(html.indexOf('Prompt b'));
+});

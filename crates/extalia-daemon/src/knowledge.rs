@@ -90,7 +90,6 @@ pub const RESULT_BYTE_BUDGET: usize = 960 * 1024;
 pub const READ_JSON_BUDGET: usize = 896 * 1024;
 /// `knowledge.importMemory` notes stop growing past this many JSON bytes.
 pub const IMPORT_BYTE_BUDGET: usize = 768 * 1024;
-const SEARCH_TERMS: usize = 16;
 const ELLIPSIS: char = '\u{2026}';
 const REPLACEMENT: char = '\u{fffd}';
 
@@ -822,9 +821,8 @@ impl Knowledge {
             .open_store()
             .search(&scope, query, limit)
             .map_err(refuse)?;
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .take(SEARCH_TERMS)
+        let terms: Vec<String> = extalia_core::knowledge::query::search_words(query)
+            .into_iter()
             .map(str::to_lowercase)
             .collect();
         let mut values = Vec::new();
@@ -835,16 +833,21 @@ impl Knowledge {
             if !is_knowledge_node_id(&hit.node_id) {
                 continue;
             }
+            let Some((text, sha256)) = self.read_note(&hit.path) else {
+                continue;
+            };
+            if sha256 != hit.source_sha256 {
+                continue;
+            }
             let mut value = json!({
                 "nodeId": hit.node_id,
                 "path": path,
                 "title": clean_text(&hit.title, limits::TITLE),
             });
-            if let Some(snippet) = self.read_note(&hit.path).and_then(|(text, _)| {
-                frontmatter::split(&text)
-                    .ok()
-                    .and_then(|split| snippet(split.body, &terms))
-            }) {
+            if let Some(snippet) = frontmatter::split(&text)
+                .ok()
+                .and_then(|split| snippet(split.body, &terms))
+            {
                 value["snippet"] = snippet.into();
             }
             values.push(value);
@@ -1456,10 +1459,37 @@ fn bounded_body(body: &str) -> (String, bool) {
     (out, false)
 }
 
-/// A single-line excerpt around the first occurrence of a search term (case-insensitive),
+/// A single-line excerpt favoring terms that occur together (case-insensitive),
 /// at most [`limits::SNIPPET`] UTF-16 units; `None` when no term occurs literally.
 fn snippet(body: &str, terms: &[String]) -> Option<String> {
     const BEFORE: usize = 80;
+    if terms.is_empty() {
+        return None;
+    }
+    // Prefer one passage containing several query words over an early, isolated
+    // occurrence in a heading. Bound the extra ranking pass on large notes.
+    let mut best = None;
+    let mut best_count = 1;
+    if terms.len() > 1 {
+        for line in body[..body.floor_char_boundary(body.len().min(64 * 1024))].lines() {
+            if line.len() > limits::SNIPPET {
+                continue;
+            }
+            let lower = line.to_lowercase();
+            let count = terms
+                .iter()
+                .filter(|term| lower.contains(term.as_str()))
+                .count();
+            if count > best_count {
+                best = Some(line);
+                best_count = count;
+                if count == terms.len() {
+                    break;
+                }
+            }
+        }
+    }
+    let body = best.unwrap_or(body);
     let terms: Vec<Vec<char>> = terms
         .iter()
         .map(|term| term.chars().collect())
@@ -1531,6 +1561,14 @@ mod tests {
 
     #[test]
     fn snippets_are_bounded_single_lines_around_the_match() {
+        assert_eq!(
+            snippet(
+                "# Build\nMore text.\nBuild verification passed.",
+                &["build".into(), "verification".into()]
+            )
+            .as_deref(),
+            Some("Build verification passed.")
+        );
         let body = format!(
             "intro\n{}Needle in\ta haystack{}\n",
             "x ".repeat(200),

@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::links::EdgeType;
-use super::resolve::Resolution;
+use super::links::{self, EdgeType};
+use super::resolve::{Resolution, strip_md};
 use super::{KnowledgeError, KnowledgeStore};
 use crate::skills::ProfileId;
 
@@ -96,6 +96,209 @@ pub struct SearchHit {
     pub node_id: String,
     pub path: String,
     pub title: String,
+    pub source_sha256: String,
+}
+
+/// Only explicit operators are filters. Raw FTS syntax is never accepted.
+/// We keep locator queries separate so an alias can contain filter-like words.
+#[derive(Default)]
+struct NoteSearch<'a> {
+    words: Vec<&'a str>,
+    tags: BTreeSet<String>,
+    folder: Option<String>,
+    kind: Option<String>,
+    unresolved: bool,
+    orphan: bool,
+    conflict: bool,
+    recent: bool,
+}
+
+impl<'a> NoteSearch<'a> {
+    fn parse(text: &'a str) -> Option<Self> {
+        let mut result = Self::default();
+        if text.starts_with("[[") || text.starts_with("![[") {
+            return Some(result);
+        }
+        let mut filters = 0;
+        for word in text.split_whitespace() {
+            if let Some(tag) = word.strip_prefix("tag:").or_else(|| {
+                word.strip_prefix('#')
+                    .filter(|s| s.chars().any(char::is_alphabetic))
+            }) {
+                let tag = tag.strip_prefix('#').unwrap_or(tag);
+                if tag.is_empty() || tag.split('/').any(str::is_empty) {
+                    return None;
+                }
+                result.tags.insert(tag.to_owned());
+            } else if let Some(folder) = word.strip_prefix("path:") {
+                let folder = folder.strip_suffix('/').unwrap_or(folder);
+                if folder.contains(['\\', ':'])
+                    || folder
+                        .split('/')
+                        .any(|part| part.is_empty() || part.starts_with('.'))
+                    || result.folder.is_some()
+                {
+                    return None;
+                }
+                result.folder = Some(format!("{}/", folder.to_lowercase()));
+            } else if let Some(kind) = word.strip_prefix("kind:") {
+                if kind.is_empty() || result.kind.is_some() {
+                    return None;
+                }
+                result.kind = Some(kind.to_owned());
+            } else {
+                match word {
+                    "is:unresolved" => result.unresolved = true,
+                    "is:orphan" => result.orphan = true,
+                    "is:conflict" => result.conflict = true,
+                    "is:recent" => result.recent = true,
+                    _ => {
+                        if result.words.len() < MAX_SEARCH_TERMS {
+                            result.words.push(word);
+                        }
+                        continue;
+                    }
+                }
+            }
+            filters += 1;
+            if filters > MAX_SEARCH_TERMS {
+                return None;
+            }
+        }
+        Some(result)
+    }
+
+    fn filtered(&self) -> bool {
+        self.recent
+            || self.unresolved
+            || self.orphan
+            || self.conflict
+            || !self.tags.is_empty()
+            || self.folder.is_some()
+            || self.kind.is_some()
+    }
+
+    fn run(self, store: &KnowledgeStore, limit: i64) -> Result<Vec<SearchHit>, KnowledgeError> {
+        let mut sql = String::from(
+            "SELECT n.node_id, n.path, n.title, n.source_sha256 FROM knowledge_nodes n ",
+        );
+        let mut args = vec![store.profile.as_str().to_owned()];
+        let full_text = !self.words.is_empty();
+        if full_text {
+            sql.push_str("JOIN knowledge_fts ON knowledge_fts.rowid = n.node_seq ");
+        } else if !self.filtered() {
+            return Ok(Vec::new());
+        }
+        sql.push_str("WHERE n.profile_id = ? AND n.visibility = 'profile' ");
+        if full_text {
+            sql.push_str("AND knowledge_fts MATCH ? ");
+            args.push(
+                self.words
+                    .iter()
+                    .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Some(kind) = self.kind {
+            sql.push_str("AND n.kind = ? COLLATE NOCASE ");
+            args.push(kind);
+        }
+        if let Some(folder) = self.folder {
+            sql.push_str("AND instr(n.path_key, ?) = 1 ");
+            args.push(folder);
+        }
+        for tag in self.tags {
+            sql.push_str("AND EXISTS (SELECT 1 FROM json_each(n.tags_json) t WHERE t.value = ? COLLATE NOCASE OR instr(lower(t.value), lower(?) || '/') = 1) ");
+            args.push(tag.clone());
+            args.push(tag);
+        }
+        if self.unresolved {
+            sql.push_str("AND EXISTS (SELECT 1 FROM knowledge_edges e WHERE e.profile_id = n.profile_id AND e.source_node_id = n.node_id AND e.visibility = 'profile' AND e.target_node_id IS NULL) ");
+        }
+        if self.orphan {
+            sql.push_str("AND NOT EXISTS (SELECT 1 FROM knowledge_edges e WHERE e.profile_id = n.profile_id AND e.source_node_id = n.node_id AND e.visibility = 'profile' AND e.target_node_id <> n.node_id)
+                AND NOT EXISTS (SELECT 1 FROM knowledge_edges e WHERE e.profile_id = n.profile_id AND e.target_node_id = n.node_id AND e.visibility = 'profile' AND e.source_node_id <> n.node_id) ");
+        }
+        if self.conflict {
+            sql.push_str("AND EXISTS (SELECT 1 FROM knowledge_edges e WHERE e.profile_id = n.profile_id AND e.source_node_id = n.node_id AND e.visibility = 'profile' AND e.edge_type = 'contradicts') ");
+        }
+        sql.push_str("ORDER BY ");
+        if self.recent || !full_text {
+            sql.push_str("n.source_mtime_ns DESC, ");
+        }
+        if full_text {
+            // Titles and aliases express the topic more reliably than incidental mentions.
+            sql.push_str("bm25(knowledge_fts, 8.0, 5.0, 1.0), ");
+        }
+        sql.push_str("n.path LIMIT ?");
+        args.push(limit.to_string());
+        Ok(store
+            .conn
+            .prepare(&sql)?
+            .query_map(rusqlite::params_from_iter(args), search_row)?
+            .collect::<Result<_, _>>()?)
+    }
+}
+
+/// Literal words for excerpt selection, excluding filters that do not occur in the body.
+pub fn search_words(text: &str) -> Vec<&str> {
+    NoteSearch::parse(text).map(|q| q.words).unwrap_or_default()
+}
+
+enum SearchQuery {
+    Text,
+    Locator {
+        key: String,
+        root_only: bool,
+        literal_fallback: bool,
+    },
+    Refused,
+}
+
+fn search_query(text: &str) -> SearchQuery {
+    let text = text.trim();
+    let link = text.strip_prefix('!').unwrap_or(text);
+    let (path, root_only, literal_fallback) = if let Some(open) = link.strip_prefix("[[") {
+        let Some(content) = open.strip_suffix("]]") else {
+            return SearchQuery::Refused;
+        };
+        if content.contains("[[") || content.contains("]]") {
+            return SearchQuery::Refused;
+        }
+        let parsed = links::parse(link, 1);
+        let [link] = parsed.links.as_slice() else {
+            return SearchQuery::Refused;
+        };
+        let root = link.target.strip_prefix('/');
+        (
+            root.unwrap_or(&link.target).to_owned(),
+            root.is_some(),
+            false,
+        )
+    } else {
+        if text.starts_with('/') || text.contains('\\') {
+            return SearchQuery::Refused;
+        }
+        if !text.contains('/') && strip_md(text) == text {
+            return SearchQuery::Text;
+        }
+        (text.to_owned(), false, strip_md(text) == text)
+    };
+    let path = strip_md(&path);
+    if path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'))
+    {
+        return SearchQuery::Refused;
+    }
+    SearchQuery::Locator {
+        key: path.to_lowercase(),
+        root_only,
+        literal_fallback,
+    }
 }
 
 /// A bounded neighbourhood: nodes (id → title) and resolved edges among them.
@@ -329,47 +532,80 @@ impl KnowledgeStore {
         Ok(edges)
     }
 
-    /// Full-text search over titles, aliases and bodies. Each whitespace-separated term is
-    /// matched as a quoted token (no query syntax from the caller reaches FTS5); all terms
-    /// must match. Ordered by rank, then path.
+    /// Vault locators match scoped paths, filename stems and declared aliases. Plain
+    /// search uses literal FTS terms over titles, aliases and bodies.
     pub fn search(
         &self,
         scope: &ProfileScope,
         text: &str,
         limit: usize,
     ) -> Result<Vec<SearchHit>, KnowledgeError> {
-        if !self.visible(scope) {
-            return Ok(Vec::new());
-        }
-        let terms: Vec<String> = text
-            .split_whitespace()
-            .take(MAX_SEARCH_TERMS)
-            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() || limit == 0 {
+        if !self.visible(scope) || limit == 0 {
             return Ok(Vec::new());
         }
         let limit = i64::try_from(limit.min(MAX_SEARCH_RESULTS)).unwrap_or(1);
-        let hits = self
-            .conn
-            .prepare(
-                "SELECT n.node_id, n.path, n.title FROM knowledge_fts f \
-                 JOIN knowledge_nodes n ON n.node_seq = f.rowid \
-                 WHERE knowledge_fts MATCH ?2 AND n.profile_id = ?1 AND n.visibility = 'profile' \
-                 ORDER BY f.rank, n.path LIMIT ?3",
-            )?
-            .query_map(
-                params![self.profile.as_str(), terms.join(" "), limit],
-                |row| {
-                    Ok(SearchHit {
-                        node_id: row.get(0)?,
-                        path: row.get(1)?,
-                        title: row.get(2)?,
-                    })
-                },
-            )?
-            .collect::<Result<_, _>>()?;
-        Ok(hits)
+        let text = text.trim();
+        let Some(search) = NoteSearch::parse(text) else {
+            return Ok(Vec::new());
+        };
+        if search.filtered() {
+            if search
+                .words
+                .iter()
+                .any(|term| term.starts_with('/') || term.contains(['\\', '[', ']']))
+            {
+                return Ok(Vec::new());
+            }
+            return search.run(self, limit);
+        }
+        match search_query(text) {
+            SearchQuery::Locator {
+                key,
+                root_only,
+                literal_fallback,
+            } => {
+                let hits = self.search_locator(&key, root_only, limit)?;
+                if !hits.is_empty() || !literal_fallback {
+                    return Ok(hits);
+                }
+            }
+            SearchQuery::Refused => return Ok(Vec::new()),
+            SearchQuery::Text => {}
+        }
+        search.run(self, limit)
+    }
+
+    fn search_locator(
+        &self,
+        key: &str,
+        root_only: bool,
+        limit: i64,
+    ) -> Result<Vec<SearchHit>, KnowledgeError> {
+        let query = |predicate| {
+            self.conn
+                .prepare(&format!(
+                    "SELECT n.node_id, n.path, n.title, n.source_sha256 FROM knowledge_nodes n \
+                     WHERE n.profile_id = ?1 AND n.visibility = 'profile' AND {predicate} ORDER BY n.path LIMIT ?3"
+                ))?
+                .query_map(params![self.profile.as_str(), key, limit], search_row)?
+                .collect::<Result<Vec<_>, _>>()
+        };
+        if root_only || key.contains('/') {
+            let path = query("n.path_key = ?2")?;
+            if root_only || !path.is_empty() {
+                return Ok(path);
+            }
+            // Match only complete trailing segments. SQL wildcard characters in a
+            // filename remain literal, as do all characters in the equality queries.
+            return Ok(query("substr(n.path_key, -length(?2) - 1) = '/' || ?2")?);
+        }
+        let stems = query("n.stem_key = ?2")?;
+        if !stems.is_empty() {
+            return Ok(stems);
+        }
+        Ok(query(
+            "n.node_id IN (SELECT node_id FROM knowledge_aliases WHERE profile_id = ?1 AND alias_key = ?2)",
+        )?)
     }
 
     /// Breadth-first neighbourhood over resolved edges in both directions, at most
@@ -531,6 +767,15 @@ impl KnowledgeStore {
             })
             .collect()
     }
+}
+
+fn search_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        node_id: row.get(0)?,
+        path: row.get(1)?,
+        title: row.get(2)?,
+        source_sha256: row.get(3)?,
+    })
 }
 
 fn node_row(row: &Row<'_>) -> rusqlite::Result<NodeView> {

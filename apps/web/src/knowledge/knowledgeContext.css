@@ -53,3 +53,15 @@
 
 .knowledge-update-team { min-width: 0; }
 .knowledge-update-team .form-error { max-width: 320px; margin: 6px 0 0; overflow-wrap: anywhere; }
+
+.knowledge-shortcuts { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 6px; }
+.knowledge-shortcuts button, .knowledge-chips .knowledge-tag {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); color: var(--muted);
+  font: inherit; font-size: .78rem; font-weight: 600; padding: 6px 9px; cursor: pointer; overflow-wrap: anywhere;
+}
+.knowledge-shortcuts button:hover, .knowledge-shortcuts button[aria-pressed=true], .knowledge-chips .knowledge-tag:hover {
+  color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
+}
+.knowledge-shortcuts button:focus-visible, .knowledge-chips .knowledge-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.knowledge-filter-help { line-height: 1.5; margin: 0 0 6px; overflow-wrap: anywhere; }
+.knowledge-filter-help p { margin: 5px 0; }

@@ -205,8 +205,18 @@ Save the selection separately from sending a goal. Changing the supervisor
 requires the current run to finish or stop. Earlier results keep their original
 identities. The ordinary Observe composer keeps its existing destination.
 
-Each consultation or project edit has its own Extalia goal. It does not
-change a provider's native goal. Start begins the active-time counter.
+A saved team opens from the matching workspace in Observe. Its supervisor can
+run a consultation immediately or accept up to 20 waiting goals in order.
+Each item retains the approved supervisor and worker selection. Changes to
+the policy cannot silently redirect queued work. After interruption, failure
+or restart, waiting work needs explicit resumption. File edits require a
+separate foreground action with their own review.
+
+Each consultation or project edit has its own Extalia goal. Submitting it
+leaves provider goals unchanged. A user may review source text as a draft in
+the same workspace. When the original Codex server allows writes, a separate
+review and save action can set a paused native goal. Otherwise an explicit
+clipboard action prepares a /goal command for manual review. Start begins the active-time counter.
 Pause freezes it and blocks new model calls, retries and writes. A submitted
 call may finish and incur usage. Resume checks the saved permissions and
 runtime availability before continuing. With the same goal it reuses the

@@ -25,6 +25,13 @@ export function teamConsultationTurns(activeWorkers: number): number {
 }
 
 export interface TeamPolicy { supervisor: TeamTarget | null; workers: TeamTarget[] }
+export const MAX_TEAM_QUEUED_GOALS = 20;
+export interface TeamQueuedGoal {
+  id: string;
+  goal: string;
+  supervisor: TeamTarget;
+  workers: TeamTarget[];
+}
 export interface TeamStep extends TeamTarget {
   quotaExhausted?: boolean;
   name: string;
@@ -56,15 +63,23 @@ export interface TeamRun {
   error?: 'permission' | 'runtime' | 'limit' | 'response';
 }
 export interface ObserveTeamSnapshot extends TeamPolicy {
+  workspaceId?: string;
   discoveryPartial?: boolean;
   revision: number;
   runtimes: TeamRuntime[];
   runs: TeamRun[];
+  queue?: TeamQueuedGoal[];
+  queuePaused?: boolean;
 }
 export type ObserveTeamRequest = { workspaceId: string } & (
-  | { action: 'read' | 'refresh' }
+  | { action: 'read' | 'refresh' | 'policy' }
   | { action: 'save'; revision: number; policy: TeamPolicy }
   | { action: 'start'; revision: number; goal: string; editPaths?: string[] }
+  | { action: 'enqueue'; revision: number; goal: string }
+  | { action: 'removeQueued'; revision: number; itemId: string }
+  | { action: 'editQueued'; revision: number; itemId: string; goal: string }
+  | { action: 'reorderQueued'; revision: number; itemIds: string[] }
+  | { action: 'pauseQueue' | 'resumeQueue'; revision: number }
   | { action: 'pause' | 'resume'; runId: string; revision: number }
   | { action: 'editGoal'; runId: string; revision: number; goal: string }
   | { action: 'undo'; runId: string; revision: number }

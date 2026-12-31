@@ -4498,6 +4498,13 @@ button.mission-dag-card:hover { border-color: var(--accent); }
 .task.status-failed .source-notice-mark { background: var(--error-soft); color: var(--error); }
 .task.status-stopped .source-notice-mark { background: var(--sunken); color: var(--muted); }
 .source-notice-card > summary .badge { flex: none; }
+.goal-notice > summary > strong { flex: none; color: var(--text); }
+.goal-notice > summary > .icon:first-child { color: var(--accent); }
+.goal-notice > summary .badge[data-goal] { max-width: 44%; overflow-wrap: anywhere; white-space: normal; }
+.goal-notice [data-goal="active"] { color: var(--accent); background: var(--accent-soft); }
+.goal-notice :is([data-goal="complete"], [data-goal="completed"]) { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.goal-notice[open] .source-notice-title { visibility: hidden; }
+.goal-notice .goal-objective { white-space: pre-wrap; overflow-wrap: anywhere; }
 .source-notice-card > summary .badge.status-failed { background: var(--error-soft); color: var(--error); }
 .source-notice-card > summary .badge.status-stopped { background: var(--sunken); color: var(--muted); }
 .source-notice-card > summary .badge.status-completed { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }

@@ -1,6 +1,6 @@
 import type * as childProcess from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { AGENT_HOST_METHODS, type ObservedControlStatus } from '@extalia/platform';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -533,6 +533,150 @@ it('stages unique per-attachment files for observed prompts, avoids stale or dup
   }
 });
 
+it('preserves bound image previews and exact same-name delivery across edits, reorder, and restart', async () => {
+  const f = await fixture();
+  let runtime = f.runtime;
+  const nativeId = 'gem-bound-images';
+  const otherNativeId = 'gem-bound-other';
+  const png = (marker: number) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, marker]).toString('base64');
+  const report = (id: string) => handleMcpJsonRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'report_intent', arguments: { session_id: id, intent: 'Inspect images' } },
+  }, { extaliaHome: f.data, app: 'gemini' });
+  try {
+    await runtime.hooks!.listen();
+    await report(nativeId);
+    await report(otherNativeId);
+    await vi.waitFor(async () => {
+      const ids = (await runtime.host.getState()).sessions.map(session => session.observation?.nativeSessionId);
+      expect(ids).toEqual(expect.arrayContaining([nativeId, otherNativeId]));
+    });
+    const sessions = (await runtime.host.getState()).sessions;
+    const id = sessions.find(session => session.observation?.nativeSessionId === nativeId)!.id;
+    const otherId = sessions.find(session => session.observation?.nativeSessionId === otherNativeId)!.id;
+    const upload = (marker: number, owner = id) => runtime.host.uploadAttachment(owner, { name: 'folder/shot.png', mimeType: 'image/png', data: png(marker) });
+    const first = await upload(1);
+    const second = await upload(2);
+    const dropped = await upload(3);
+    const deleted = await upload(4);
+    const foreign = await upload(5, otherId);
+    const notes = await runtime.host.uploadAttachment(id, { name: 'notes.txt', mimeType: 'text/plain', data: Buffer.from('notes').toString('base64') });
+    const attachmentsRoot = path.join(f.data, 'attachments', id);
+    const staged = (attachmentId: string) => path.join(attachmentsRoot, 'files', attachmentId, 'shot.png');
+    const tag = (attachmentId: string) => `[Attached file: shot.png (${staged(attachmentId)})]`;
+    const status = () => runtime.host.promptQueueStatus!(id);
+    const preview = (attachmentId: string, owner = id) => runtime.host.attachmentPreview(owner, `queue:${attachmentId}`);
+    let queue = await status();
+    expect(queue.supportsAttachments).toBe(true);
+    expect(await preview(first.id)).toBeUndefined();
+    expect(await preview(foreign.id)).toBeUndefined();
+    await expect(runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: 'Foreign file', attachmentIds: [foreign.id] })).rejects.toThrow(/no longer available/);
+    await expect(runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: '[Attached file: forged.png]', attachmentIds: [] })).rejects.toThrow(/attachment tags/);
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: '', attachmentIds: [first.id, dropped.id] });
+    const firstItem = queue.items[0]!.id;
+    expect(queue.items[0]).toMatchObject({ text: '', attachments: [first, dropped] });
+    await expect(runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: '', attachmentIds: [first.id] })).rejects.toThrow(/already belongs/);
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: 'Original', attachmentIds: [second.id] });
+    const secondItem = queue.items[1]!.id;
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: 'Delete me', attachmentIds: [deleted.id, notes.id] });
+    expect(await preview(notes.id)).toBeUndefined();
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'delete', itemId: queue.items[2]!.id });
+    const cleared = await upload(7);
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: 'Clear my file', attachmentIds: [cleared.id] });
+    const clearedItem = queue.items[2]!.id;
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'edit', itemId: clearedItem, text: 'Now plain text', attachmentIds: [] });
+    expect(queue.items[2]).toMatchObject({ text: 'Now plain text', attachments: [] });
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'delete', itemId: clearedItem });
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'edit', itemId: firstItem, text: '', attachmentIds: [first.id] });
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'edit', itemId: secondItem, text: 'Edited' });
+    expect(queue.items[1]).toMatchObject({ text: 'Edited', attachments: [second] });
+    for (const removed of [dropped.id, deleted.id, cleared.id]) {
+      expect(await preview(removed)).toBeUndefined();
+      expect(existsSync(staged(removed))).toBe(false);
+      expect(existsSync(path.join(attachmentsRoot, `${removed}.bin`))).toBe(false);
+    }
+    await runtime.host.removeAttachment(id, second.id);
+    expect(existsSync(staged(second.id))).toBe(true);
+    expect(await preview(second.id, otherId)).toBeUndefined();
+    expect(await preview(second.id)).toEqual({ mimeType: 'image/png', data: png(2) });
+
+    await runtime.close();
+    runtime = await createAgentHost({ kind: 'bridge', version: 'test', dataDirectory: f.data, homeDirectory: f.home, importHome: f.home,
+      env: { EXTALIA_SECRET_STORE: 'memory', PATH: '' }, fetch: f.fetch, observationIntervalMs: 60_000 });
+    await runtime.hooks!.listen();
+    await report(nativeId);
+    expect(await preview(first.id)).toEqual({ mimeType: 'image/png', data: png(1) });
+    expect(await preview(second.id)).toEqual({ mimeType: 'image/png', data: png(2) });
+    expect((await status()).paused).toBe(true);
+
+    const legacy = await upload(6);
+    queue = await status();
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: '[Attached file: shot.png]\n\nLegacy uses its unbound upload' });
+    queue = await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'reorder', itemIds: [queue.items[2]!.id, secondItem, firstItem] });
+    const inbox = await runtime.host.createObservedInbox!(id);
+    await runtime.host.changePromptQueue!(id, { revision: queue.revision, action: 'pause', paused: false });
+    const poll = (ack?: string) => pollObservedInbox({ url: inbox.url!, token: inbox.token!, ...(ack ? { ack } : { waitMs: 0 }) });
+    for (const expected of [`${tag(legacy.id)}\n\nLegacy uses its unbound upload`, `${tag(second.id)}\n\nEdited`, tag(first.id)]) {
+      let messageId: string | undefined;
+      await vi.waitFor(async () => {
+        const response = await poll();
+        expect(response).toMatchObject({ status: 'message', message: { text: expected } });
+        if (response.status === 'message') messageId = response.message.messageId;
+      }, { timeout: 3000 });
+      expect((await poll(messageId)).status).toBe('empty');
+    }
+    await vi.waitFor(async () => expect((await status()).items.map(item => item.state)).toEqual(['sent', 'sent', 'sent']));
+    expect(await preview(first.id)).toBeUndefined();
+    expect(await preview(second.id)).toBeUndefined();
+    expect((await readFile(staged(first.id))).toString('base64')).toBe(png(1));
+    expect((await readFile(staged(second.id))).toString('base64')).toBe(png(2));
+  } finally {
+    await runtime.close();
+  }
+});
+
+it('withholds queued previews in labels-only mode and keeps a missing image editable when steering', async () => {
+  const f = await fixture();
+  try {
+    await f.runtime.hooks!.listen();
+    const nativeSessionId = 'gem-bound-steer';
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'report_intent', arguments: { session_id: nativeSessionId, intent: 'Inspect an image' } },
+    }, { extaliaHome: f.data, app: 'gemini' });
+    await vi.waitFor(async () => expect((await f.host.getState()).sessions.some(session => session.observation?.nativeSessionId === nativeSessionId)).toBe(true));
+    const id = (await f.host.getState()).sessions.find(session => session.observation?.nativeSessionId === nativeSessionId)!.id;
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const upload = () => f.host.uploadAttachment(id, { name: 'image.png', mimeType: 'image/png', data: png });
+    const first = await upload();
+    const staged = (attachmentId: string) => path.join(f.data, 'attachments', id, 'files', attachmentId, 'image.png');
+    let queue = await f.host.promptQueueStatus!(id);
+    expect(queue.canSteer).toBe(true);
+    queue = await f.host.changePromptQueue!(id, { revision: queue.revision, action: 'add', text: 'Inspect', attachmentIds: [first.id] });
+    const itemId = queue.items[0]!.id;
+    expect(await f.host.attachmentPreview(id, `queue:${first.id}`)).toMatchObject({ data: png });
+    await f.host.setHookPrivacy({ labelsOnly: true });
+    expect(await f.host.attachmentPreview(id, `queue:${first.id}`)).toBeUndefined();
+    await f.host.setHookPrivacy({ labelsOnly: false });
+    await rm(staged(first.id));
+    queue = await f.host.promptQueueStatus!(id);
+    const inbox = await f.host.createObservedInbox!(id);
+    queue = await f.host.changePromptQueue!(id, { revision: queue.revision, action: 'steer', itemId });
+    expect(queue).toMatchObject({ paused: true, missingAttachmentItemId: itemId, items: [{ state: 'pending' }] });
+    expect(await pollObservedInbox({ url: inbox.url!, token: inbox.token!, waitMs: 0 })).toEqual({ status: 'empty' });
+    const second = await upload();
+    queue = await f.host.changePromptQueue!(id, { revision: queue.revision, action: 'edit', itemId, text: 'Inspect replacement', attachmentIds: [second.id] });
+    expect(queue.missingAttachmentItemId).toBeUndefined();
+    queue = await f.host.changePromptQueue!(id, { revision: queue.revision, action: 'steer', itemId });
+    expect(queue.items[0]?.state).toBe('sent');
+    expect(await pollObservedInbox({ url: inbox.url!, token: inbox.token!, waitMs: 0 })).toMatchObject({
+      status: 'message', message: { text: `[Attached file: image.png (${staged(second.id)})]\n\nInspect replacement` },
+    });
+  } finally {
+    await f.runtime.close();
+  }
+});
+
 it.skipIf(process.platform === 'win32')('stages attachment paths into queued Codex messages and consumes pending state on acceptance', async () => {
   const f = await fixture();
   const threadId = '11111111-1111-4111-8111-111111111111';
@@ -567,7 +711,7 @@ it.skipIf(process.platform === 'win32')('stages attachment paths into queued Cod
 
     const q = await f2.host.promptQueueStatus!(observed.id);
     await f2.host.changePromptQueue!(observed.id, {
-      action: 'add', text: '[Attached file: evidence.txt]\n\nInspect this', start: true, revision: q.revision,
+      action: 'add', text: 'Inspect this', attachmentIds: [attached.id], start: true, revision: q.revision,
     });
 
     await vi.waitFor(async () => {

@@ -93,7 +93,7 @@ import {
   type MissionPlan, type MissionPlanCandidate, type MissionPlanContext, isModelId, normalizeAgentIdentity, normalizeAgentTeam, normalizeSessionOptions, normalizeTeamPlanRequest, resolveDataDirectory, SETUP_VERSION, type ModelChoices, type SessionOptions,
   type AgentAppId, type AgentHostApi, type ApprovalDecisionInput, type CommandSandboxStatus, type ConnectionInput, type ConnectionTestResult, type ConnectionView,
   type FolderCheck, type HostState, type LibrarySessionSummary, type NativeCore, type SessionSummary, type WorkspaceInput,
-  HERMES_PERMISSION_MODES, PERMISSION_MODES, ATTACHMENT_ID_PATTERN, normalizeAttachmentUpload, normalizePromptAttachmentIds, normalizePromptClientRequestId, normalizePromptLearnSkill, type PermissionMode, type PromptAttachment, type PromptAttachmentInput,
+  HERMES_PERMISSION_MODES, PERMISSION_MODES, ATTACHMENT_ID_PATTERN, detectImageMimeType, normalizeAttachmentUpload, normalizePromptAttachmentIds, normalizePromptClientRequestId, normalizePromptLearnSkill, type PermissionMode, type PromptAttachment, type PromptAttachmentInput,
   normalizeBuiltinSkills, normalizeSkillConsent, normalizeSkillNames, normalizeSkillEvaluationInput, type SkillConsentInput, type WorkspaceSkills,
   normalizeIntegrationGate, normalizeLearningScheduleAction, normalizeWorkspaceKnowledgeRequest, type KnowledgeVaultSettings, type LearningMeetingResult,
   type KnowledgeNoteResult, type KnowledgeLinkPage, type KnowledgeSearchResult, type WorkspaceKnowledgeBinding, type ProjectKnowledgeBuildResult,
@@ -125,6 +125,7 @@ import { HostPersistenceGate } from './hostPersistenceGate.js';
 import { createProfileStore } from './profile.js';
 import { pinMeetingNotes } from './meetingNotes.js';
 import { pinLearningNotes } from './learningNotes.js';
+import { localLearningEvidence } from './localLearningEvidence.js';
 import { hasAutomaticLearningEvidence, runQueuedAutomaticLearning, runRecoveredAutomaticLearning, type AutomaticLearningOptions, type AutomaticLearningResult } from './automaticLearning.js';
 import { LearningRecovery, learningRouteFingerprint, type LearningRecoveryCandidate } from './learningRecovery.js';
 import type { LearningRecoveryRecord, RustLearningPort } from './rustLearning.js';
@@ -132,7 +133,7 @@ import { RustLearningBackend } from './rustLearning.js';
 import { createConnectService, resolveNodePath, type ConnectService } from './connect/index.js';
 import { isExecutable } from './connect/util.js';
 import { DaemonSidecar, DaemonUnavailableError, createDaemonMission, resolveDaemonBinary, type DaemonBinaryOptions, type DaemonClient, type DaemonFailureCode, type DaemonMission, type SpawnDaemon } from './daemon/index.js';
-import { excludesSkillLearning, hasLearningSourceLink, learningSourceUrls, requestsSkillLearning } from './promptLearning.js';
+import { localSkillExperience, excludesSkillLearning, hasLearningSourceLink, learningSourceUrls, requestsSkillLearning, skillLearningCommand } from './promptLearning.js';
 import { readLearningSource } from './daemon/learningSource.js';
 import { createSkillLearningSourceTool } from './skillLearningSource.js';
 import { createHookIngest, type HookIngest } from './hooks/ingest.js';
@@ -1114,6 +1115,11 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   observedCodex.setSuggestionsPrivacy(observations.labelsOnly());
   const observedCodexNativeQueue = new ObservedCodexNativeQueueService({ env, homeDirectory: options.importHome ?? homeDirectory,
     target: id => observations.codexQueueTarget(id), labelsOnly: () => observations.labelsOnly(),
+    async canWrite(id) {
+      if (closing || observedPrivacyChanges || observations.labelsOnly()) return false;
+      const grant = await observedCodexQueue.status(id);
+      return grant.enabled && !grant.busy && grant.delivery !== 'unknown' && !closing && !observedPrivacyChanges && !observations.labelsOnly();
+    },
     ...(options.observedCodexNativeQueueRead ? { read: options.observedCodexNativeQueueRead } : {}),
   });
   const observedCodexQueue = await ObservedCodexQueueService.create({ dataDirectory, env, homeDirectory: options.importHome ?? homeDirectory, target: id => observations.codexQueueTarget(id) })
@@ -1655,8 +1661,40 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     }
     return result;
   };
-  const prepareObservedAttachmentText = async (id: string, text: string): Promise<PreparedObservedAttachments> => {
-    const pending = attachments.listPending(id);
+  const stagedObservedDirectory = (id: string, attachmentId: string): string =>
+    path.join(layout.root, 'attachments', id, 'files', attachmentId);
+  const formatBoundObservedAttachmentText = async (id: string, text: string, files: readonly PromptAttachment[]): Promise<string> => {
+    const tags = await Promise.all(files.map(async file => {
+      if (!SESSION_ID_PATTERN.test(id) || !ATTACHMENT_ID_PATTERN.test(file.id)) throw userError('A queued attachment is no longer available.');
+      const staged = path.join(stagedObservedDirectory(id, file.id), file.name);
+      const info = await lstat(staged).catch(() => undefined);
+      if (!info?.isFile() || info.size !== file.size || /[\r\n]/.test(staged)) throw userError('A queued attachment is no longer available. Attach it again.');
+      return `[Attached file: ${file.name} (${staged})]`;
+    }));
+    const composed = [...tags, text].filter(part => part.trim()).join('\n\n');
+    if (fitObservedDispatchText(composed) !== composed) throw userError('Shorten the prompt or remove a file to fit the source message limit.');
+    return composed;
+  };
+  const keepObservedPromptImage = async (id: string, file: PromptAttachment): Promise<string | undefined> => {
+    if (file.kind !== 'image' || observations.labelsOnly()) return undefined;
+    try {
+      const [taken] = await attachments.take(id, [file.id]);
+      if (taken) return observations.keepPromptAttachment(id, Buffer.from(taken.bytes).toString('base64'));
+    } catch { /* Best-effort transcript preview. */ }
+    return undefined;
+  };
+  const prepareObservedAttachmentText = async (id: string, text: string, bound?: readonly PromptAttachment[]): Promise<PreparedObservedAttachments | undefined> => {
+    if (bound !== undefined) {
+      const fullText = await formatBoundObservedAttachmentText(id, text, bound).catch(() => undefined);
+      if (fullText === undefined) return undefined;
+      const retained = [];
+      for (const file of bound) {
+        const ref = await keepObservedPromptImage(id, file);
+        retained.push({ name: file.name, kind: file.kind, size: file.size, ...(ref ? { ref } : {}) });
+      }
+      return { text: fullText, consumedIds: bound.map(file => file.id), redundantIds: [], attachments: retained };
+    }
+    const pending = attachments.listPending(id).filter(file => !promptQueues?.ownsAttachment(id, file.id));
     if (!pending.length || !SESSION_ID_PATTERN.test(id)) return { text, consumedIds: [], redundantIds: [], attachments: [] };
     const byName = new Map<string, PromptAttachment[]>();
     for (const item of pending) {
@@ -1680,14 +1718,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         const useBare = bareIdx >= 0 && (pathedIdx < 0 || bareIdx < pathedIdx);
         const item = queue.shift()!;
         consumedIds.push(item.id);
-        let ref: string | undefined;
-        if (item.kind === 'image' && !observations.labelsOnly()) {
-          try {
-            const taken = await attachments.take(id, [item.id]);
-            const bytes = taken[0]?.bytes;
-            if (bytes) ref = observations.keepPromptAttachment(id, Buffer.from(bytes).toString('base64'));
-          } catch { /* best-effort image preview retention */ }
-        }
+        const ref = await keepObservedPromptImage(id, item);
         if (retainedAttachments.length < 10) {
           retainedAttachments.push({ name: item.name, kind: item.kind, size: item.size, ...(ref ? { ref } : {}) });
         }
@@ -1721,21 +1752,24 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       attachments: retainedAttachments,
     };
   };
-  const finalizeObservedAttachments = async (id: string, prepared: PreparedObservedAttachments): Promise<void> => {
-    if (!prepared.consumedIds.length && !prepared.redundantIds.length) return;
+  const releaseObservedAttachments = async (id: string, consumedIds: readonly string[], stagedIds: readonly string[]): Promise<void> => {
+    if (!consumedIds.length && !stagedIds.length) return;
     await persistence.run(async () => {
-      if (prepared.consumedIds.length) await attachments.consume(id, prepared.consumedIds);
-      for (const redundantId of prepared.redundantIds) {
-        if (SESSION_ID_PATTERN.test(id) && ATTACHMENT_ID_PATTERN.test(redundantId)) {
-          await rm(path.join(layout.root, 'attachments', id, 'files', redundantId), { recursive: true, force: true }).catch(() => undefined);
+      if (consumedIds.length) await attachments.consume(id, consumedIds);
+      for (const attachmentId of stagedIds) {
+        if (SESSION_ID_PATTERN.test(id) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+          await rm(stagedObservedDirectory(id, attachmentId), { recursive: true, force: true }).catch(() => undefined);
         }
       }
     }).catch(() => undefined);
   };
-  const dispatchCooperativeObservedMessage = async (id: string, text: string): Promise<'sent' | 'unknown'> => {
+  const finalizeObservedAttachments = (id: string, prepared: PreparedObservedAttachments): Promise<void> =>
+    releaseObservedAttachments(id, prepared.consumedIds, prepared.redundantIds);
+  const dispatchCooperativeObservedMessage = async (id: string, text: string, bound?: readonly PromptAttachment[]): Promise<'sent' | 'unknown' | 'unavailable'> => {
     const target = observations.controlTarget(id);
     if (closing || !target?.watching || !isCooperativeObservedSource(target.sourceId)) return 'unknown';
-    const prepared = await prepareObservedAttachmentText(id, text);
+    const prepared = await prepareObservedAttachmentText(id, text, bound);
+    if (!prepared) return 'unavailable';
     const fullText = prepared.text;
     const replyStatus = observedReplies.status(id);
     if (replyStatus.state === 'waitingForReply' && replyStatus.channelId) {
@@ -1832,6 +1866,20 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
   promptQueues = await PromptQueues.create({
     dataDirectory,
     persist: write => persistence.run(write),
+    async resolveAttachments(id, ids, text) {
+      const pending = new Map(attachments.listPending(id).map(file => [file.id, file]));
+      const files = ids.map(attachmentId => {
+        const file = pending.get(attachmentId);
+        if (!file) throw userError('A queued attachment is no longer available. Attach it again.');
+        return file;
+      });
+      await formatBoundObservedAttachmentText(id, text, files);
+      return files;
+    },
+    restoreAttachments(id, files) {
+      if (observations.has(id) && !observations.labelsOnly()) attachments.restoreQueued(id, files);
+    },
+    discardAttachments: (id, ids, keepStaged) => releaseObservedAttachments(id, ids, keepStaged ? [] : ids),
     onIdle() {
       if (!closing) learningSchedule.wake();
       if (!closing && !persistence.isBusy && !runs.size && !nativeStatusRefresh && !nativeMemory.isBusy() && !learningSchedule.isBusy && !promptQueues?.isBusy) {
@@ -1846,8 +1894,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           const current = observations.summaries().find(item => item.id === id);
           const control = await observedCodex.status(id);
           const steering = source.watching && control.state === 'connected' && control.canSend && control.connectionId && control.activeTurnId && control.threadId === source.threadId
-            ? { identity: JSON.stringify([control.connectionId, control.activeTurnId]), send: async (text: string): Promise<'sent' | 'unknown'> => {
-              const prepared = await prepareObservedAttachmentText(id, text);
+            ? { identity: JSON.stringify([control.connectionId, control.activeTurnId]), send: async (text: string, bound?: readonly PromptAttachment[]): Promise<'sent' | 'unknown' | 'unavailable'> => {
+              const prepared = await prepareObservedAttachmentText(id, text, bound);
+              if (!prepared) return 'unavailable';
               const result = await observedCodex.send(id, { connectionId: control.connectionId!, activeTurnId: control.activeTurnId!, text: prepared.text });
               if (result.delivery === 'submitted') {
                 await finalizeObservedAttachments(id, prepared);
@@ -1857,7 +1906,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             } } : undefined;
           return { identity: createHash('sha256').update(JSON.stringify(['codex', source.threadId, source.codexHome, source.sourceFingerprint, source.cwd])).digest('hex'),
             available: true, ready: source.watching && current?.observation?.status === 'watching' && !current.running,
-            maxTextLength: 16_000, persist: !observations.labelsOnly(), ...(steering ? { steering } : {}) };
+            maxTextLength: 16_000, persist: !observations.labelsOnly(), supportsAttachments: true, ...(steering ? { steering } : {}) };
         }
         const controlTarget = observations.controlTarget(id);
         if (!controlTarget || !isCooperativeObservedSource(controlTarget.sourceId)) return undefined;
@@ -1868,7 +1917,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           : false;
         const steering = activeWatching && (current?.running || antigravityBusy)
           ? { identity: JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId]),
-            send: (text: string): Promise<'sent' | 'unknown'> => dispatchCooperativeObservedMessage(id, text) }
+            send: (text: string, bound?: readonly PromptAttachment[]) => dispatchCooperativeObservedMessage(id, text, bound) }
           : undefined;
         const stableIdentity = createHash('sha256').update(JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId])).digest('hex');
         const fingerprintIdentity = createHash('sha256').update(JSON.stringify([controlTarget.sourceId, controlTarget.nativeSessionId, controlTarget.fingerprint])).digest('hex');
@@ -1881,6 +1930,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ready: activeWatching && !antigravityBusy,
           maxTextLength: 16_000,
           persist: !observations.labelsOnly(),
+          supportsAttachments: true,
           ...(steering ? { steering } : {}),
         };
       }
@@ -1910,17 +1960,18 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ? { compatibleIdentities: [queueIdentity(legacyBoundary)] } : {}),
         available: true, ready, maxTextLength: 100_000, persist: !unsavedSessions.has(id), ...(steering ? { steering } : {}) };
     },
-    async dispatch(id, text) {
+    async dispatch(id, text, bound) {
       if (closing) return 'unknown';
       if (observations.has(id)) {
         const source = observations.codexQueueTarget(id);
         if (source) {
           if (!source.watching) return 'unknown';
+          const prepared = await prepareObservedAttachmentText(id, text, bound);
+          if (!prepared) return 'unavailable';
           let status = await observedCodexQueue.status(id);
           if (status.delivery === 'unknown') return 'unknown';
           if (!status.enabled) status = await observedCodexQueue.setEnabled(id, true);
           if (!status.canQueue || closing) return 'unknown';
-          const prepared = await prepareObservedAttachmentText(id, text);
           const result = await observedCodexQueue.send(id, { text: prepared.text });
           if (result.delivery === 'queued') {
             await finalizeObservedAttachments(id, prepared);
@@ -1928,8 +1979,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           }
           return 'unknown';
         }
-        return dispatchCooperativeObservedMessage(id, text);
+        return dispatchCooperativeObservedMessage(id, text, bound);
       }
+      if (bound !== undefined) return 'unavailable';
       await host.sendPrompt(id, text);
       return 'sent';
     },
@@ -4837,11 +4889,21 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     },
     async observedCodexQueueStatus(id) { assertHostOpen(); return observedCodexQueue.status(id); },
     async observedCodexNativeQueueStatus(id) { assertHostOpen(); return observedCodexNativeQueue.status(id); },
+    async mutateObservedCodexNativeQueue(id, input) {
+      assertHostOpen();
+      return observedCodexNativeQueue.mutate(id, input);
+    },
     async observedNativeQueueStatus(id) {
       assertHostOpen();
       const target = observations.controlTarget(id);
       if (!target) return { sessionId: id, state: 'unavailable', items: [] };
       if (target.sourceId === 'codex') return observedCodexNativeQueue.status(id);
+      if (target.sourceId === 'claude-code') {
+        if (observations.labelsOnly()) return { sessionId: id, state: 'private', items: [] };
+        const snapshot = observations.claudeQueueSnapshot(id);
+        return snapshot ? { sessionId: id, threadId: target.nativeSessionId, state: 'ready', ...snapshot }
+          : { sessionId: id, state: 'unavailable', items: [] };
+      }
       if (target.sourceId === 'antigravity') {
         const daemons = await discoverAntigravityDaemons();
         return readAntigravityNativeQueue({
@@ -4897,7 +4959,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async previewObservedCodexPermissionHook(id, undo) { assertHostOpen(); return observedCodexPermissions.preview(id, undo); },
     async applyObservedCodexPermissionHook(id, revision, undo) { assertHostOpen(); return observedCodexPermissions.apply(id, revision, undo); },
     async answerObservedCodexPermission(id, input) { assertHostOpen(); return observedCodexPermissions.answer(id, input); },
-    async setObservedCodexQueue(id, enabled) { assertHostOpen(); return observedCodexQueue.setEnabled(id, enabled); },
+    async setObservedCodexQueue(id, enabled) {
+      assertHostOpen();
+      if (!enabled) observedCodexNativeQueue.invalidateWrites(id);
+      const result = await observedCodexQueue.setEnabled(id, enabled);
+      if (enabled && result.enabled) observedCodexNativeQueue.invalidateWrites(id);
+      return result;
+    },
     async queueObservedCodexMessage(id, input) { assertHostOpen(); return observedCodexQueue.send(id, input); },
     async observedReplyStatus(id) { assertHostOpen(); return observedReplies.status(id); },
     observeTeam: request => observeTeams.request(request),
@@ -6198,7 +6266,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (isObserved && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(meta.id)) {
           try {
             const filesRoot = path.join(layout.root, 'attachments', sessionId, 'files');
-            const observedDir = path.join(filesRoot, meta.id);
+            const observedDir = stagedObservedDirectory(sessionId, meta.id);
             await ensurePrivateDirectory(filesRoot);
             await ensurePrivateDirectory(observedDir);
             const bytes = Buffer.from(input.data, 'base64');
@@ -6213,18 +6281,28 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
     async removeAttachment(sessionId, attachmentId) {
       assertHostOpen();
       if (typeof sessionId !== 'string' || typeof attachmentId !== 'string') throw userError('That file is no longer attached.');
-      await persistence.run(async () => {
-        await attachments.remove(sessionId, attachmentId);
-        if (observations.has(sessionId) && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
-          await rm(path.join(layout.root, 'attachments', sessionId, 'files', attachmentId), { recursive: true, force: true }).catch(() => undefined);
+      const observed = observations.has(sessionId);
+      const remove = () => persistence.run(async () => {
+        const removed = await attachments.remove(sessionId, attachmentId);
+        if (removed && observed && SESSION_ID_PATTERN.test(sessionId) && ATTACHMENT_ID_PATTERN.test(attachmentId)) {
+          await rm(stagedObservedDirectory(sessionId, attachmentId), { recursive: true, force: true }).catch(() => undefined);
         }
       });
+      if (observed) await promptQueues!.withUnboundAttachment(sessionId, attachmentId, remove);
+      else await remove();
     },
 
     async attachmentPreview(sessionId, ref) {
       if (typeof sessionId !== 'string' || typeof ref !== 'string') return undefined;
-      // Only observed transcripts keep copies; files sent from Extalia go to the model and are not retained.
-      return observations.has(sessionId) ? observations.attachment(sessionId, ref) : undefined;
+      if (!observations.has(sessionId)) return undefined;
+      if (!ref.startsWith('queue:')) return observations.attachment(sessionId, ref);
+      const id = ref.slice('queue:'.length);
+      const canPreview = () => !closing && !observedPrivacyChanges && !observations.labelsOnly() && observations.has(sessionId)
+        && ATTACHMENT_ID_PATTERN.test(id) && promptQueues!.hasPendingImage(sessionId, id);
+      if (!canPreview()) return undefined;
+      const [file] = await attachments.take(sessionId, [id]).catch(() => []);
+      const mimeType = file?.kind === 'image' && file.size === file.bytes.length ? detectImageMimeType(file.bytes) : undefined;
+      return file && mimeType && canPreview() ? { mimeType, data: Buffer.from(file.bytes).toString('base64') } : undefined;
     },
 
     async sendPrompt(sessionId, text, promptOptions) {
@@ -6239,6 +6317,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
       if (observations.has(sessionId)) throw userError('Observed sessions are read-only. Prompt in the agent’s own app.');
       const prompt = text.trim();
       const skipSkillLearning = excludesSkillLearning(prompt);
+      const learningCommand = skillLearningCommand(prompt);
       let attachmentIds: string[];
       let learnSkill: boolean;
       let clientRequestId: string | undefined;
@@ -6247,13 +6326,13 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         clientRequestId = normalizePromptClientRequestId(promptOptions);
         // Legacy clients and the command remain supported; the UI no longer needs a checkbox.
         // History, quoted text, attachments, project files and model assertions are not authority.
-        learnSkill = (normalizePromptLearnSkill(promptOptions) || /^\/learn(?:-skill)?(?:\s|$)/u.test(prompt)) && !skipSkillLearning;
+        learnSkill = (normalizePromptLearnSkill(promptOptions) || Boolean(learningCommand)) && !skipSkillLearning;
       } catch (error) { throw userError(error instanceof Error ? error.message : 'Invalid prompt options.'); }
       if (!prompt && !attachmentIds.length) throw userError('Write a prompt first.');
       if (prompt.length > 100_000) throw userError('The prompt is too long.');
       const requestFingerprint = clientRequestId ? continuityDigest({
         sessionId, prompt, attachmentIds, learnSkillOptIn: normalizePromptLearnSkill(promptOptions),
-        slashLearnSkill: /^\/learn(?:-skill)?(?:\s|$)/u.test(prompt),
+        slashLearnSkill: Boolean(learningCommand),
       }) : undefined;
       const inflightKey = clientRequestId ? `${sessionId}:${clientRequestId}` : undefined;
       if (inflightKey && inFlightPromptRequests.has(inflightKey)) {
@@ -6325,7 +6404,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         if (record.runtime) throw userError('Learning a skill here requires an Extalia Native session.');
         if (storedOptions(record).permissionMode === 'plan') throw userError('Skill learning writes a library candidate and is unavailable in read-only plan mode.');
         if (!skillRegistry.enabled || !resolveFeatures(findConnection(record.connectionId)).extaliaSkills) throw userError('Skill learning requires Extalia skills and the Rust skill registry. Nothing was saved.');
-        if (/^\/learn(?:-skill)?\s*$/u.test(prompt) && !attachmentIds.length) throw userError('Add source text, a link or an attachment after /learn-skill.');
+        if (learningCommand?.empty && !attachmentIds.length) throw userError('Add source text, a link or an attachment after /learn-skill.');
       }
       // A direct current-message learning request also authorizes one user-owned draft.
       // Unsupported/plan/unassigned sessions can still answer naturally without a hidden write attempt.
@@ -6725,8 +6804,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
         };
         const scheduleLearning = async (result: TurnResult) => {
           if (!workspace || !learningEnabled || !learningProfile || result.outcome !== 'completed') return;
-          // Queue only a small evidence copy, never conversation history, images or the full tool-result array.
-          const evidence = turnEvidence.filter(item => !item.isError && item.content.trim()).slice(-10)
+          const recentEvidence = turnEvidence.filter(item => !item.isError && item.content.trim()).slice(-10)
             .map(item => ({ ...item, content: item.content.slice(0, 2_000) }));
           const sourceAnswer = result.history.slice(history.length + 1).filter(message => message.role === 'assistant').at(-1)?.text ?? '';
           const currentUserMessages = result.history.slice(history.length).filter(message => message.role === 'user').map(message => message.text);
@@ -6744,6 +6822,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const policy = { enabled: true, notes: learningProfile.policy.notes && !meetingOwnsNotes,
               skills: !skipSkillLearning && learningProfile.policy.skills && features.extaliaSkills && skillRegistry.enabled };
             if (policy.notes || policy.skills) {
+              const evidence = policy.skills ? localLearningEvidence(turnEvidence) : recentEvidence;
               try {
                 const checkpoint = await learningAdmissions.native({ profileId: learningProfile.profileId, revision: learningProfile.revision,
                   sessionId, workspaceId: workspace.id, runId: learningRunId, promptSha256: learningPromptSha256, policy,
@@ -6766,7 +6845,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
             const meeting: KnowledgeMeetingSource = { id: `knowledge-${learningRunId}`, runId: learningRunId, workspaceId: workspace.id,
               sessionId, profileId: learningProfile.profileId, profileRevision: learningProfile.revision, boundary,
               sessionIdentity: knowledgeSessionIdentity({ ...record, workspaceBoundary: boundary, team: expectedPersistedTeam }),
-              sourceContext: `${currentUserMessages.length > 1 ? `initial user claim: ${safeText(currentUserMessages[0]!, 150)}\nlatest user correction: ${safeText(currentUserMessages.at(-1)!, 350)}` : `user claim: ${safeText(prompt, 300)}`}\nassistant claim: ${safeText(sourceAnswer, 350)}\nRecent successful tool evidence: ${evidence.slice(-2).map(item => `${safeText(item.name, 40)}: ${safeText(item.content, 400)}`).join('\n')}`,
+              sourceContext: `${currentUserMessages.length > 1 ? `initial user claim: ${safeText(currentUserMessages[0]!, 150)}\nlatest user correction: ${safeText(currentUserMessages.at(-1)!, 350)}` : `user claim: ${safeText(prompt, 300)}`}\nassistant claim: ${safeText(sourceAnswer, 350)}\nRecent successful tool evidence: ${recentEvidence.slice(-2).map(item => `${safeText(item.name, 40)}: ${safeText(item.content, 400)}`).join('\n')}`,
             };
             const meetingAdmitted = learningSchedule.schedule({ id: meeting.id, kind: 'knowledge-meeting', workspaceId: workspace.id, workspaceName: workspace.name,
               sessionId, sessionName, profileId: learningProfile.profileId, profileName,
@@ -7010,6 +7089,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           },
         }));
         const liveTaken = await takenNames(sessionId);
+        const draftOnlySkillLearning = learnSkill && learningCommand?.draftOnly;
         const system = buildSystemPrompt({
           ...(scheduleJobsAvailable ? { scheduleJobs: true } : {}),
           ...(operatingSnapshot ? { operatingProfile: operatingSnapshot } : {}),
@@ -7018,7 +7098,9 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(workspace && root && access ? { projectInstructions: await projectInstructions(root, access), workspaceFolders: access.folders() } : {}),
           ...(memoryNotes ? { memory: memoryNotes, memoryCatalog } : {}),
           ...(skills ? { skills, skillCatalog, skillCategories, automaticSkillLoading: true } : {}),
-          ...(learnSkill ? { skillLearning: true } : {}),
+          ...(learnSkill ? { skillLearning: true,
+            ...(!draftOnlySkillLearning && !record.continuedFrom && !hasLearningSourceLink(prompt) ? { localSkillExperience: localSkillExperience(history) } : {}),
+          } : {}),
           ...(learningEnabled ? { automaticLearning: true } : {}),
           ...(maxDelegations > 0 ? { orchestration: { maxDelegations } } : {}),
           ...(activeTeam ? { team: { members: activeTeam.members, ...(activeTeam.rules ? { rules: activeTeam.rules } : {}), ...(activeTeam.goal ? { goal: activeTeam.goal } : {}), ...(activeTeam.goalDocument ? { goalDocument: activeTeam.goalDocument } : {}), ...(spec ? { fromPrompt: true } : {}) } } : {}),
@@ -7028,7 +7110,7 @@ export async function createAgentHost(options: AgentHostOptions): Promise<AgentH
           ...(permissionMode !== 'workspace' ? { permissionMode } : {}),
           ...(record.agentName ? { agentName: record.agentName } : {}),
           ...(record.continuedFrom ? { continuation: { source: sourceLabel(record.continuedFrom.sourceId), title: record.continuedFrom.title } } : {}),
-        });
+        }) + (draftOnlySkillLearning ? '\n\nUse only the current user request and the sources it explicitly supplies as evidence for this skill draft. Ask for a missing check or omit the unsupported claim.' : '');
         if (record.title === NEW_SESSION_TITLE) await sessions.update(sessionId, { title: (prompt || files.map(file => file.name).join(', ')).replace(/\s+/g, ' ').slice(0, 60) });
 
         if (closing || controller.signal.aborted) throw userError('The host is shutting down.');

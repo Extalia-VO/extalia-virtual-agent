@@ -5,7 +5,7 @@
 //! 1. A note whose size and mtime equal the stored ones is unchanged and not read, unless
 //!    its mtime is within [`RACY_WINDOW_NS`] of the sync start (an edit in the same clock
 //!    tick could keep both). Other notes are read and hashed; an equal SHA-256 only
-//!    refreshes the stored stat.
+//!    refreshes the stored stat. A parser or profile alias change forces a rebuild.
 //! 2. Changed or new notes are parsed: front matter (invalid → skipped), the profile ACL
 //!    (a front matter `profile` other than the vault's or its trusted default alias → skipped `profile_mismatch`, never
 //!    indexed), the node id (front matter `id`, else `path:<path>`), title, aliases, tags
@@ -246,8 +246,8 @@ impl KnowledgeStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let p = profile.as_str();
         tx.execute(
-            "UPDATE knowledge_index_state SET accepted_profile_alias = ?2, parser_revision = 1 WHERE profile_id = ?1",
-            params![p, alias.map(ProfileId::as_str)],
+            "UPDATE knowledge_index_state SET accepted_profile_alias = ?2, parser_revision = ?3 WHERE profile_id = ?1",
+            params![p, alias.map(ProfileId::as_str), links::PARSER_REVISION],
         )?;
         if mode == SyncMode::Rebuild {
             clear(&tx, p)?;
@@ -861,4 +861,65 @@ fn load_note_refs(tx: &Transaction<'_>, p: &str) -> Result<Vec<NoteRef>, Knowled
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::knowledge::write::tests::TempDir;
+    use crate::knowledge::{LinkTarget, ProfileScope, Resolution};
+
+    #[test]
+    fn parser_revision_reindexes_unchanged_notes_once() {
+        let data = TempDir::new();
+        let profile = ProfileId::parse("work").unwrap();
+        let scope = ProfileScope::new(profile.clone());
+        let vault = Vault::open_default(&data.0, &profile, VaultLimits::default()).unwrap();
+        fs::create_dir(vault.root().join("Nested")).unwrap();
+        for (path, content) in [
+            ("A B.md", "# Root"),
+            ("Nested/A B.md", "# Sibling"),
+            (
+                "Nested/Source.md",
+                "[Sibling](A%20B.md) [Parent](../A%20B.md)",
+            ),
+        ] {
+            let path = vault.root().join(path);
+            fs::write(&path, content).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                .unwrap();
+        }
+        let mut store = KnowledgeStore::open(&data.0, &profile).unwrap();
+        let original = store.sync(&vault, SyncMode::Incremental).unwrap();
+        // Revision 1 had the same indexed documents and hashes, but no Markdown edges.
+        store.conn.execute_batch("DELETE FROM knowledge_edges; UPDATE knowledge_index_state SET parser_revision = 1;").unwrap();
+        assert!(!store.parser_is_current().unwrap());
+        let source = "path:Nested/Source.md";
+        assert!(store.outgoing(&scope, source).unwrap().is_empty());
+
+        let refreshed = store.sync(&vault, SyncMode::Incremental).unwrap();
+        assert!(store.parser_is_current().unwrap());
+        assert_eq!(refreshed.generation, original.generation + 1);
+        let edges = store.outgoing(&scope, source).unwrap();
+        assert_eq!(edges.len(), 2);
+        for (edge, target) in edges.iter().zip(["path:Nested/A B.md", "path:A B.md"]) {
+            assert_eq!(
+                edge.target,
+                LinkTarget::Resolved {
+                    node_id: target.into(),
+                    via: Resolution::Path
+                }
+            );
+        }
+        let repeated = store.sync(&vault, SyncMode::Incremental).unwrap();
+        assert_eq!(repeated.unchanged, 3);
+        assert_eq!(repeated.generation, refreshed.generation);
+    }
 }

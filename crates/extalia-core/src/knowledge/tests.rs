@@ -1070,6 +1070,71 @@ fn full_text_search_is_scoped_and_literal() {
 }
 
 #[test]
+fn obsidian_search_locators_disambiguate_paths_without_leaving_the_scope() {
+    let mut fx = Fixture::new("work");
+    fx.write("Plans/Launch.md", "# Accepted plan\nPlan evidence.");
+    fx.write("Archive/Plans/Launch.md", "# Prior plan\nOlder evidence.");
+    fx.write(
+        "Decisions/2026.md",
+        "---\naliases: [Decision log]\n---\n# Prior decisions",
+    );
+    fx.write(
+        "Decisions/2027.md",
+        "---\naliases: [Decision log]\n---\n# Current decisions",
+    );
+    fx.write("External.md", "---\nprofile: other\n---\n# External");
+    fx.write(".obsidian/Hidden.md", "# Private configuration");
+    fx.write("Experience.md", "# Lessons\nInput/output was slow.");
+    fx.sync();
+    assert_eq!(
+        fx.search("[[Launch]]"),
+        ["Archive/Plans/Launch.md", "Plans/Launch.md"]
+    );
+    assert_eq!(
+        fx.search("Launch.md"),
+        ["Archive/Plans/Launch.md", "Plans/Launch.md"]
+    );
+    assert_eq!(fx.search("Plans/Launch.md"), ["Plans/Launch.md"]);
+    assert_eq!(
+        fx.search("![[/Plans/Launch#^rollout|Display]]"),
+        ["Plans/Launch.md"]
+    );
+    assert_eq!(
+        fx.search("[[Decisions/2026#Review\\|Evidence]]"),
+        ["Decisions/2026.md"]
+    );
+    assert_eq!(
+        fx.search("[[Decision log]]"),
+        ["Decisions/2026.md", "Decisions/2027.md"]
+    );
+    assert_eq!(fx.search("Input/output"), ["Experience.md"]);
+    for unsafe_target in [
+        "/Plans/Launch.md",
+        "[[../Plans/Launch]]",
+        "[[Archive/../Plans/Launch]]",
+        "[[//Plans/Launch]]",
+        "[[.obsidian/Hidden]]",
+        "[[External]]",
+        "[[missing]]",
+        "[[Plans/Launch",
+        "[[#Heading]]",
+    ] {
+        assert!(fx.search(unsafe_target).is_empty(), "{unsafe_target}");
+    }
+    fx.remove("Plans/Launch.md");
+    fx.sync();
+    assert_eq!(fx.search("[[Plans/Launch]]"), ["Archive/Plans/Launch.md"]);
+    assert!(fx.search("[[/Plans/Launch]]").is_empty());
+    let other = ProfileScope::new(ProfileId::parse("other").unwrap());
+    assert!(
+        fx.store
+            .search(&other, "[[Decisions/2026]]", 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn the_indexer_never_writes_notes() {
     let mut fx = Fixture::new("work");
     fx.write("A.md", "---\nid: a\n---\n[[B]]");
@@ -1548,4 +1613,74 @@ fn revision_edge_migration_preserves_old_rows_and_reparses_unchanged_markdown() 
     let current = migrated.generation().unwrap();
     migrated.sync(&f.vault, SyncMode::Incremental).unwrap();
     assert_eq!(migrated.generation().unwrap(), current);
+}
+
+#[test]
+fn metadata_and_graph_filters_are_scoped_intersected_and_refresh_on_edit() {
+    let mut fx = Fixture::new("work");
+    fx.write("Ops/First.md", "---\ntags: [build/ci, ops]\nkind: decision\n---\n# Alpha\nBuild steps\nContradicts: [[Second]]\n[[Unknown]]");
+    fx.write(
+        "Ops/Second.md",
+        "---\ntags: [build]\n---\n# Beta\nBuild steps",
+    );
+    fx.write(
+        "Else.md",
+        "---\ntags: [building]\n---\n# Gamma\n[[Else]]\nBuild",
+    );
+    fx.write(
+        "Other.md",
+        "---\nprofile: other\ntags: [build]\n---\n# Classified",
+    );
+    fx.sync();
+    assert_eq!(fx.search("#build"), ["Ops/Second.md", "Ops/First.md"]);
+    assert_eq!(
+        fx.search("tag:build/ci #OPS path:ops/ kind:decision steps"),
+        ["Ops/First.md"]
+    );
+    assert_eq!(fx.search("is:unresolved"), ["Ops/First.md"]);
+    assert_eq!(fx.search("is:conflict"), ["Ops/First.md"]);
+    assert_eq!(fx.search("is:orphan"), ["Else.md"]);
+    assert_eq!(
+        fx.search("is:recent Build"),
+        ["Else.md", "Ops/Second.md", "Ops/First.md"]
+    );
+    for invalid in [
+        "path:../Ops",
+        "path:/Ops",
+        "path:%",
+        "path:Ops path:Other",
+        "tag:",
+        "tag:build//ci",
+        "tag:build #missing",
+        "is:recent /private",
+        "tag:build'OR'1",
+    ] {
+        assert!(fx.search(invalid).is_empty(), "{invalid}");
+    }
+    let other = ProfileScope::new(ProfileId::parse("other").unwrap());
+    assert!(fx.store.search(&other, "is:recent", 10).unwrap().is_empty());
+    assert_eq!(
+        fx.store.search(&fx.scope(), "is:recent", 1).unwrap()[0].path,
+        "Else.md"
+    );
+    fx.write("Ops/First.md", "Build steps");
+    fx.sync();
+    assert!(fx.search("is:conflict").is_empty());
+    assert!(fx.search("is:unresolved").is_empty());
+    assert!(fx.search("#ops").is_empty());
+    assert_eq!(fx.search("is:orphan").len(), 3);
+}
+
+#[test]
+fn search_prefers_a_title_or_alias_to_an_incidental_body_mention() {
+    let mut fx = Fixture::new("work");
+    fx.write("A.md", "# Guide\nCheckpoint");
+    fx.write("B.md", "---\naliases: [Checkpoint]\n---\n# Guide");
+    fx.write("C.md", "# Checkpoint\nGuide");
+    fx.sync();
+    assert_eq!(fx.search("checkpoint"), ["C.md", "B.md", "A.md"]);
+    assert_eq!(
+        query::search_words("kind:decision #build path:Ops first change"),
+        ["first", "change"]
+    );
 }

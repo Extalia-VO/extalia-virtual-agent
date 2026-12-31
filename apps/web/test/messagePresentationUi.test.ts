@@ -155,3 +155,16 @@ describe('approval choice history', () => {
     expect(html).not.toContain('Allowed by workspace permissions');
   });
 });
+
+it('displays a localized goal update as a folded event, without executing or formatting its contents', () => {
+  const item = user('<codex_internal_context source="user_goal">\nUser set the goal: "Check <button> in **chat**"\nUser set goal status: "active".\n</codex_internal_context>');
+  for (const lang of ['id', 'en'] as const) {
+    const html = render([item], lang);
+    expect(html).toContain('source-notice-card goal-notice');
+    expect(html).toContain(MESSAGES[lang].chat.goalStates.active);
+    expect(html).toContain('Check &lt;button&gt; in **chat**');
+    expect(html.split('</summary>')[0]).not.toContain('codex_internal_context');
+    expect(html).not.toContain('class="msg user"');
+    expect(html).not.toContain('<button>');
+  }
+});

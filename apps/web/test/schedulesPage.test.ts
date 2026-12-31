@@ -1,8 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentHostApi, HostState } from '@extalia/platform';
+import type { AgentHostApi, GeneralSchedule, HostState } from '@extalia/platform';
 import { MESSAGES } from '../src/i18n';
+import { filterWorkspaceSchedules, ScheduleAgenda, upcomingWorkspaceSchedules } from '../src/schedules/ScheduleAgenda';
 import { SchedulesPage, previewTriggerNextRun, scheduleRecoveryStatus, scheduleSessionChoices, scheduleSessionTarget, scheduleTriggerPreset, scheduleRecurrenceTrigger } from '../src/schedules/SchedulesPage';
 
 const sampleState: HostState = {
@@ -68,6 +69,50 @@ const mockAgents: AgentHostApi = {
   })),
   subscribe: () => () => undefined,
 } as unknown as AgentHostApi;
+
+const scheduledJob: GeneralSchedule = {
+  id: 'first', revision: 1, workspaceId: 'ws-1', name: 'Morning review', prompt: 'Review progress',
+  enabled: true, trigger: { kind: 'cron', cron: '0 9 * * *', timeZone: 'Asia/Jakarta' },
+  sessionTarget: { mode: 'create-and-reuse' }, assignment: { teamMode: 'workspace' }, missedPolicy: 'run-once',
+  state: 'scheduled', nextRunAt: '2026-12-30T02:00:00.000Z', runCount: 0,
+  createdAt: '2026-12-29T00:00:00.000Z', updatedAt: '2026-12-29T00:00:00.000Z',
+};
+
+describe('schedule management agenda', () => {
+  const earlier = { ...scheduledJob, id: 'earlier', name: 'Daily review', nextRunAt: '2026-12-29T02:00:00.000Z' };
+  const paused = { ...scheduledJob, id: 'paused', name: 'Paused review', state: 'paused' as const, enabled: false };
+  const retry = { ...earlier, id: 'retry', name: 'Retry review', recovery: { reason: 'busy' as const, attempt: 1, dueAt: earlier.nextRunAt } };
+  const foreign = { ...earlier, id: 'foreign', workspaceId: 'ws-2', name: 'Foreign review' };
+  const completed = { ...earlier, id: 'done', name: 'Done review', state: 'completed' as const };
+  const starting = { ...earlier, id: 'starting', name: 'Starting review', state: 'running' as const };
+  const invalid = { ...earlier, id: 'invalid', nextRunAt: 'invalid' };
+  const rows = [paused, scheduledJob, earlier, retry, foreign, completed, starting, invalid];
+
+  it('combines workspace, status and normalized name filters without mutating the catalog', () => {
+    expect(filterWorkspaceSchedules(rows, 'ws-1', 'paused', ' REVIEW ').map(job => job.id)).toEqual(['paused']);
+    expect(filterWorkspaceSchedules(rows, 'ws-1', 'all', 'Daily').map(job => job.id)).toEqual(['earlier', 'invalid']);
+    expect(filterWorkspaceSchedules(rows, 'ws-1', 'all', 'foreign')).toEqual([]);
+    expect(rows.map(job => job.id)).toEqual(['paused', 'first', 'earlier', 'retry', 'foreign', 'done', 'starting', 'invalid']);
+  });
+
+  it('sorts usable catalog times while omitting completed, paused, retrying and other-workspace jobs', () => {
+    expect(upcomingWorkspaceSchedules(rows, 'ws-1').map(job => job.id)).toEqual(['earlier', 'first']);
+    expect(upcomingWorkspaceSchedules(rows, 'ws-2')).toEqual([foreign]);
+  });
+
+  it.each(['en', 'id'] as const)('displays five upcoming catalog times in the viewer zone (%s)', language => {
+    const items = Array.from({ length: 6 }, (_, index) => ({ ...scheduledJob, id: `review-${index}`, name: `Review ${index}` }));
+    const onShowSchedule = vi.fn();
+    const text = MESSAGES[language].schedules;
+    const html = renderToStaticMarkup(createElement(ScheduleAgenda, { text, items, localZone: 'Asia/Jakarta', onShowSchedule }));
+    expect(html).toContain(text.upcoming);
+    expect(html).toContain(text.yourTimeZone('Asia/Jakarta'));
+    expect(html.match(/datetime="2026-12-30T02:00:00\.000Z"/gi)).toHaveLength(5);
+    expect(html).toContain('Review 4');
+    expect(html).not.toContain('Review 5');
+    expect(onShowSchedule).not.toHaveBeenCalled();
+  });
+});
 
 describe('SchedulesPage', () => {
   it('opens on suggestions and existing schedules without exposing the editor or cron fields', () => {

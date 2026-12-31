@@ -12,6 +12,7 @@ import { ObservedSessionControl } from '../observe/ObservedSessionControl';
 import { ObservedHermesControls } from '../observe/ObservedHermesControls';
 import { attachmentPreviewLoader, sendPromptWithAttachments, uploadAttachments } from './attachments';
 import { resolveChat, type ChatSelection } from './selection';
+import { canOpenChatSchedule, chatScheduleTarget, type ChatScheduleTarget } from './chatSchedule';
 import { NativeSessionTree } from './NativeSessionTree';
 import { registeredSessionFolders } from './nativeSessionTreeModel';
 import { useProfileCatalog } from '../operatingProfiles/useProfileCatalog';
@@ -57,7 +58,7 @@ function useChatMedia(query: string) {
   return matches;
 }
 
-export function ChatPage({ t, language, agents, picker, state, onState, selection, onSelect, onOpenSettings, onOpenProfiles, onOpenSession, onReviewSkills, onOpenKnowledge, onLearningTarget }: {
+export function ChatPage({ t, language, agents, picker, state, onState, selection, onSelect, onOpenSettings, onOpenProfiles, onOpenSession, onReviewSkills, onOpenKnowledge, onLearningTarget, onOpenSchedule }: {
   t: Messages;
   language: string;
   agents: AgentHostApi;
@@ -72,6 +73,7 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
   /** Opens the Skills page; the notice has already asked it to focus the workspace. */
   onReviewSkills: (workspaceId: string) => void;
   onOpenKnowledge?: () => void;
+  onOpenSchedule?: (target: ChatScheduleTarget) => void;
   /** Normal-flow home for the shared learning notification, including empty project setup. */
   onLearningTarget?: (target: HTMLDivElement | null) => void;
 }) {
@@ -145,6 +147,8 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
       : state.connections.find(item => item.id === chosenConnectionId)?.id ?? state.connections[0]?.id);
   const teamControl = useChatTeam({ agents, state, workspace, session, connectionId: selectedConnectionId, draftProfile: profile, profilePending: !!profileId && !profile, draftKey, onState });
   const workspaceReview = useWorkspaceReviewRecovery({ agents, session, onState });
+  const scheduleTarget = onOpenSchedule && !workspaceReview.required && canOpenChatSchedule(agents)
+    ? chatScheduleTarget(selection, { workspace, session }) : undefined;
   const hasConnections = state.connections.length > 0;
   const reportsScope = workspace && session ? `${sourceScope}:${workspace.id}:${session.id}` : '';
   const [sessionReportsState, setSessionReportsState] = useState<{ scope: string; reports: WorkspaceSystemReport[] }>({ scope: '', reports: [] });
@@ -360,6 +364,8 @@ export function ChatPage({ t, language, agents, picker, state, onState, selectio
                 )}
               </>
             )}
+            {scheduleTarget && <button type="button" className="icon-button small" aria-label={t.schedules.fromChat} title={t.schedules.fromChat}
+              onClick={() => onOpenSchedule?.(scheduleTarget)}><Icon name="clock" /></button>}
             {session && agents.previewHandover && <button type="button" className="button small" onClick={() => setHandoverOpen(true)}>{t.sessionHandover.title}</button>}
             {!pinned && messageItems.length > 0 && <button type="button" className="button small chat-jump-latest" onClick={() => viewport.jumpToLatest()}>{t.observer.latestMessages}<Icon name="chevron" /></button>}
             {session?.control === 'observed' && <ObservedWorkspaceLinkButton agents={agents} session={session} state={state} t={t} onState={next => {

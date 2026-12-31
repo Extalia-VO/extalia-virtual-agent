@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { TeamRuntime, TeamTarget } from '@extalia/platform';
+import { MAX_TEAM_QUEUED_GOALS, type ObserveTeamRequest, type TeamRuntime, type TeamTarget } from '@extalia/platform';
 import { ConsultationError, ObserveTeams } from '../src/observeTeam.js';
 import * as observeEdits from '../src/observeEdits.js';
 
@@ -46,6 +46,186 @@ async function setup(reverse = false) {
 }
 const delegate = '{"action":"delegate","index":0,"text":"check"}';
 const final = '{"action":"final","text":"done"}';
+
+it('reads only the saved team policy without discovering runtimes or exposing goals', async () => {
+  const { host, create, discover, ask, read } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise);
+  const running = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'First goal' });
+  const pending = await host.request({ action: 'enqueue', workspaceId, revision: running.revision, goal: 'Later goal' });
+  const reader = create();
+  const probeCount = discover.mock.calls.length;
+  expect(await reader.request({ action: 'policy', workspaceId })).toEqual({
+    workspaceId, supervisor: codex, workers: [agy], revision: pending.revision + 1, runtimes: [], runs: [],
+  });
+  expect(discover).toHaveBeenCalledTimes(probeCount);
+  await expect(reader.request({ action: 'policy', workspaceId: 'elsewhere' })).rejects.toThrow('Team workspace unavailable');
+  expect((await read()).queue?.[0]?.goal).toBe('Later goal');
+  host.close();
+  first.resolve(final);
+});
+
+it('starts once per revision and dispatches edited and reordered goals with their original saved targets', async () => {
+  const { host, ask, read, save } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValue(final);
+  const enqueue = (goal: string, revision: number) => host.request({ action: 'enqueue', workspaceId, revision, goal });
+  const requests = await Promise.allSettled([enqueue('First', 1), enqueue('Duplicate revision', 1)]);
+  expect(requests.map(item => item.status)).toEqual(['fulfilled', 'rejected']);
+  let state = await read();
+  expect(state).toMatchObject({ workspaceId, queue: [], queuePaused: false, runs: [{ goal: 'First', status: 'running' }] });
+  state = await enqueue('Second', state.revision);
+  state = await enqueue('Third', state.revision);
+  state = await enqueue('Remove me', state.revision);
+  const [second, third, removed] = state.queue!;
+  expect(second).toMatchObject({ supervisor: codex, workers: [agy] });
+  expect(third).toMatchObject({ supervisor: codex, workers: [agy] });
+  await expect(host.request({ action: 'reorderQueued', workspaceId, revision: state.revision, itemIds: [third!.id, third!.id, second!.id] })).rejects.toThrow(/exactly once/);
+  state = await host.request({ action: 'removeQueued', workspaceId, revision: state.revision, itemId: removed!.id });
+  state = await host.request({ action: 'editQueued', workspaceId, revision: state.revision, itemId: third!.id, goal: 'Third edited' });
+  state = await host.request({ action: 'reorderQueued', workspaceId, revision: state.revision, itemIds: [third!.id, second!.id] });
+  await save(state.revision, { supervisor: codex, workers: [agy, codexWorker] });
+  expect(ask).toHaveBeenCalledTimes(1);
+  first.resolve(final);
+  await vi.waitFor(async () => {
+    const after = await read();
+    expect(after.queue).toEqual([]);
+    expect(after.runs.map(run => [run.id, run.goal, run.status]).slice(0, 2)).toEqual([
+      [second!.id, 'Second', 'completed'], [third!.id, 'Third edited', 'completed'],
+    ]);
+  });
+  expect(ask.mock.calls.map(([target]) => target)).toEqual([codex, codex, codex]);
+  for (const [, prompt] of ask.mock.calls) expect(prompt).not.toContain('"model":"another"');
+});
+
+it('bounds pending goals and keeps a paused FIFO separate from direct edits', async () => {
+  const { host, ask } = await setup();
+  let state = await host.request({ action: 'pauseQueue', workspaceId, revision: 1 });
+  const enqueue = (goal: string) => host.request({ action: 'enqueue', workspaceId, revision: state.revision, goal });
+  await expect(enqueue(' ')).rejects.toThrow('Invalid team goal');
+  await expect(enqueue('a'.repeat(8001))).rejects.toThrow('Invalid team goal');
+  await expect(host.request({ workspaceId, action: 'enqueue', revision: state.revision, goal: 'Write files', editPaths: ['sum.js'] } as ObserveTeamRequest))
+    .rejects.toThrow('text only');
+  for (let index = 0; index < MAX_TEAM_QUEUED_GOALS; index++) state = await enqueue(`Goal ${index}`);
+  await expect(enqueue('Too many')).rejects.toThrow('queue is full');
+  await expect(host.request({ action: 'start', workspaceId, revision: state.revision, goal: 'Write files', editPaths: ['sum.js'] })).rejects.toThrow('Cannot start');
+  expect(state.queue).toHaveLength(MAX_TEAM_QUEUED_GOALS);
+  expect(state.queuePaused).toBe(true);
+  expect(state.runs).toEqual([]);
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it.each(['missing worker', 'quota worker', 'quota supervisor', 'discovery failed'])('keeps queued targets paused and intact when %s', async issue => {
+  const { host, ask, discover, read } = await setup();
+  const quota = [{ scope: 'account', window: '5h', remainingPercent: 0 }] as const;
+  if (issue === 'missing worker') discover.mockResolvedValue([inventory[0]!]);
+  else if (issue === 'quota worker') discover.mockResolvedValue([inventory[0]!, { ...inventory[1]!, pausedModels: [agy.model] }]);
+  else if (issue === 'quota supervisor') discover.mockResolvedValue([{ ...inventory[0]!, quota: [...quota] }, inventory[1]!]);
+  else discover.mockRejectedValue(new Error('Temporary discovery failure'));
+  let state = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'Wait for the original team' });
+  expect(state).toMatchObject({ queuePaused: true, queue: [{ goal: 'Wait for the original team', supervisor: codex, workers: [agy] }], runs: [] });
+  const itemId = state.queue![0]!.id;
+  state = await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  expect(state.queuePaused).toBe(true);
+  expect(state.queue![0]!.id).toBe(itemId);
+  expect(ask).not.toHaveBeenCalled();
+  discover.mockResolvedValue(inventory);
+  ask.mockResolvedValue(final);
+  await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id: itemId, status: 'completed' }));
+  expect(ask.mock.calls[0]?.[0]).toEqual(codex);
+});
+
+it('preserves a paused goal binding through changes to the saved policy', async () => {
+  const { host, ask, save, read } = await setup();
+  let state = await host.request({ action: 'pauseQueue', workspaceId, revision: 1 });
+  state = await host.request({ action: 'enqueue', workspaceId, revision: state.revision, goal: 'Original team' });
+  const [queued] = state.queue!;
+  state = await save(state.revision, { supervisor: agy, workers: [codex] });
+  state = await host.request({ action: 'editQueued', workspaceId, revision: state.revision, itemId: queued!.id, goal: 'Reworded original goal' });
+  state = await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  expect(state).toMatchObject({ queuePaused: true, queue: [{ ...queued, goal: 'Reworded original goal' }], runs: [] });
+  expect(ask).not.toHaveBeenCalled();
+  state = await save(state.revision, { supervisor: codex, workers: [] });
+  state = await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  expect(state.queuePaused).toBe(true);
+  expect(ask).not.toHaveBeenCalled();
+  state = await save(state.revision, { supervisor: codex, workers: [agy] });
+  expect(state.queuePaused).toBe(true);
+  ask.mockResolvedValue(final);
+  await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id: queued!.id, status: 'completed' }));
+  expect(ask.mock.calls[0]?.[0]).toEqual(codex);
+});
+
+it('restores pending goals paused and leaves an interrupted delivery out of the queue', async () => {
+  const { host, create, ask } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValue(final);
+  let state = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'Interrupted' });
+  const interrupted = state.runs[0]!;
+  state = await host.request({ action: 'enqueue', workspaceId, revision: state.revision, goal: 'Pending' });
+  const pending = state.queue![0]!;
+  host.close();
+  first.resolve(final);
+  const reopened = create();
+  const read = () => reopened.request({ action: 'read', workspaceId });
+  const restored = await read();
+  expect(restored).toMatchObject({ queuePaused: true, queue: [pending], runs: [{ id: interrupted.id, status: 'interrupted' }] });
+  expect(ask).toHaveBeenCalledTimes(1);
+  await expect(reopened.request({ action: 'resumeQueue', workspaceId, revision: state.revision })).rejects.toThrow('Team changed');
+  await reopened.request({ action: 'resumeQueue', workspaceId, revision: restored.revision });
+  await vi.waitFor(async () => expect((await read()).runs).toMatchObject([
+    { id: pending.id, status: 'completed' }, { id: interrupted.id, status: 'interrupted' },
+  ]));
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it.each(['paused', 'stopped', 'failed'])('retains follow-up goals after the queue is %s', async (end) => {
+  const { host, ask, read } = await setup();
+  const first = deferredReply();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValue(final);
+  let state = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'First' });
+  const runId = state.runs[0]!.id;
+  state = await host.request({ action: 'enqueue', workspaceId, revision: state.revision, goal: 'Follow-up' });
+  const queuedId = state.queue![0]!.id;
+  if (end === 'paused') await host.request({ action: 'pauseQueue', workspaceId, revision: state.revision });
+  if (end === 'stopped') await host.request({ action: 'stop', workspaceId, runId });
+  if (end === 'failed') first.reject(new ConsultationError('runtime'));
+  else if (end === 'paused') first.resolve(final);
+  await vi.waitFor(async () => {
+    state = await read();
+    expect(state).toMatchObject({ queuePaused: true, queue: [{ id: queuedId }], runs: [{ id: runId, status: end === 'paused' ? 'completed' : end }] });
+  });
+  expect(ask).toHaveBeenCalledTimes(1);
+  await host.request({ action: 'resumeQueue', workspaceId, revision: state.revision });
+  if (end === 'stopped') {
+    expect(ask).toHaveBeenCalledTimes(1);
+    first.resolve(final);
+  }
+  await vi.waitFor(async () => expect((await read()).runs[0]).toMatchObject({ id: queuedId, status: 'completed' }));
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it('makes a fresh workspace check after probing the next queued goal', async () => {
+  const { host, ask, discover, read, scope } = await setup();
+  const first = deferredReply();
+  const nextProbe = deferredReply<TeamRuntime[]>();
+  ask.mockReturnValueOnce(first.promise).mockResolvedValue(final);
+  const state = await host.request({ action: 'enqueue', workspaceId, revision: 1, goal: 'First' });
+  const queued = await host.request({ action: 'enqueue', workspaceId, revision: state.revision, goal: 'Original workspace only' });
+  const probeCount = discover.mock.calls.length;
+  discover.mockReturnValueOnce(nextProbe.promise);
+  first.resolve(final);
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(probeCount + 1));
+  scope.mockReturnValue('new workspace boundary');
+  nextProbe.resolve(inventory);
+  await new Promise(resolve => setImmediate(resolve));
+  expect((await read()).queue).toEqual([]);
+  expect(ask).toHaveBeenCalledTimes(1);
+  scope.mockReturnValue('scope');
+  expect(await read()).toMatchObject({ queuePaused: true, queue: queued.queue });
+});
 
 it.each([false, true])('routes clarification and review in either direction, reverse=%s', async reverse => {
   const { ask, start, read, create } = await setup(reverse);

@@ -180,7 +180,7 @@ publication was performed.
 
 ## Readable graph view — v0.4.342
 
-The default now opens a clean 2D reading view, with the appearance panel closed.
+Version 0.4.342 opened a 2D reading view with the appearance panel closed.
 Nodes keep a visible CSS-pixel diameter at fit view; hubs and interaction targets
 are larger. Titles start at 14 px and can be adjusted through **Controls → Title
 size**. Text uses measured app fonts, bounded collision-aware placement and room
@@ -231,3 +231,19 @@ The actual main-host 263-note/863-link graph shows eight overview titles at
 14 px, with visible focused endpoint gradients and no shader errors. Synthetic
 phone checks retain five titles within bounds. Reduced-motion idle frame count
 remains 285 across two seconds, with exactly three draws per rendered frame.
+
+
+## Whole-vault 3D overview and link pulse · v0.4.410
+
+The main Knowledge graph opens in 3D whenever the host supports the whole
+vault. Manual 2D, Explore, the local reader and the list remain available.
+Hovering or clicking a note sends one 1.1-second pulse outward along its
+visible links. Direct neighbours respond when the crest reaches them,
+regardless of the stored direction of the link. A new interaction replaces
+the previous pulse. Moving the pointer within a note does not restart it.
+
+The existing instanced node and link materials share a progress uniform.
+No extra draw, texture, per-edge timer or simulation step is required.
+The animation stops when the document is hidden or motion is reduced.
+Filtering or hiding links prevents signals along those paths. The effect
+does not modify any note, link or vault permission.

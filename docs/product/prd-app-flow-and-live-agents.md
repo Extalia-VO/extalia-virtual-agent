@@ -393,6 +393,21 @@ for example when one runs out of quota.
 
 ## 11. Status tracker
 
+- Implemented locally (Codex, 2026-12-31) · The Knowledge vault starts in 3D. Hovering or selecting a note sends a single pulse along visible links to immediate neighbours. The view respects reduced motion, manual 2D and the accessible list.
+
+- Implemented locally (Codex, 2026-12-31) · Skills can compare up to three selected saved Native sessions in one workspace. The draft builder groups repeated local actions and flags errors and missing checks. Native learning distinguishes draft-only requests, and the curator prioritizes source reads, edits and subsequent command receipts within its evidence budget. Review and activation stay separate.
+
+- Implemented locally (Codex, 2026-12-31) · Knowledge samples authorized masked project evidence across long files and ranks bilingual decisions, corrections and verification. Source-line citations and Obsidian links retain original context. Local search filters by front matter, folder and link health. Verified with temporary vaults and synthetic models, including stale revisions, ambiguous links, unchanged rebuilds and 360 px discovery.
+
+- Implemented locally (Codex, 2026-12-31) · Schedules opens a reviewed draft for the current retained Native conversation. The editor supports multiple weekdays, monthly dates, intervals and quick one-off times. The workspace overview groups upcoming runs by local day and links failures and retries to run history. Tested with simulated data at 360 and 1150 px, including late run-detail responses, paused copies and confirmed deletion.
+
+- Implemented locally (Codex, 2026-12-31) · Skills groups recent candidate receipts by workspace and learning profile. Users can prepare a local /learn draft. Explicit creation and the automatic curator distinguish work patterns, reported corrections and actual verification. Candidate review and activation remain separate.
+
+- Implemented locally (Codex, 2026-12-31) · Observe reads supported source queues and Codex goals. Writes require the verified active Codex owner and permission. Claude Code journals and Antigravity lists are read-only. Supervisor consultations use a workspace queue with explicit draft handoff. Verified lifecycle and native ownership with isolated fixtures.
+- Implemented locally (Codex, 2026-12-31) · Schedules adds upcoming runs, filters and editable presets. Knowledge reduces repeated document input and resolves Obsidian links and vault-relative paths, with ambiguous results kept distinct.
+
+- Implemented locally (Codex, 2026-12-31) · Codex goal updates fold into a localized transcript event. Observe binds uploaded files by ID. Tested queue previews, image-only messages, full image view, reorder and replacement at 320 and 680 px in Chromium. Temporary host tests cover restart, same-name files, privacy and missing attachments. No real agent messages sent.
+
 - Implemented locally (Codex, 2026-12-31) · Observe queue previews fit one line with ellipses and expand to the available prompt. Use the grip to reorder pending messages by mouse, touch or keyboard. Verified in Chromium at 320, 480 and 720 px with an isolated queue, including long unbroken text, multiline editing and read-only source entries.
 
 - Implemented locally (Codex, 2026-12-31) · Observe uses a compact queue, a separate read-only source snapshot and an inline pin action. Pending messages stay paused when a new one joins them. Verified reorder, editing, deletion, pause, resume and narrow layouts with a local mock queue in Chromium. Live dispatch was not exercised.

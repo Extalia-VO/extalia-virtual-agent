@@ -1,0 +1,41 @@
+.skill-local-learning > .radix-select-wrapper { max-width: 26rem; }
+.skill-local-recent, .skill-local-builder { margin-top: 12px; }
+.skill-local-recent h3 { margin: 0; font-size: .95rem; }
+.skill-local-recent p { margin-block: 5px; }
+.skill-local-recent .section-head { flex-wrap: wrap; }
+.skill-local-receipts { padding: 0; margin: 8px 0; list-style: none; }
+.skill-local-receipts li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.skill-local-receipts time { display: block; color: var(--muted); font-size: .75rem; }
+.skill-local-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.skill-local-builder { border-top: 1px solid var(--line); padding-top: 10px; }
+.skill-local-builder summary { cursor: pointer; font-weight: 600; }
+.skill-local-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.skill-local-fields textarea, .skill-local-preview textarea { box-sizing: border-box; width: 100%; min-width: 0; }
+.skill-local-preview, .skill-local-builder button { margin-top: 9px; }
+@media (max-width: 600px) { .skill-local-fields { grid-template-columns: minmax(0, 1fr); } }
+.skill-experience { margin-block: 12px; padding: 12px; background: var(--surface); border-radius: 12px; border: 1px solid var(--line); min-width: 0; }
+.skill-experience p { margin: 4px 0 8px; }
+.skill-experience p:empty { margin: 0; }
+.skill-experience .radix-select-wrapper { max-width: 32rem; min-width: 0; }
+.skill-experience-sources, .skill-experience-results { list-style: none; padding: 0; margin: 0; }
+.skill-experience-sources { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.skill-experience-sources li { min-width: 0; max-width: 100%; }
+.skill-experience-sources button { max-width: 100%; }
+.skill-experience-sources span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-experience-results li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; border-top: 1px solid var(--line); padding: 10px 0; }
+.skill-experience-results li > div { min-width: 0; overflow-wrap: anywhere; }
+.skill-experience-results p { margin: 3px 0 0; }
+.skill-experience-results button { margin: 0; }
+@supports (field-sizing: content) {
+  .skill-local-fields textarea { field-sizing: content; min-height: 4.5em; max-height: 16em; }
+  .skill-local-preview textarea { field-sizing: content; min-height: 8em; max-height: 18em; }
+}

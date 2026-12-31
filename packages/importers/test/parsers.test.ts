@@ -393,3 +393,30 @@ describe('source-reported Codex effort', () => {
     expect(JSON.stringify(result)).not.toMatch(/private-reasoning|private-summary|private-analysis|effort=max/);
   });
 });
+
+describe('Claude Code live queue journal', () => {
+  const start = { type: 'user', sessionId: 's', timestamp: T, message: { role: 'user', content: 'Already sent' } };
+  const entry = (operation: string, content?: unknown) => ({ type: 'queue-operation', operation, content, sessionId: 's', timestamp: T1 });
+  const parse = (...rows: unknown[]) => parseClaude(jsonl(start, ...rows), context('claude-code'));
+
+  it('keeps unsent prompts out of messages, filters by owner and handles repeated enqueue and dequeue', () => {
+    const result = parse(entry('enqueue', 'Pending'), entry('enqueue', 'Pending'), entry('enqueue', 'Later'),
+      { ...entry('enqueue', 'Other'), sessionId: 'elsewhere' }, { ...entry('enqueue', 'Side'), isSidechain: true },
+      { ...entry('enqueue', 'Worker'), agentId: 'child' }, entry('dequeue'), entry('remove', 'Later'));
+    expect(result.claudeQueue).toEqual([{ id: 'event-2', text: 'Pending', nonTextItems: 0 }]);
+    expect(valid(result).messages.map(message => message.content)).toEqual(['Already sent']);
+    expect(JSON.stringify(result.session)).not.toContain('Pending');
+  });
+
+  it('suppresses incomplete or ambiguous histories and never expands an opaque payload', () => {
+    const a = entry('enqueue', 'A'), b = entry('enqueue', 'B');
+    expect(parse(a, b, entry('remove')).claudeQueue).toBeUndefined();
+    expect(parse(entry('dequeue'), b).claudeQueue).toBeUndefined();
+    expect(parse(a, entry('unsupported')).claudeQueue).toBeUndefined();
+    expect(parse(a, entry('remove', 'B')).claudeQueue).toBeUndefined();
+    expect(parseClaude(jsonl(start, a) + '\n{invalid\n' + jsonl(b), context('claude-code')).claudeQueue).toBeUndefined();
+    expect(parse(a, b, entry('clear')).claudeQueue).toEqual([]);
+    expect(parse(entry('enqueue', { data: 'Opaque' })).claudeQueue?.[0]?.text).toBe('');
+    expect(parse(...Array(51).fill(a)).claudeQueue).toBeUndefined();
+  });
+});
